@@ -1,0 +1,858 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Even Brain — Arquitetura Viva</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.55 system-ui, -apple-system, Segoe UI, sans-serif; background: #0d1210; color: #e6ece8; display: flex; height: 100vh; overflow: hidden; }
+  aside { width: 236px; flex: none; background: #101614; border-right: 1px solid rgba(255,255,255,.07); overflow-y: auto; padding: 14px 10px; }
+  aside h1 { font-size: 14px; margin: 4px 8px 12px; color: #27e08a; }
+  .navitem { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px; cursor: pointer; color: #a8b3ad; font-size: 13px; }
+  .navitem:hover { background: #17201c; color: #e6ece8; }
+  .navitem.active { background: #17251d; color: #27e08a; font-weight: 600; }
+  .navitem .em { width: 18px; text-align: center; }
+  .navsep { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: #5f6b65; margin: 14px 10px 4px; }
+  main { flex: 1; overflow-y: auto; padding: 20px 26px 60px; position: relative; }
+  header.top { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
+  header.top h2 { font-size: 20px; margin: 0; }
+  .sub { color: #7d8a83; font-size: 12.5px; }
+  .badges { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 12px; }
+  .badge { background: #141c18; border: 1px solid #23302a; border-radius: 8px; padding: 6px 11px; font-size: 12px; }
+  .badge b { color: #27e08a; font-size: 15px; display: block; }
+  .node-hint { color: #7d8a83; font-size: 12.5px; margin: 2px 0 12px; }
+  .node-hint b { color: #cdd6e4; }
+  .diagram { background: #0b1512; border: 1px solid #1c2a24; border-radius: 12px; padding: 16px; overflow: auto; margin-bottom: 16px; }
+  .diagram svg { max-width: 100%; height: auto; }
+  .diagram .node { cursor: pointer; }
+  .diagram .node:hover { filter: brightness(1.25); }
+  /* detail panel that opens when you click a node */
+  #detail { display: none; background: #111b16; border: 1px solid #27e08a; border-radius: 12px; padding: 16px 18px; margin-bottom: 18px; }
+  #detail h3 { margin: 0 0 6px; font-size: 15px; color: #27e08a; }
+  #detail .who { font-size: 12px; color: #7d8a83; margin-bottom: 8px; }
+  #detail p { margin: 6px 0; }
+  #detail .close { float: right; cursor: pointer; color: #7d8a83; border: 1px solid #2a3a30; border-radius: 6px; padding: 2px 9px; font-size: 12px; }
+  #detail .dsec { margin-top: 12px; border-top: 1px solid #1e2a24; padding-top: 9px; }
+  #detail .dsec h4 { margin: 0 0 5px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: #7fb3ff; }
+  #detail .dsec p { margin: 4px 0; }
+  #detail ul.steps { margin: 4px 0; padding-left: 18px; }
+  #detail ul.steps li { margin: 5px 0; }
+  #detail code, .card code { background: #17201c; padding: 1px 5px; border-radius: 4px; font-size: 12px; color: #b8e0cc; }
+  .card ol.walk { margin: 6px 0; padding-left: 20px; }
+  .card ol.walk li { margin: 9px 0; font-size: 13px; }
+  .card ol.walk b { color: #27e08a; }
+  .card .path { display: block; color: #7d8a83; font-size: 12px; margin-top: 2px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+  .card { background: #111815; border: 1px solid #1e2a24; border-radius: 10px; padding: 14px 16px; }
+  .card h3 { font-size: 13px; margin: 0 0 8px; color: #cdd6e4; text-transform: uppercase; letter-spacing: .04em; }
+  .card ul { margin: 6px 0; padding-left: 0; list-style: none; }
+  .card li { margin: 5px 0; font-size: 13px; }
+  .card.glossary li { border-left: 2px solid #27e08a; padding-left: 10px; margin: 9px 0; }
+  .card.glossary b { color: #27e08a; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; border: 1px solid #3a4150; margin: 2px 3px 2px 0; }
+  .free { color: #7ee29a; border-color: #2f6f3f; } .paid { color: #f0c674; border-color: #7a5a2f; } .py { color: #8ec7ff; border-color: #37619e; }
+  code { background: #17201c; padding: 1px 5px; border-radius: 4px; font-size: 12px; color: #b8e0cc; }
+  a { color: #7fb3ff; }
+  /* floating hover tooltip */
+  #tip { position: fixed; z-index: 50; max-width: 320px; background: #17251d; border: 1px solid #27e08a; color: #e6ece8; border-radius: 8px; padding: 8px 11px; font-size: 12.5px; line-height: 1.45; pointer-events: none; display: none; box-shadow: 0 6px 20px rgba(0,0,0,.5); }
+  #tip .t-title { color: #27e08a; font-weight: 600; margin-bottom: 3px; }
+  #tip .t-more { color: #7d8a83; font-size: 11px; margin-top: 4px; }
+</style>
+</head>
+<body>
+<aside><h1>🧠 Arquitetura Viva</h1><div id="nav"></div></aside>
+<main>
+  <header class="top"><h2 id="viewTitle">Visão Geral</h2><span class="sub" id="viewSub"></span></header>
+  <div class="badges" id="badges"></div>
+  <p class="node-hint" id="hint"></p>
+  <div id="detail"></div>
+  <div class="diagram"><div id="graph">carregando…</div></div>
+  <div id="info"></div>
+</main>
+<div id="tip"></div>
+
+<script src="/v1/architecture/mermaid.js"></script>
+<script>
+let MODEL = null;
+
+// ===========================================================================
+// NODE EXPLANATIONS — hint (hover) for simple nodes, note (click) for complex.
+// Keyed by a distinctive substring of the node's label.
+// ===========================================================================
+const NODES = {
+  "Você":            { hint: "Você — usando o cockpit no PC ou os óculos G2." },
+  "Óculos G2":       { hint: "Seus óculos Even G2. Mostram um HUD e recebem gestos.", note: "Os óculos rodam o app .ehpk (v0.8.7) que conversa com o Provider (via relay). O que aparece nos óculos é desenhado no servidor (g2_display_core.cjs) e enviado; os gestos (swipe/tap) voltam pro servidor." },
+  "Cockpit":         { hint: "O painel web em http://127.0.0.1:4011 — 10 abas. Clique numa aba pra ver o fluxo dela." },
+  "Provider":        { hint: "O cérebro central (Node.js, porta 4011).", note: "É o servidor central: g2_static_provider.js. Serve o cockpit e o HUD dos óculos, RESPONDE suas perguntas (orquestra a busca), sincroniza calendário e ações, e fala com o Vault, o NotebookLM e o LLM. Quase tudo passa por aqui." },
+  "Vault local":     { hint: "Seus arquivos .md no Obsidian/OneDrive — a fonte da verdade.", note: "Tudo é gravado como Markdown no seu Obsidian (sincronizado no OneDrive). É LOCAL e é a fonte da verdade. Pastas: 00_Inbox, 20_Trabalho, 80_Acoes, 90_Imports (conversas), 60_Diario (resumos), etc." },
+  "knowledge_vault": { hint: "Busca por palavra-chave no Vault — grátis, sem IA.", note: "Lê o índice local (search-index.json) e pontua por relevância (palavras da pergunta), dando bônus para notas canônicas/revisadas. É rápido (timeout 500ms) e não custa nada — nenhum LLM." },
+  "NotebookLM bridge":{ hint: "Ponte Python (:4810) para o NotebookLM do Google.", note: "notebooklm_bridge.py usa sua sessão de navegador salva pra consultar o NotebookLM do Google (que não tem API oficial). Grátis (seu plano Google). Expira a cada ~2 semanas — reautentica com 'notebooklm login'." },
+  "LLM API":         { hint: "Modelo de IA na nuvem — ISTO custa dinheiro.", note: "Só é chamado quando as fontes grátis não resolveram. Rápido: glm-5.2 / claude-haiku-4.5 / gpt-4o-mini / gemini-flash (8s). Complexo: claude-sonnet-5 / gpt-4o / gemini-pro (20s). Config em 99_Config/even-ai-config.json." },
+  "Capture":         { hint: "Servidor local (:4025) que recebe suas conversas do navegador.", note: "conversation_capture_server.js. Recebe as conversas do ChatGPT/Claude (via userscript), coloca numa fila durável e grava no Vault. 100% local, sem LLM, custo zero." },
+  "Relay":           { hint: "Ponte entre os óculos/relay externo e o Provider.", note: "ocuclaw_https_relay_agent.js — leva o que o Provider desenha até os óculos (e traz os gestos de volta), inclusive quando você está fora de casa." },
+  "VPS": { hint: "Optional remote server.", note: "Configure your own host and storage if you need remote access." },
+  "ChatGPT / Claude":{ hint: "Você usando ChatGPT/Claude normalmente no navegador." },
+  // Pesquisa
+  "Sua pergunta":    { hint: "O que você digita no Iris Chat (aba Pesquisa)." },
+  "Vault local (keyword)": { hint: "1ª tentativa: busca local grátis (500ms).", note: "Palavra-chave no seu Vault. Se achar resposta boa, para aqui — de graça, sem IA." },
+  "NotebookLM":      { hint: "2ª tentativa: NotebookLM do Google — grátis (1,5s; deep 28s).", note: "Se o Vault local não bastou, consulta o NotebookLM (seu plano Google). Grátis." },
+  "LLM rápido":      { hint: "3ª tentativa: modelo barato/rápido (💸, 8s).", note: "glm-5.2, claude-haiku-4.5, gpt-4o-mini ou gemini-1.5-flash. Usado pra perguntas normais. Custa pouco." },
+  "LLM complexo":    { hint: "4ª tentativa: modelo forte (💸💸, 20s).", note: "claude-sonnet-5, gpt-4o ou gemini-1.5-pro. Só entra se a pergunta é longa (>220 caracteres) OU você pede 'aprofunde/análise profunda/deep dive'." },
+  "Toggle: só local":{ hint: "Liga/desliga 'Só local'.", note: "Quando MARCADO, o Iris responde SÓ com o índice local do Vault — não usa NotebookLM nem LLM. Resultado: custo zero e mais privado (nada sai do PC), mas respostas mais simples." },
+  // Conversas
+  "Userscript":      {
+    hint: "Passo 1 — script no navegador (Tampermonkey) que lê a conversa.",
+    does: [
+      "<b>even-capture.user.js</b> (v0.9.0), roda em <code>chatgpt.com</code> e <code>claude.ai</code>. Nenhum LLM aqui.",
+      "<b>Captura ao vivo:</b> observa a página; quando o texto para de mudar por 3s e o botão de parar some (resposta terminou), envia a conversa inteira.",
+      "<b>Varredura (sweep):</b> chama a API do <i>próprio site</i> (<code>/backend-api/conversations</code> no ChatGPT, <code>/api/organizations/…/chat_conversations</code> no Claude) usando a sua sessão já logada — é assim que entram conversas que você nunca abriu no PC, inclusive as feitas no celular.",
+      "<b>Quando varre:</b> 22:30 (uma vez por dia) · manualmente pelo menu da pílula · e <b>catch-up</b>, que roda sozinho na próxima visita se a última varredura bem-sucedida tem mais de 20h."
+    ],
+    saves: [
+      "Nada em disco pelo navegador. Envia via <code>POST http://127.0.0.1:4025/v1/capture</code> com um token Bearer.",
+      "A configuração local fica no <code>localStorage</code> do site (chave <code>even_capture_cfg_v1</code>): token, pausado, conversas excluídas, hora da última varredura."
+    ],
+    reads: "Nada é lido de volta daqui — é a ponta de entrada. O que ele mandou aparece na aba Conversas (tabela “Conversas importadas”) e no Vault.",
+    fails: "Se o proxy da empresa mostra a página de política, a API responde HTML e a varredura para: isso vira <code>policy_gate</code> no painel Saúde da captura (âmbar, não vermelho). Aceite a página e o catch-up sincroniza sozinho."
+  },
+  "capture_server":  {
+    hint: "Passo 2 — recebe a conversa, valida e enfileira (Node, :4025).",
+    does: [
+      "<b>conversation_capture_server.js</b>. Escuta só em 127.0.0.1 — nada exposto pra internet.",
+      "Confere o token, confere a origem (só chatgpt.com / claude.ai), valida o formato e <b>responde em menos de 300ms</b>.",
+      "Grava primeiro, processa depois: o ACK sai antes da nota ser escrita, então o navegador nunca fica esperando."
+    ],
+    saves: "A conversa crua vai direto para a fila: <code>99_Config/logs/capture-queue/capture-queue.jsonl</code>. Log estruturado (sem segredos) em <code>99_Config/logs/conversation-capture.log</code>.",
+    reads: "Serve o painel da aba Conversas (<code>/v1/capture/dashboard</code>) e as rotas JSON que ele consome: <code>/status</code>, <code>/summary</code>, <code>/calendar</code>, <code>/review</code>, <code>/settings</code>.",
+    fails: "Se este serviço morre, a aba Conversas fica em branco. O <code>start_even_brain.ps1</code> checa a saúde e reinicia (foi assim que ficou 3 dias fora do ar em agosto/2026)."
+  },
+  "Fila durável":    {
+    hint: "Passo 3 — fila em disco (JSONL) que sobrevive a reinício.",
+    does: [
+      "Cada conversa recebida é uma linha JSON acrescentada ao arquivo — <b>antes</b> de virar nota.",
+      "Um worker consome a fila renomeando-a para <code>.processing</code> (assim quem chega durante o processamento não se perde) e a apaga só no fim.",
+      "Erro temporário (arquivo travado pelo OneDrive) → volta pra fila, até 5 tentativas. Erro definitivo (payload inválido) → <b>dead-letter</b>."
+    ],
+    saves: [
+      "Fila: <code>99_Config/logs/capture-queue/capture-queue.jsonl</code>",
+      "Descartes: <code>…/capture-deadletter.jsonl</code>"
+    ],
+    reads: "A profundidade da fila aparece no card “Fila” do painel. Se ficar acima de zero por muito tempo, algo trava na escrita.",
+    fails: "Se o PC desligar no meio, o <code>.processing</code> é reincorporado no próximo start — nenhuma conversa é perdida."
+  },
+  "writer":          {
+    hint: "Passo 4 — transforma a conversa em nota .md: dedup + cutoff + segredos.",
+    does: [
+      "<b>conversation_capture_writer.js</b>. Três guardas antes de gravar:",
+      "<b>DEDUP</b> — identidade é <code>provider + id da conversa</code> (nunca o título). Calcula um <code>content_hash</code> das mensagens: se for igual ao anterior, não escreve nada (status <code>unchanged</code>).",
+      "<b>CUTOFF</b> — conversa nova com atividade anterior ao corte (<code>initial_backfill_from</code>, ~2 meses) é pulada. Conversa já conhecida sempre atualiza, mesmo que velha.",
+      "<b>SEGREDOS</b> — chaves de API, JWT, tokens e chaves privadas viram <code>[REDACTED_SECRET]</code> antes de tocar o disco.",
+      "Também classifica o <b>projeto</b> (Checkout, Carreira, Família…) por palavras-chave e detecta o idioma."
+    ],
+    saves: [
+      "A nota: <code>90_Imports/ChatGPT/processed/&lt;projeto&gt;-&lt;título&gt;-&lt;id&gt;.md</code> (Claude: <code>90_Imports/Claude/Processados/</code>). Escrita atômica (tmp + rename), segura com o OneDrive sincronizando.",
+      "O estado: <code>90_Imports/&lt;Provider&gt;/&lt;provider&gt;-capture-state.json</code> — o índice de tudo que já foi capturado (id, título, projeto, hash, contagem, arquivo, datas).",
+      "O nome do arquivo é fixado na primeira gravação: se você renomear a conversa depois, continua a <b>mesma</b> nota."
+    ],
+    reads: [
+      "O <b>state.json</b> é a porta de entrada de todo o resto: os resumos, o calendário e o painel leem dali qual nota corresponde a qual conversa.",
+      "A nota em si é lida pelo digest (transcrição) e pela busca por palavra-chave."
+    ]
+  },
+  "compilador":      {
+    hint: "Passo 6 — extrai ações/decisões candidatas por regex (sem IA).",
+    does: [
+      "<b>conversation_capture_compiler.js</b>. Procura frases suas que parecem <b>ação</b> (“preciso”, “vou enviar”, “implementar”) ou <b>decisão</b> (“decidimos”, “vamos usar”), ignorando hesitação (“talvez”, “acho que”).",
+      "Só olha <b>as suas mensagens</b> — uma sugestão da IA não é um compromisso seu.",
+      "É regex, não IA: custo zero e resultado previsível."
+    ],
+    saves: "Candidatos ficam em <code>99_Config/capture-review/pending.jsonl</code> com status <code>pending</code>, deduplicados por id.",
+    reads: "A tabela “Revisão” do painel lê esse arquivo (<code>GET /v1/capture/review?status=pending</code>)."
+  },
+  "auto-aprovação":  {
+    hint: "Passo 7 — aceita os candidatos do sync sem você clicar (padrão: ligada).",
+    does: [
+      "Assim que o compilador gera candidatos, eles são aprovados na hora; o que ficou pendente enquanto o serviço estava parado é drenado no start.",
+      "Só existem duas operações, ambas sem entrada sua: <b>criar ação candidata</b> e <b>criar decisão candidata</b>. Nada canônico é alterado — é sempre uma nota <i>nova</i>, que você pode apagar."
+    ],
+    saves: [
+      "Ação: <code>80_Acoes/&lt;data&gt;-cap-&lt;texto&gt;.md</code> (status <code>open</code>, <code>reviewed:false</code>)",
+      "Decisão: <code>00_Inbox/&lt;data&gt;-decisao-candidata-&lt;texto&gt;.md</code>",
+      "A preferência fica em <code>99_Config/capture-review/settings.json</code> (<code>auto_approve</code>)."
+    ],
+    reads: "As ações aparecem na aba Ações e no HUD dos óculos como qualquer outra ação do <code>80_Acoes</code>. Cada uma linka de volta para a conversa de origem.",
+    fails: "Desligue no interruptor “Aprovar sync automaticamente” do painel e a fila de Revisão volta a ser manual."
+  },
+  "digest por conversa": {
+    hint: "Passo 8 — o resumo de CADA conversa: perguntei / resposta / considerações. 💸",
+    does: [
+      "<b>conversation_digest.js</b>. Lê a transcrição da nota e produz três coisas: <b>o que foi perguntado</b>, <b>o que foi respondido</b> (com números e nomes concretos) e <b>2 a 4 considerações</b> (ressalvas, decisões, próximos passos).",
+      "Usa a mesma cadeia de LLM do resto do Even Brain (GLM → Claude → OpenAI → Gemini), ~8s por conversa.",
+      "Se não houver chave/rede, cai para <b>extração determinística</b> (primeira pergunta, resposta mais longa, candidatos já detectados) — pior, mas sempre funciona e nada sai do PC."
+    ],
+    saves: "Cache: <code>99_Config/capture-digests/digests.json</code>, com a chave <code>provider:id</code> + o <code>content_hash</code> da nota.",
+    reads: [
+      "Como a chave inclui o hash, cada conversa é resumida <b>uma vez</b>: reabrir o dia é instantâneo, e se a conversa crescer o digest é refeito sozinho.",
+      "É esse cache que faz o histórico existir — um dia de junho mostra o digest que foi gerado na época, sem recalcular nada."
+    ],
+    fails: "É o único ponto do fluxo em que o texto da conversa <b>sai da máquina</b>. Desligue em <code>llm_digests</code> (settings.json) para ficar 100% local."
+  },
+  "resumo do dia":   {
+    hint: "Passo 9 — junta as conversas do período por projeto → tópico.",
+    does: [
+      "<b>conversation_capture_summary.js</b>. O resumo do dia é uma <b>janela móvel de 36h</b>, não o dia do calendário: a varredura das 22:30 e a virada da meia-noite deixavam buracos, e 36h sempre cobre a noite anterior.",
+      "Agrupa por projeto, ordena por volume, e anexa o digest de cada conversa.",
+      "A resposta é imediata (usa o cache) e devolve <code>pending_digests</code>; um job em segundo plano completa os digests que faltam e reescreve a nota."
+    ],
+    saves: [
+      "<code>60_Diario/Resumos_IA/&lt;data&gt;-resumo-diario-ia.md</code>",
+      "<code>60_Diario/Resumos_IA/&lt;data&gt;-resumo-semanal-ia.md</code> (7 dias)"
+    ],
+    reads: "Aberto no Obsidian como qualquer nota, no painel da aba Conversas, no HUD dos óculos (página Conversas) e — depois do reindex — pela busca."
+  },
+  "histórico":       {
+    hint: "Passo 10 — congela cada período gerado, para o calendário poder voltar no tempo.",
+    does: [
+      "Todo resumo gerado é arquivado em JSON, com os digests <b>como estavam naquele momento</b>.",
+      "Um dia passado é servido <b>do arquivo</b>, não recalculado — é o que torna o calendário um histórico de verdade e não uma recontagem.",
+      "<code>Regerar</code> (ou <code>?refresh=1</code>) força reconstruir aquele dia."
+    ],
+    saves: [
+      "<code>60_Diario/Resumos_IA/history/&lt;data&gt;-dia.json</code> e <code>-semana.json</code>",
+      "<code>60_Diario/Resumos_IA/history/index.json</code> — o índice compacto (total, projetos, quando foi arquivado)"
+    ],
+    reads: "<code>GET /v1/capture/summary?date=YYYY-MM-DD</code> devolve o arquivo (<code>source: \"archive\"</code>). Semeie o passado com <code>node tools/conversation_capture_summary.js --backfill 31</code>."
+  },
+  "Calendário":      {
+    hint: "Passo 11 — o mês clicável: escolha um dia e leia o resumo dele.",
+    does: [
+      "<code>GET /v1/capture/calendar?month=YYYY-MM</code> conta as conversas por dia do calendário (a atividade <b>do próprio dia</b>, não a janela de 36h) e marca quais já têm resumo arquivado.",
+      "Ponto verde = houve conversa nesse dia · ▪ = resumo arquivado · clique = abre o resumo daquele dia."
+    ],
+    saves: "Nada — é uma leitura. Os números vêm do <code>*-capture-state.json</code> e as marcas de arquivo do <code>history/index.json</code>.",
+    reads: "Clicar num dia chama a rota de resumo com aquela data, que responde do histórico quando existe."
+  },
+  "reindex":         {
+    hint: "Passo 12 — atualiza o índice de busca por palavra-chave.",
+    does: "Depois de gravar notas, o índice do Vault é invalidado e reconstruído (com debounce de ~8s, para não reindexar a cada conversa de uma varredura).",
+    saves: "<code>99_Config/search-index.json</code> (pode falhar com EPERM se o OneDrive segurar o arquivo — o índice em memória continua correto).",
+    reads: "É o que faz a conversa aparecer na aba <b>Pesquisa</b>, na busca dos óculos e em <code>/v1/brain/search</code> — de graça, sem LLM."
+  },
+  "Saúde do userscript": {
+    hint: "Prova que o Tampermonkey está mesmo rodando em cada site.",
+    does: [
+      "Uma varredura que não acha nada e um userscript morto são <b>idênticos</b> no log — nada é enviado nos dois casos. Por isso o script reporta o que fez.",
+      "Eventos: <code>heartbeat</code> (ao abrir e a cada 15min), <code>capture</code>, <code>sweep_done</code> (com enviadas/varridas), <code>sweep_error</code> e <code>gate</code>."
+    ],
+    saves: "<code>99_Config/capture-review/userscript-telemetry.json</code>, um registro por provider.",
+    reads: "O painel “Saúde da captura”: verde = visto nas últimas 36h · âmbar = bloqueado pela política ou sumido · vermelho = erro real. <code>sweep_done 0/0</code> significa saudável e sem nada para capturar."
+  },
+  "Revisão":         { hint: "Onde você Aprova/Rejeita as ações/decisões candidatas (quando a auto-aprovação está desligada)." },
+  // Reuniões
+  "Transcrição":     { hint: "Fala → texto (STT) em tempo real." },
+  "Tradução ao vivo":{ hint: "Traduz a fala ao vivo — usa LLM (💸)." },
+  "QA Copilot":      { hint: "Dicas/riscos durante a reunião — usa LLM (💸).", note: "Enquanto a reunião rola, sugere perguntas/riscos com base no contexto. Custa LLM." },
+  "Pós-processo":    { hint: "Depois da reunião: gera resumo, ações e decisões." },
+  // Ações / Agenda
+  "actions_manager": { hint: "Gerencia as ações (80_Acoes/*.md).", note: "Cria/fecha ações como notas .md. Opcionalmente sincroniza com o Todoist (só quando você pede)." },
+  "google_calendar_sync": { hint: "Puxa eventos do Google Calendar." },
+  "sync_outlook_calendar": { hint: "Puxa eventos do Outlook (via ICS)." },
+  // G2
+  "g2_display_core": { hint: "Desenha as 10 páginas do HUD dos óculos.", note: "g2_display_core.cjs decide o que aparece em cada página do óculos (Business, Meeting, QA, Jira, Treino, Pesquisa, Ações, Decisões, Conversas, Sistema) num canvas 576×288." },
+  "business_workspace": { hint: "Junta Jira + Confluence + visão de negócio." },
+  "workout_manager": { hint: "App de treino (Primary/Secondary), sessão por série." },
+  "Arquitetura Viva":{ hint: "Este próprio documento — gerado ao vivo do código." },
+  // nós de dados do fluxo de Conversas
+  "Vault: 90_Imports": {
+    hint: "Passo 5 — a nota .md de UMA conversa. É a fonte da verdade.",
+    does: "Uma conversa = um arquivo Markdown, com frontmatter (id, projeto, hash, contagem, datas), as seções de candidatos (decisões, compromissos, preferências, ações) e a <b>transcrição normalizada</b> (Usuario: / ChatGPT: / Claude:), truncada em 12 mil caracteres.",
+    saves: "<code>90_Imports/ChatGPT/processed/</code> · <code>90_Imports/Claude/Processados/</code> — dentro do Obsidian, sincronizado pelo OneDrive.",
+    reads: [
+      "Você: abrindo no Obsidian, ou pelo link <code>[[nota]]</code> a partir do resumo do dia e das ações candidatas.",
+      "O sistema: o digest lê a transcrição daqui; a busca por palavra-chave indexa o texto todo."
+    ]
+  },
+  "estado:":         {
+    hint: "O índice do que já foi capturado — é por aqui que tudo se encontra.",
+    does: "Um JSON por provider mapeando <code>provider:id</code> → título, projeto, arquivo da nota, <code>content_hash</code>, nº de mensagens, primeira captura e última sincronização.",
+    saves: "<code>90_Imports/ChatGPT/chatgpt-capture-state.json</code> · <code>90_Imports/Claude/claude-capture-state.json</code>",
+    reads: "Tudo que precisa listar conversas começa aqui: a tabela do painel, o resumo do dia/semana, os números do calendário e o dedup do writer. Sem ele, o Vault teria as notas mas ninguém saberia o que é o quê."
+  },
+  "cache:":          {
+    hint: "Os digests já calculados, por conversa.",
+    does: "Guarda o resultado do passo 8 para não pagar LLM duas vezes pela mesma conversa.",
+    saves: "<code>99_Config/capture-digests/digests.json</code>",
+    reads: "Chave = <code>provider:id</code> + <code>content_hash</code>. Hash igual → devolve o digest guardado na hora; hash diferente (a conversa cresceu) → recalcula só ela."
+  },
+  "80_Acoes":        {
+    hint: "As ações e decisões candidatas criadas a partir das conversas.",
+    does: "Cada candidato aprovado vira uma nota nova, com <code>source: capture</code> e um link de volta para a conversa de origem.",
+    saves: "<code>80_Acoes/&lt;data&gt;-cap-….md</code> (ações) e <code>00_Inbox/&lt;data&gt;-decisao-candidata-….md</code> (decisões).",
+    reads: "Aparecem na aba Ações, no HUD dos óculos e na busca — como qualquer outra ação. Nenhuma sincroniza com o Todoist sozinha."
+  },
+  "60_Diario":       {
+    hint: "As notas de resumo diário e semanal.",
+    does: "O resumo renderizado em Markdown: cabeçalho com a janela usada, conversas agrupadas por projeto, e por conversa o perguntei / resposta / considerações.",
+    saves: "<code>60_Diario/Resumos_IA/&lt;data&gt;-resumo-diario-ia.md</code> · <code>-resumo-semanal-ia.md</code>",
+    reads: "Lidas no Obsidian, no painel da aba Conversas, pelos óculos e pela busca. São reescritas quando o job em segundo plano termina os digests."
+  },
+  "Busca:":          {
+    hint: "Onde as conversas capturadas reaparecem quando você procura algo.",
+    does: "A busca por palavra-chave do Vault pontua por relevância e dá bônus a notas canônicas/revisadas.",
+    saves: "Nada — é leitura pura sobre o <code>search-index.json</code>.",
+    reads: "Aba Pesquisa (Iris Chat), página Pesquisa dos óculos e <code>GET /v1/brain/search</code>. É grátis: nenhum LLM é chamado nessa etapa."
+  },
+  // extra leaf nodes (para cobrir todos)
+  "Aba ":            { hint: "Uma aba do cockpit (menu no topo)." },
+  "Agenda de hoje":  { hint: "Seus compromissos de hoje e dos próximos dias (do calendário)." },
+  "Ações abertas":   { hint: "Suas tarefas em aberto (80_Acoes) que ainda não foram concluídas." },
+  "G2 Display ao vivo":{ hint: "Espelho em tempo real do que aparece nos óculos G2." },
+  "Quick Actions":   { hint: "Botões de ação rápida: gravar reunião, sync, criar tarefa, status NotebookLM." },
+  "Criar nota rápida":{ hint: "Cria uma nota curta no Vault (00_Inbox) na hora." },
+  "Status:":         { hint: "Saúde das integrações: Todoist, Gmail, Cloudflare, NotebookLM." },
+  "Jira focus":      { hint: "Resumo do Jira: quantos itens precisam de você, bloqueados, vencendo, atualizados." },
+  "Confluence":      { hint: "Suas specs/documentos do Confluence indexados." },
+  "o que precisa":   { hint: "Visão do que exige sua atenção no trabalho." },
+  "Gravar (áudio)":  { hint: "Começa a gravar o áudio da reunião no PC." },
+  "Notas de preparação": { hint: "Contexto que você escreve antes da reunião (+ anexos TXT/PDF/Word)." },
+  "Histórico de reuniões": { hint: "Reuniões passadas com transcrição, resumo, ações e decisões." },
+  "Nova ação":       { hint: "Cria uma ação nova (título, projeto, prioridade, prazo)." },
+  "Todoist":         { hint: "Sincroniza a ação com o Todoist — só quando você manda, nunca automático." },
+  "Eventos":         { hint: "Seus compromissos vindos do Google/Outlook Calendar." },
+  "Botão Gravar":    { hint: "Grava uma reunião já vinculada ao evento do calendário." },
+  "iframe /v1/workout": { hint: "A tela do app de treino, embutida na aba." },
+  "Sessão por série":{ hint: "Registro série a série: cargas, repetições e RIR (reps na reserva)." },
+  "Perfis:":         { hint: "Alterna entre os perfis de treino Primary e Secondary." },
+  "/v1/g2/simulator":{ hint: "Endpoint que renderiza o HUD dos óculos pra você testar no PC." },
+  "10 páginas":      { hint: "As 10 telas do óculos: Business, Meeting, QA, Jira, Treino, Pesquisa, Ações, Decisões, Conversas, Sistema." },
+  "Gestos:":         { hint: "Swipe (troca página) e tap (seleciona) — como nos óculos reais." },
+  "Sync status":     { hint: "Quando foi o último sync do cérebro e quando é o próximo." },
+  "Saúde:":          { hint: "Estado ao vivo: Todoist, NotebookLM, Relay, Cloudflare." },
+  "Diagnóstico":     { hint: "Logs e checagens de saúde do sistema." },
+  "gerado ao vivo":  { hint: "O modelo desta página é regenerado do código a cada carga." },
+  "Vault keyword":   { hint: "1ª fonte: busca por palavra-chave no Vault (grátis, 500ms)." },
+  "Business":        { hint: "Aba Business: Jira + Confluence + visão de negócio. (clique abre o fluxo)" },
+  "Reuniões":        { hint: "Aba Reuniões: gravar, transcrever, traduzir, QA copilot. (clique abre o fluxo)" },
+  "Ações":           { hint: "Aba Ações: suas tarefas (80_Acoes) + Todoist. (clique abre o fluxo)" },
+  "Agenda":          { hint: "Aba Agenda: calendário Google/Outlook. (clique abre o fluxo)" },
+  "Pesquisa":        { hint: "Aba Pesquisa: Iris Chat (Vault + NotebookLM + LLM). (clique abre o fluxo)" },
+  "Conversas":       { hint: "Aba Conversas: captura de ChatGPT/Claude. (clique abre o fluxo)" },
+  "Treino":          { hint: "Aba Treino: app de treino Primary/Secondary. (clique abre o fluxo)" },
+  "G2 Simulator":    { hint: "Aba G2 Simulator: testa o HUD dos óculos no PC. (clique abre o fluxo)" },
+  "Sistema":         { hint: "Aba Sistema: saúde, sync, diagnóstico e esta arquitetura. (clique abre o fluxo)" },
+};
+
+function nodeInfoFor(text) {
+  const t = (text || "").replace(/\s+/g, " ").trim();
+  for (const key of Object.keys(NODES)) if (t.includes(key)) return { key, ...NODES[key] };
+  return null;
+}
+
+// Has anything worth opening a panel for.
+function hasDetail(info) {
+  return !!(info && (info.note || info.does || info.saves || info.reads || info.fails));
+}
+
+// ===========================================================================
+// Diagrams — grouped with subgraphs so the master isn't messy.
+// ===========================================================================
+function master() {
+  const cap = MODEL ? MODEL.capture.total : "—";
+  return `flowchart TB
+  You(["👤 Você"]):::user
+  G2(["👓 Óculos G2"]):::user
+  subgraph CK["🖥️ Cockpit :4011 — 10 abas (clique numa aba)"]
+    direction LR
+    t1["Cockpit"]:::tab ~~~ t2["Business"]:::tab ~~~ t3["Reuniões"]:::tab ~~~ t4["Ações"]:::tab ~~~ t5["Agenda"]:::tab
+    t6["Pesquisa"]:::tab ~~~ t7["Conversas"]:::tab ~~~ t8["Treino"]:::tab ~~~ t9["G2 Simulator"]:::tab ~~~ t10["Sistema"]:::tab
+  end
+  subgraph LOCAL["💻 Serviços locais (seu PC)"]
+    PV["⚙️ Provider (Node.js :4011)"]:::svc
+    CAP["💬 Capture (Node.js :4025)"]:::svc
+    NLM["📓 NotebookLM bridge (Python :4810)"]:::py
+  end
+  subgraph BRAIN["🧠 Responder pergunta — ordem de fallback (custo crescente)"]
+    direction LR
+    KV["1· Vault keyword 🆓"]:::free --> NB["2· NotebookLM 🆓"]:::free --> FA["3· LLM rápido 💸"]:::paid --> DE["4· LLM complexo 💸"]:::paid
+  end
+  DATA[("🗄️ Vault local<br/>Obsidian / OneDrive")]:::data
+  WEB["🌐 ChatGPT / Claude (navegador)"]:::ext
+  VPS["☁️ VPS (DigitalOcean, 1GB)"]:::ext
+
+  You --> CK
+  G2 --> RLY["📡 Relay OcuClaw"]:::svc --> PV
+  CK --> PV
+  PV --> BRAIN
+  KV -.lê.-> DATA
+  PV -.lê/grava.-> DATA
+  NLM --> NB
+  WEB --> CAP
+  CAP -.grava.-> DATA
+  CAP -. resumos 22:30 .-> VPS
+  PV -. espelho .-> VPS
+  click t1 call sel("Cockpit"); click t2 call sel("Business"); click t3 call sel("Reuniões");
+  click t4 call sel("Ações"); click t5 call sel("Agenda"); click t6 call sel("Pesquisa");
+  click t7 call sel("Conversas"); click t8 call sel("Treino"); click t9 call sel("G2 Simulator"); click t10 call sel("Sistema");
+  click CAP call sel("Conversas"); click PV call sel("Pesquisa");
+  ${MASTER_CLASSDEFS}`;
+}
+const MASTER_CLASSDEFS = [
+  "classDef tab fill:#17251d,stroke:#27e08a,color:#d7f7e6",
+  "classDef svc fill:#132033,stroke:#4d7bb0,color:#cfe3ff",
+  "classDef py fill:#132433,stroke:#4d90b0,color:#bfe3ff",
+  "classDef data fill:#231a30,stroke:#8a5cc0,color:#e8d9ff",
+  "classDef free fill:#12251a,stroke:#2f8f4f,color:#a7f0c4",
+  "classDef paid fill:#2a2113,stroke:#c0902f,color:#f0d79a",
+  "classDef ext fill:#1a1f1d,stroke:#4a5550,color:#c0ccc6",
+  "classDef user fill:#101614,stroke:#27e08a,color:#e6ece8",
+].join("\n");
+
+const CLASSDEFS = [
+  "classDef t fill:#17251d,stroke:#27e08a,color:#d7f7e6",
+  "classDef n fill:#111815,stroke:#2a3a30,color:#dfe",
+  "classDef s fill:#132033,stroke:#4d7bb0,color:#cfe3ff",
+  "classDef p fill:#2a2113,stroke:#c0902f,color:#f0d79a",
+  "classDef d fill:#231a30,stroke:#8a5cc0,color:#e8d9ff",
+  "classDef f fill:#12251a,stroke:#2f8f4f,color:#a7f0c4",
+  "classDef py fill:#132433,stroke:#4d90b0,color:#bfe3ff",
+  "classDef ext fill:#1a1f1d,stroke:#4a5550,color:#c0ccc6",
+  "classDef a fill:#17251d,stroke:#27e08a,color:#d7f7e6",
+].join("\n");
+
+const DIAGRAMS = {
+  Cockpit: `flowchart LR
+    U(["👤 Você"]) --> C["Aba Cockpit"]:::t
+    C --> AG["📅 Agenda de hoje + próximos"]:::n
+    C --> AC["✅ Ações abertas"]:::n
+    C --> G2["👓 G2 Display ao vivo (HUD)"]:::n
+    C --> QA["⚡ Quick Actions"]:::n
+    C --> NT["📝 Criar nota rápida"]:::n
+    C --> ST["Status: Todoist · Gmail · Cloudflare · NotebookLM"]:::n`,
+  Business: `flowchart LR
+    C["Aba Business"]:::t --> BW["business_workspace"]:::s
+    BW --> JIRA["Jira focus (contagens)"]:::n
+    BW --> CONF["Confluence / specs"]:::n
+    BW --> OV["Visão: o que precisa de atenção"]:::n`,
+  // O fluxo real, não o desenho bonito. Cada nó aqui existe no código e é onde
+  // uma reunião já falhou de verdade — por isso o gate de voz, os dois relógios
+  // e a escada de STT aparecem em vez de uma seta única "Transcrição".
+  "Reuniões": `flowchart TB
+    MIC["🎙️ Microfone do PC"]:::n --> CAP["meeting_audio_capture.py<br/>16 kHz mono"]:::s
+    LOOP["🔊 Áudio do sistema<br/>WASAPI loopback"]:::n --> CAP
+    G2["👓 Microfone dos óculos<br/>fonte alternativa"]:::n --> CAP
+    CAP --> GATE["🚪 Gate de voz<br/>manda fala, segura silêncio"]:::s
+    GATE --> CLK["🕐 Âncoras de relógio<br/>provedor ↔ VAD"]:::s
+    CLK --> LAD["🪜 Escada de STT"]:::s
+    LAD --> HYG["🧹 Higiene<br/>evidência de áudio · idioma · repetição"]:::s
+    HYG --> CANON["📜 Transcrição canônica<br/>finais imutáveis + parcial ativo"]:::s
+    CANON --> UI["🖥️ Cockpit / Meeting Assistant"]:::t
+    CANON --> COP["🤖 Copilot / Interview 💸"]:::p
+    CANON --> TRA["🌍 Tradução ao vivo 💸"]:::p
+    CANON --> SAVE["💾 Encerrar: fecha o diário,<br/>exporta a nota, indexa"]:::s
+    SAVE --> VA[("20_Trabalho/Reunioes<br/>nota + .diagnostics.json")]:::d
+    SAVE --> POST["Pós-processo 💸<br/>resumo, ações, decisões, nome do arquivo"]:::p
+    POST --> VA
+    PREP["📝 Notas de preparação"]:::n --> COP`,
+  "Ações": `flowchart LR
+    C["Aba Ações"]:::t --> AM["actions_manager"]:::s
+    AM --> VA[("Vault: 80_Acoes/*.md")]:::d
+    AM -. só quando você pede .-> TD["Todoist (sync)"]:::n
+    C --> NEW["➕ Nova ação (título, projeto, prazo)"]:::n`,
+  Agenda: `flowchart LR
+    C["Aba Agenda"]:::t --> GC["google_calendar_sync"]:::s
+    C --> OC["sync_outlook_calendar"]:::s
+    GC --> EV["Eventos (hoje + próximos dias)"]:::n
+    OC --> EV
+    EV --> REC["Botão Gravar (vincula reunião)"]:::n`,
+  Pesquisa: `flowchart TB
+    C["Aba Pesquisa (Iris Chat)"]:::t --> Q["Sua pergunta"]:::n
+    Q --> KV["1· Vault local (keyword) 🆓 · 500ms"]:::f
+    KV -. não achou .-> NLM["2· NotebookLM 🆓 · 1,5s"]:::py
+    NLM -. ainda não .-> FAST["3· LLM rápido 💸 · 8s"]:::p
+    FAST -. pergunta longa/'aprofunde' .-> DEEP["4· LLM complexo 💸 · 20s"]:::p
+    C --> LOCAL["Toggle: só local"]:::n
+    LOCAL -. marcado .-> KV`,
+  Conversas: `flowchart TB
+    WB["🌐 ChatGPT / Claude (navegador)"]:::ext --> US["1· Userscript (lê a conversa)"]:::f
+    US -->|"POST :4025/v1/capture + token"| SRV["2· capture_server (Node :4025)"]:::s
+    US -. "telemetria: heartbeat / sweep / gate" .-> TEL["Saúde do userscript"]:::n
+    SRV --> Q["3· Fila durável (JSONL)"]:::n
+    Q --> WR["4· writer: dedup + cutoff + redigir segredos"]:::s
+    WR --> VA[("5· Vault: 90_Imports/ChatGPT · Claude<br/>uma nota .md por conversa")]:::d
+    WR --> ST[("estado: *-capture-state.json")]:::d
+    WR --> CMP["6· compilador (regex): ação/decisão"]:::f
+    CMP --> AP["7· auto-aprovação (padrão: ligada)"]:::f
+    AP --> ACT[("80_Acoes / 00_Inbox<br/>nota candidata")]:::d
+    VA --> DG["8· digest por conversa 💸<br/>perguntei / resposta / considerações"]:::p
+    DG --> DGC[("cache: 99_Config/capture-digests")]:::d
+    DGC --> SUM["9· resumo do dia (36h) / semana"]:::f
+    SUM --> NOTE[("60_Diario/Resumos_IA/*.md")]:::d
+    SUM --> ARC[("10· histórico: history/*.json + index.json")]:::d
+    ARC --> CAL["11· Calendário (clique num dia)"]:::n
+    VA --> IDX["12· reindex (search-index.json)"]:::f
+    IDX --> SEA["Busca: Pesquisa · G2 · /v1/brain/search"]:::n
+    NOTE -. 22:30 .-> VPS["VPS /digests"]:::ext`,
+  Treino: `flowchart LR
+    C["Aba Treino"]:::t --> IF["iframe /v1/workout/app"]:::s
+    IF --> WM["workout_manager (v2)"]:::s
+    WM --> PR["Perfis: Primary / Secondary"]:::n
+    WM --> SET["Sessão por série (sets/reps/RIR)"]:::n`,
+  "G2 Simulator": `flowchart TB
+    C["Aba G2 Simulator"]:::t --> SIM["/v1/g2/simulator"]:::s
+    SIM --> CORE["g2_display_core (10 páginas)"]:::s
+    CORE --> P["Business · Meeting · QA · Jira · Treino · Pesquisa · Ações · Decisões · Conversas · Sistema"]:::n
+    C --> GEST["Gestos: swipe/tap"]:::n
+    CORE --> GL["👓 Óculos reais (via relay)"]:::ext`,
+  Sistema: `flowchart LR
+    C["Aba Sistema"]:::t --> SY["Sync status + próximo sync"]:::n
+    C --> HL["Saúde: Todoist · NotebookLM · Relay · Cloudflare"]:::n
+    C --> DG["Diagnóstico"]:::n
+    C --> AR["📊 Arquitetura Viva (este doc)"]:::a
+    AR --> GEN["/v1/architecture/model (gerado ao vivo)"]:::s`,
+};
+
+const VIEWS = [
+  { id: "geral", emoji: "🗺️", label: "Visão Geral" },
+  { sep: "As três superfícies" },
+  { id: "sup-web", emoji: "🖥️", label: "HTTP / Web" },
+  { id: "sup-phone", emoji: "📱", label: "iPhone (app)" },
+  { id: "sup-glasses", emoji: "👓", label: "Óculos G2" },
+  { sep: "Abas do cockpit" },
+  { id: "Cockpit", emoji: "🖥️", label: "Cockpit" }, { id: "Business", emoji: "💼", label: "Business" },
+  { id: "Reuniões", emoji: "🎙️", label: "Reuniões" }, { id: "Ações", emoji: "✅", label: "Ações" },
+  { id: "Agenda", emoji: "📅", label: "Agenda" }, { id: "Pesquisa", emoji: "🔎", label: "Pesquisa" },
+  { id: "Conversas", emoji: "💬", label: "Conversas" }, { id: "Treino", emoji: "💪", label: "Treino" },
+  { id: "G2 Simulator", emoji: "👓", label: "G2 Simulator" }, { id: "Sistema", emoji: "⚙️", label: "Sistema" },
+];
+
+function sel(id) { location.hash = encodeURIComponent(id); }
+window.sel = sel;
+
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
+function card(cls, title, body) { return `<div class="card ${cls}"><h3>${title}</h3><ul>${body}</ul></div>`; }
+
+// --- Reuniões: o fluxo, com os números lidos do código -----------------------
+//
+// Esta seção existia como uma seta só ("Transcrição") e um diagrama sem nenhum
+// painel de detalhe. Todo número abaixo vem de MODEL.meetings, que o
+// generate_architecture.js lê do fonte a cada carga — então uma constante
+// retunada aparece aqui sozinha, em vez de a página mentir com o valor antigo.
+function ms(v) {
+  if (v == null) return "—";
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v);
+  if (n >= 3600000) return `${+(n / 3600000).toFixed(1)} h`;
+  if (n >= 60000) return `${Math.round(n / 60000)} min`;
+  if (n >= 1000) return `${+(n / 1000).toFixed(n % 1000 ? 1 : 0)} s`;
+  return `${n} ms`;
+}
+function tun(t) { return t ? `<b>${ms(t.value)}</b> <code>${esc(t.env)}</code>` : "—"; }
+
+/** The journey of one meeting, in order, with what each step leaves behind. */
+function meetingWalkthrough(m) {
+  const mt = m.meetings;
+  if (!mt) return "";
+  const t = mt.stt.tunables;
+  const steps = [
+    ["Você aperta Gravar",
+      `O relógio da reunião começa aqui e só aqui — <code>meetingClock.start()</code> é idempotente, então Retomar depois de Pausar retoma em vez de zerar. O diário da sessão abre com <code>session_started</code>.`,
+      "nada em disco ainda"],
+    ["A captura envia áudio",
+      `Microfone do PC <b>misturado</b> com o loopback do sistema, 16 kHz mono. É um processo filho supervisionado: se morrer, volta sozinho.`,
+      "<code>/v1/audio/stream</code> · WebSocket"],
+    ["O gate de voz decide o que vira texto",
+      `Só <b>fala</b> é encaminhada; silêncio fica retido. É isso que impede "Hallo!" de aparecer numa sala quieta — e é também por isso que o relógio do provedor e o do VAD divergem exatamente pelo silêncio retido.`,
+      "nada — é um filtro"],
+    ["Os dois relógios são reconciliados",
+      `Âncoras exatas traduzem o carimbo do provedor para a linha do tempo do VAD. Sem isso, no fim de uma reunião longa toda consulta cai no silêncio e fala real é descartada.`,
+      `tolerância <b>${ms(Number(mt.transcript.clockToleranceMs))}</b>`],
+    ["A escada de STT transcreve",
+      `${mt.stt.providerOrder.map((p) => `<span class="pill">${esc(p)}</span>`).join(" → ")} e, em lote, ${mt.stt.batchFallback.map((p) => `<span class="pill">${esc(p)}</span>`).join(" → ")}. Travou? ${tun(t.stallMs)} sem texto com fala chegando — ×${t.preferredStallFactor ? t.preferredStallFactor.value : "?"} para o provedor preferido.`,
+      `modelos: ${Object.entries(mt.stt.models).map(([k, v]) => `${esc(k)} <code>${esc(v || "?")}</code>`).join(" · ")}`],
+    ["A higiene julga cada trecho",
+      `Uma janela mais estreita que <b>${mt.transcript.minAdjudicableSpanMs} ms</b> é alargada antes de perguntar ao VAD, e aí é julgada por <b>${mt.transcript.minSpeechMsInWidenedWindow} ms absolutos</b> de fala — nunca por uma proporção cujo denominador este código escolheu.`,
+      "trechos descartados contam em <code>suppressionReasons</code>"],
+    ["O texto entra na transcrição canônica",
+      `Finais são <b>append-only</b>; o parcial ativo é separado e mutável. Um parcial mudando nunca apaga texto já finalizado.`,
+      "memória + diário JSONL incremental"],
+    ["Copilot, Interview e tradução leem dali",
+      `Sempre a partir de <b>finais confirmados</b>, nunca de cada token parcial, e sempre <i>fire-and-forget</i>: uma falha do Copilot não pode reordenar, atrasar nem apagar a transcrição.`,
+      "💸 chamadas de LLM"],
+    ["Você aperta Encerrar",
+      `Relógio para → <b>diário fecha</b> (<code>session_ended</code>) → transcrição é liberada → nota exportada → histórico ganha <b>uma</b> linha → estado zerado para a próxima.`,
+      `<code>${esc(mt.persistence.notes)}</code><br><code>${esc(mt.persistence.diagnostics)}</code>`],
+    ["O pós-processo dá nome e sentido",
+      `Resumo, decisões e ações por LLM. Só então o assunto é conhecido — e é aí que a nota é <b>renomeada</b> para ele, com uma linha de <code>description</code>. Um reprocessamento de nota antiga nunca renomeia: os links das ações já apontam para o nome atual.`,
+      `<code>${esc(mt.persistence.index)}</code> · máx ${mt.persistence.indexCap} linhas`],
+  ];
+  return card("", "🎙️ O caminho de uma reunião, passo a passo",
+    steps.map(([t1, t2, t3], i) =>
+      `<li><b>${i + 1}. ${t1}</b><br><span class="sub">${t2}</span><br><span class="sub">↳ ${t3}</span></li>`).join(""));
+}
+
+/** The rules that decide whether a meeting keeps its transcript. */
+function meetingRules(m) {
+  const mt = m.meetings;
+  if (!mt) return "";
+  const t = mt.stt.tunables;
+  const l = mt.lifecycle;
+  return card("", "🪜 Regras da escada de STT",
+    `<li><b>Ar morto ganha de sonda.</b> Quando nada está transcrevendo, a nova tentativa é ${tun(t.deadAirRetryMs)}. Quando um stream <i>está</i> vivo, a sonda que tenta subir de novo espera ${tun(t.upgradeProbeMs)} — e um pedido mais urgente agora <b>substitui</b> o timer armado.</li>
+     <li><b>Falha permanente sai e fica fora.</b> Sem crédito ou chave inválida parkeia o provedor por 30 min; um soluço de rede, por segundos.</li>
+     <li><b>Nunca rebaixar para lugar nenhum.</b> Se todos os outros degraus estão parkeados, um travamento passa a transcrição para o modo em lote mas <b>não</b> parkeia o único provedor que funciona.</li>
+     <li><b>Timeout frio é sobre a rede.</b> Antes de qualquer conexão na sessão, um timeout custa ${tun(t.coldStartCooldownMs)} em vez do castigo cheio.</li>`) +
+  card("", "⏹️ Quando uma reunião termina sozinha",
+    `<li>Sem <b>áudio nenhum</b> por ${tun(l.abandonNoAudioMs)} → a captura morreu.</li>
+     <li>Sem <b>fala</b> por ${tun(l.abandonNoSpeechMs)}, depois de alguém ter falado → a sala esvaziou.</li>
+     <li>Teto de ${tun(l.ceilingMs)} → ninguém encerrou. <span class="sub">Uma sessão real chegou a 70 h e, enquanto isso, bloqueou toda atualização de código do provider.</span></li>
+     <li class="sub">Quadros de áudio nunca param num desktop — por isso a primeira regra sozinha só detecta captura morta.</li>`) +
+  card("", "🌍 Idiomas",
+    `<li>Suportados: ${mt.language.transcriptTags.map((x) => `<span class="pill">${esc(x)}</span>`).join(" ")} <span class="sub">— ${esc(mt.language.meaning)}</span></li>
+     <li class="sub">${esc(mt.language.autoRule)}</li>`);
+}
+
+/** What to look at when a meeting goes wrong, and the causes the journal names. */
+function meetingDiagnostics(m) {
+  const mt = m.meetings;
+  if (!mt) return "";
+  const checks = [
+    ["Não transcreveu nada", "<code>/v1/diagnostics/runtime</code> — o processo está velho?", "runtime"],
+    ["Parou no meio", "buracos entre <code>provider_closed</code> e o próximo <code>provider_connect_attempt</code>", "escada"],
+    ["Texto ralo, mas 'saudável'", "<code>counters.suppressionReasons</code> com cobertura &gt; 0", "higiene"],
+    ["Idioma que ninguém falou", "<code>context.Idioma</code> vs o texto · <code>pcLoopPeak</code> vs <code>pcMicPeak</code>", "higiene"],
+    ["Duração absurda", "<code>session.endedAt</code> — <code>null</code> quer dizer que a sessão nunca fechou", "ciclo de vida"],
+    ["A correção 'não funcionou'", "<code>stale_runtime</code> = o processo é mais velho que o arquivo", "runtime"],
+  ];
+  return card("", "🩺 O que olhar quando dá errado",
+    checks.map(([sym, where, layer]) => `<li><b>${sym}</b><br><span class="sub">${where} · <span class="pill">${esc(layer)}</span></span></li>`).join("") +
+    `<li class="sub">⚠️ <code>lastSttAt</code> <b>não</b> é prova de transcrição: ele também é carimbado em trechos descartados por silêncio, em erros e na busca por voz dos óculos. Meça <b>texto</b>.</li>`) +
+  card("", "🏷️ Causas que o diário sabe nomear",
+    mt.stt.causes.map((c) => `<li><code>${esc(c.code)}</code> <span class="pill ${c.severity === "critical" ? "paid" : ""}">${esc(c.severity)}</span> ${c.permanent ? "permanente" : "transitória"} · espera ${ms(c.cooldownMs)}</li>`).join("")) +
+  card("", "🧪 Testes que seguram isto",
+    mt.gates.map((g) => `<li><b>${esc(g.id)}</b><br><span class="sub">${esc(g.prevents)}</span></li>`).join("") +
+    `<li class="sub">Cada um roda em <code>npm run gates</code>.</li>`);
+}
+
+// The full journey of one conversation, in order, with the file that holds the
+// result of each step. This is the "onde isso foi parar?" answer.
+function captureWalkthrough() {
+  const steps = [
+    ["Você conversa no ChatGPT/Claude", "O userscript observa a página e espera a resposta terminar (3s sem mudar, sem botão de parar).", "nada em disco ainda"],
+    ["O userscript envia", "<code>POST 127.0.0.1:4025/v1/capture</code> com token. Ou, na varredura, ele puxa da API do próprio site as conversas recentes — inclusive as do celular.", "só rede local"],
+    ["O servidor enfileira e responde", "Valida e ACKa em &lt;300ms. Grava primeiro, processa depois.", "99_Config/logs/capture-queue/capture-queue.jsonl"],
+    ["O writer vira nota", "Dedup por <code>provider+id</code> · corte de data · segredos redigidos · projeto e idioma inferidos.", "90_Imports/&lt;Provider&gt;/… .md + &lt;provider&gt;-capture-state.json"],
+    ["O compilador procura ações/decisões", "Regex nas <i>suas</i> frases, ignorando hesitação. Sem IA.", "99_Config/capture-review/pending.jsonl"],
+    ["A auto-aprovação aceita", "Cria a nota candidata na hora (ligada por padrão).", "80_Acoes/… .md · 00_Inbox/… .md"],
+    ["O digest resume a conversa", "LLM: o que perguntei, o que responderam, o que considerar. Sem rede, cai para extração local.", "99_Config/capture-digests/digests.json"],
+    ["O resumo junta o período", "Dia = janela móvel de 36h. Semana = 7 dias. Agrupado por projeto.", "60_Diario/Resumos_IA/&lt;data&gt;-resumo-*.md"],
+    ["O histórico congela o período", "Guarda o resumo com os digests como estavam — é o que o calendário lê.", "60_Diario/Resumos_IA/history/&lt;data&gt;-dia.json + index.json"],
+    ["O índice é atualizado", "Debounce de ~8s depois das gravações.", "99_Config/search-index.json"],
+  ];
+  return card("", "🧭 O caminho de uma conversa, passo a passo",
+    `<li><ol class="walk">` + steps.map(([title, what, where]) =>
+      `<li><b>${title}</b><br>${what}<span class="path">💾 ${where}</span></li>`).join("") + `</ol></li>`)
+    + card("", "🔎 Como você recupera isso depois",
+      [
+        ["A conversa inteira", "Obsidian → <code>90_Imports/</code>, ou o link <code>[[nota]]</code> no resumo do dia."],
+        ["O que aconteceu num dia", "Aba Conversas → clique no dia no calendário. Dias passados vêm do histórico, já prontos."],
+        ["Uma frase que você lembra", "Aba Pesquisa (ou os óculos): a busca por palavra-chave cobre a transcrição inteira."],
+        ["O que virou tarefa", "Aba Ações — as notas <code>…-cap-….md</code> vieram daqui e linkam de volta."],
+        ["Se está tudo funcionando", "Painel “Saúde da captura”: última vez visto, última varredura, enviadas/varridas por provider."],
+      ].map(([t, d]) => `<li><b>${t}:</b> ${d}</li>`).join(""));
+}
+
+function glossary() {
+  return card("glossary", "📖 Glossário (o que cada termo significa)",
+    [
+      ["Dedup (deduplicação)", "Não gravar a mesma conversa duas vezes. A identidade é <b>provider + id da conversa</b> — se o conteúdo é igual, não faz nada."],
+      ["Cutoff (corte de data)", "Só importa conversas com atividade nos <b>últimos ~2 meses</b> (configurável). Mais antigas são puladas."],
+      ["Redigir segredos", "Antes de salvar, mascara chaves de API, tokens, JWT e chaves privadas → viram <code>[REDACTED_SECRET]</code>."],
+      ["LLM rápido", "Modelo barato/veloz: <b>glm-5.2, claude-haiku-4.5, gpt-4o-mini, gemini-flash</b> (timeout 8s)."],
+      ["LLM complexo", "Modelo forte/mais caro: <b>claude-sonnet-5, gpt-4o, gemini-pro</b> (20s). Só p/ perguntas longas (>220 caracteres) ou que pedem 'aprofunde'."],
+      ["Toggle 'só local'", "Marcado = responde SÓ com o índice local do Vault (sem NotebookLM/LLM). Custo zero, mais privado, respostas mais simples."],
+      ["Fila durável", "Fila em arquivo (JSONL) — se o PC reiniciar, nada se perde."],
+      ["RAG / fallback", "Tenta fontes na ordem grátis→cara: Vault → NotebookLM → LLM rápido → LLM complexo, parando na primeira que resolve."],
+    ].map(([t, d]) => `<li><b>${t}:</b> ${d}</li>`).join(""));
+}
+
+// The three surfaces do different jobs on purpose. This is the side-by-side
+// that makes "why is X on the glasses but not on the phone" answerable.
+function surfacesOverview(m) {
+  const s = m.surfaces;
+  if (!s) return "";
+  const col = (key, emoji) => {
+    const surface = s[key];
+    if (!surface) return "";
+    const nav = (surface.nav || []).map((n) => `<span class="pill">${esc(n)}</span>`).join("");
+    const secondary = (surface.secondary || []).length
+      ? `<li class="sub">Secundárias: ${surface.secondary.map(esc).join(" · ")}</li>` : "";
+    return card("", `${emoji} ${esc(surface.label)}`,
+      `<li class="sub">${esc(surface.entry)}</li>`
+      + `<li style="margin-top:6px"><b>Navegação:</b><br>${nav}</li>`
+      + secondary
+      + `<li style="margin-top:6px">${esc(surface.role)}</li>`
+      + `<li style="margin-top:6px"><b>Só aqui:</b></li>`
+      + (surface.only || []).map((o) => `<li>· ${esc(o)}</li>`).join(""));
+  };
+  return col("web", "🖥️") + col("phone", "📱") + col("glasses", "👓");
+}
+
+function surfaceDetail(m, key, emoji) {
+  const surface = m.surfaces?.[key];
+  if (!surface) return card("", "Superfície indisponível", "<li>O modelo não trouxe esta superfície.</li>");
+  let out = card("", `${emoji} ${esc(surface.label)}`,
+    `<li class="sub">${esc(surface.entry)}</li><li style="margin-top:6px">${esc(surface.role)}</li>`);
+  out += card("", "🧭 Navegação principal",
+    (surface.nav || []).map((n, i) => `<li><b>${i + 1}.</b> ${esc(n)}</li>`).join("") || "<li>—</li>");
+  if (surface.secondary?.length) {
+    out += card("", "↩️ Telas secundárias (não são abas)",
+      surface.secondary.map((n) => `<li>${esc(n)}</li>`).join(""));
+  }
+  if (surface.pages?.length) {
+    out += card("", "📄 Páginas do display",
+      surface.pages.map((p) => `<li>${p.primary ? "<b>●</b>" : "<span class='sub'>○</span>"} ${esc(p.title)} <span class="sub">${p.primary ? "rotação" : "contextual"}</span></li>`).join("")
+      + `<li class="sub" style="margin-top:6px">● entra no scroll · ○ abre por contexto</li>`);
+  }
+  out += card("", "✨ O que só existe aqui", (surface.only || []).map((o) => `<li>${esc(o)}</li>`).join(""));
+  return out;
+}
+
+function infoFor(id) {
+  if (!MODEL) return "";
+  const m = MODEL;
+  if (id === "sup-web") return surfaceDetail(m, "web", "🖥️");
+  if (id === "sup-phone") return surfaceDetail(m, "phone", "📱");
+  if (id === "sup-glasses") return surfaceDetail(m, "glasses", "👓");
+  if (id === "geral") {
+    return surfacesOverview(m) + glossary() +
+      card("", "⚙️ Serviços (quem é o quê)", m.services.map((s) => `<li><b>${esc(s.label)}</b> <span class="pill ${s.lang === "Python" ? "py" : ""}">${s.lang}</span>${s.port ? ` <code>:${s.port}</code>` : ""}<br><span class="sub">${esc(s.role)}</span></li>`).join("")) +
+      card("", "💸 Custos", `<li><b>🆓 Grátis:</b> ${m.costs.free.map((x) => `<span class="pill free">${esc(x)}</span>`).join("")}</li><li style="margin-top:6px"><b>💸 Custa (LLM):</b> ${m.costs.paid.map((x) => `<span class="pill paid">${esc(x)}</span>`).join("")}</li><li class="sub">${esc(m.costs.rule)}</li>`) +
+      card("", "🛟 Fallbacks", m.fallbacks.map((f) => `<li><b>${esc(f.name)}:</b> ${f.chain.map(esc).join(" → ")}</li>`).join("")) +
+      card("", "☁️ VPS", `<li>${esc(m.vps.host)} · ${esc(m.vps.ram)}</li>${m.vps.runs.map((r) => `<li>${esc(r)}</li>`).join("")}<li class="sub">${esc(m.vps.note)}</li>`) +
+      card("", "🗄️ Vault local", `<li>${esc(m.vault.location)}</li><li>${m.vault.folders.map((f) => `<span class="pill">${esc(f)}</span>`).join("")}</li>`);
+  }
+  if (id === "Conversas") {
+    return captureWalkthrough() +
+      card("", "💰 Custo desta parte", `<li><b>Captura, fila, nota, busca e calendário: R$ 0</b> — Node.js + JS de navegador, reusando a sua sessão do ChatGPT/Claude.</li><li><b>💸 Só o digest custa:</b> ~1 chamada de LLM por conversa nova (~8s), guardada em cache para sempre. Desligue em <code>llm_digests</code> se quiser 100% local.</li>`) +
+      card("", "📊 Números ao vivo", `<li>Total: <b>${m.capture.total}</b> (ChatGPT ${m.capture.byProvider.chatgpt || 0} · Claude ${m.capture.byProvider.claude || 0})</li>` + Object.entries(m.capture.byProject).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => `<li>${esc(k)}: ${v}</li>`).join("")) +
+      glossary();
+  }
+  if (id === "Reuniões") {
+    return meetingWalkthrough(m) + meetingRules(m) + meetingDiagnostics(m) +
+      card("", "💰 Custo desta parte", `<li><b>Gravar, transcrever, salvar: pago por segundo de STT</b> — a escada usa o provedor de fala configurado.</li><li><b>💸 LLM:</b> Copilot, Interview, tradução ao vivo e o pós-processo que resume, extrai ações e dá nome à nota.</li><li class="sub">Uma reunião que ninguém encerra continua consumindo STT — por isso os três limites acima.</li>`) +
+      glossary();
+  }
+  if (id === "Pesquisa") return card("", "🔗 Cadeia de fallback (para na 1ª que resolve)", `<li>1. Vault local (keyword) — 🆓 · 500ms</li><li>2. NotebookLM — 🆓 · 1,5s (deep 28s)</li><li>3. LLM rápido — 💸 · 8s</li><li>4. LLM complexo — 💸 · 20s</li><li class="sub">Antes do LLM tenta as fontes grátis por até 3s (max_pre_llm_ms).</li>`) + glossary();
+  if (id === "Sistema") return card("", "♻️ Por que é 'viva'", `<li>Gerada de <code>/v1/architecture/model</code>, que lê o código a cada carga.</li><li>Abas: ${m.tabs.length} · Endpoints: ${m.endpoints.length} · Ferramentas: ${m.tools.total}</li>`);
+  return "";
+}
+
+// ---- rendering + tooltips + click-detail --------------------------------
+let rendered = 0;
+const tip = () => document.getElementById("tip");
+
+function attachNodeInteractions(holder) {
+  holder.querySelectorAll(".node").forEach((n) => {
+    const text = n.textContent || "";
+    const info = nodeInfoFor(text);
+    if (!info) return;
+    n.style.cursor = "pointer";
+    n.addEventListener("mousemove", (e) => {
+      const t = tip();
+      t.innerHTML = `<div class="t-title">${esc(info.key)}</div>${esc(info.hint || "")}${hasDetail(info) ? '<div class="t-more">🖱️ clique: o que faz · onde salva · como recupera</div>' : ""}`;
+      t.style.display = "block";
+      const x = Math.min(e.clientX + 14, window.innerWidth - 340), y = Math.min(e.clientY + 14, window.innerHeight - 90);
+      t.style.left = x + "px"; t.style.top = y + "px";
+    });
+    n.addEventListener("mouseleave", () => { tip().style.display = "none"; });
+    n.addEventListener("click", (e) => {
+      // tab nodes on the master keep their navigation (mermaid click callback)
+      if (hasDetail(info)) { e.stopPropagation(); showDetail(info); }
+    });
+  });
+}
+// A step is only understandable if you know three things: what it does, where
+// the result physically lands, and how it comes back later. Nodes that define
+// does/saves/reads get those as labelled sections; `note` remains the fallback
+// for nodes that are just a sentence.
+function detailSection(label, value) {
+  if (!value) return "";
+  const body = Array.isArray(value)
+    ? `<ul class="steps">${value.map((v) => `<li>${v}</li>`).join("")}</ul>`
+    : `<p>${value}</p>`;
+  return `<div class="dsec"><h4>${label}</h4>${body}</div>`;
+}
+
+function showDetail(info) {
+  const d = document.getElementById("detail");
+  const structured = detailSection("⚙️ O que faz", info.does)
+    + detailSection("💾 Onde é salvo", info.saves)
+    + detailSection("🔎 Como isso é recuperado depois", info.reads)
+    + detailSection("⚠️ Quando falha / o que observar", info.fails);
+  d.innerHTML = `<span class="close" onclick="document.getElementById('detail').style.display='none'">fechar ✕</span>`
+    + `<h3>${esc(info.key)}</h3><div class="who">${esc(info.hint || "")}</div>`
+    + (info.note ? `<p>${esc(info.note)}</p>` : "")
+    + structured;
+  d.style.display = "block";
+  d.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+async function render(id) {
+  const view = VIEWS.find((v) => v.id === id) || VIEWS[0];
+  document.getElementById("viewTitle").textContent = (view.emoji || "") + " " + view.label;
+  const isSurface = String(id).startsWith("sup-");
+  document.getElementById("viewSub").textContent = id === "geral"
+    ? "passe o mouse nos nós · clique para detalhes"
+    : (isSurface ? "uma das três superfícies" : "aba do Even Brain");
+  document.getElementById("hint").innerHTML = id === "geral"
+    ? "🖱️ <b>Passe o mouse</b> em qualquer nó para uma dica; <b>clique</b> num nó (Provider, Capture, etc.) para a explicação completa. As <b>abas verdes</b> abrem o fluxo detalhado."
+    : (isSurface
+      ? "As três superfícies fazem trabalhos diferentes de propósito. Esta lista é lida do código a cada carga."
+      : "🖱️ Passe o mouse / clique nos nós para explicações. ← Visão Geral na barra lateral.");
+  document.getElementById("detail").style.display = "none";
+  document.querySelectorAll(".navitem").forEach((n) => n.classList.toggle("active", n.dataset.id === id));
+  const holder = document.getElementById("graph");
+  // A surface is a list of capabilities, not a flow — no diagram to draw.
+  if (isSurface) {
+    holder.innerHTML = "";
+    holder.parentElement.style.display = "none";
+    document.getElementById("info").innerHTML = `<div class="grid">${infoFor(id)}</div>`;
+    return;
+  }
+  holder.parentElement.style.display = "";
+  const src = id === "geral" ? master() : ((DIAGRAMS[id] || `flowchart LR\n X["Sem diagrama p/ ${id}"]:::n`) + "\n" + CLASSDEFS);
+  const gid = "g" + (++rendered);
+  try {
+    const { svg, bindFunctions } = await mermaid.render(gid, src);
+    holder.innerHTML = svg;
+    if (bindFunctions) bindFunctions(holder);
+    attachNodeInteractions(holder);
+  } catch (e) { holder.innerHTML = `<pre style="color:#f0a0a0">erro: ${esc(e.message)}</pre>`; }
+  document.getElementById("info").innerHTML = `<div class="grid">${infoFor(id)}</div>`;
+}
+
+function buildNav() {
+  document.getElementById("nav").innerHTML = VIEWS.map((v) => v.sep ? `<div class="navsep">${esc(v.sep)}</div>` : `<div class="navitem" data-id="${esc(v.id)}"><span class="em">${v.emoji}</span>${esc(v.label)}</div>`).join("");
+  document.querySelectorAll(".navitem").forEach((n) => n.addEventListener("click", () => sel(n.dataset.id)));
+}
+function badges() {
+  if (!MODEL) return;
+  const v = MODEL.versions;
+  const b = [["Conversas", MODEL.capture.total], ["Abas", MODEL.tabs.length], ["Endpoints", MODEL.endpoints.length], ["Ferramentas", MODEL.tools.total], ["App óculos", "v" + (v.hubApp || "?")], ["Userscript", "v" + (v.captureUserscript || "?")]];
+  document.getElementById("badges").innerHTML = b.map(([l, n]) => `<div class="badge"><b>${n}</b>${l}</div>`).join("") + `<div class="badge sub" style="align-self:center">atualizado ${new Date(MODEL.generated_at).toLocaleString("pt-BR")}</div>`;
+}
+async function boot() {
+  mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "loose", flowchart: { curve: "basis", htmlLabels: true, nodeSpacing: 45, rankSpacing: 55 } });
+  buildNav();
+  try { MODEL = await fetch("/v1/architecture/model").then((r) => r.json()); } catch { MODEL = null; }
+  badges();
+  const current = () => decodeURIComponent(location.hash.replace(/^#/, "")) || "geral";
+  window.addEventListener("hashchange", () => render(current()));
+  render(current());
+}
+boot();
+</script>
+</body>
+</html>

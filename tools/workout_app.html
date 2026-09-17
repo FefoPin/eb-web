@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Even Brain — Treino</title>
+<style>
+  :root { --bg:#0a0f0c; --panel:#101a13; --line:#1d2b21; --accent:#27e08a; --warn:#e0b127; --err:#d77272; --text:#eef4f1; --muted:#8fa398; --mono:ui-monospace,Consolas,monospace; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:var(--bg); color:var(--text); font:14px/1.5 system-ui,Segoe UI,sans-serif; padding:16px; max-width:960px; margin:0 auto; }
+  h1 { font-size:18px; margin-bottom:12px; display:flex; align-items:center; gap:10px; }
+  h1 .dot { width:10px; height:10px; border-radius:50%; background:var(--accent); }
+  .tabs { display:flex; gap:6px; margin:12px 0; flex-wrap:wrap; }
+  .tabs button, .profile button { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:8px 14px; cursor:pointer; font-size:13px; }
+  .tabs button.on, .profile button.on { border-color:var(--accent); color:var(--accent); font-weight:700; }
+  .profile { display:flex; gap:6px; margin-bottom:10px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:12px; }
+  .panel h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin-bottom:10px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:600; font-size:11px; text-transform:uppercase; }
+  input, select { background:#0d1510; color:var(--text); border:1px solid var(--line); border-radius:4px; padding:6px 8px; font-size:13px; width:100%; }
+  input[type=number] { width:76px; }
+  .btn { background:var(--accent); color:#04130c; border:none; border-radius:6px; padding:8px 14px; font-weight:700; cursor:pointer; font-size:13px; }
+  .btn.ghost { background:transparent; color:var(--text); border:1px solid var(--line); }
+  .btn.warn { background:transparent; color:var(--err); border:1px solid var(--err); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .grow { flex:1; }
+  .muted { color:var(--muted); font-size:12px; }
+  .rest { font-family:var(--mono); font-size:34px; color:var(--warn); text-align:center; padding:8px; }
+  .pill { display:inline-block; border:1px solid var(--line); border-radius:12px; padding:2px 10px; font-size:11px; color:var(--muted); }
+  .pill.ok { border-color:var(--accent); color:var(--accent); }
+  .pr { color:var(--accent); font-weight:700; }
+  .exnav { display:flex; gap:6px; align-items:center; margin-bottom:8px; }
+  .exnav .name { font-size:16px; font-weight:700; flex:1; }
+  #toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:var(--panel); border:1px solid var(--accent); border-radius:8px; padding:10px 18px; display:none; }
+  .drop { border:1px dashed #41604d; border-radius:8px; padding:18px; text-align:center; margin:10px 0; }
+  .notice { margin-top:10px; padding:10px; border:1px solid var(--line); border-radius:6px; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<h1><span class="dot"></span>Even Brain — Treino <span class="pill" id="statePill">carregando…</span></h1>
+<div class="profile">
+  <button id="pPrimary" class="on" onclick="setProfile('primary')">Primary</button>
+  <button id="pSecondary" onclick="setProfile('secondary')">Secondary</button>
+</div>
+<div class="tabs">
+  <button data-tab="active" class="on">Treino Ativo</button>
+  <button data-tab="routines">Rotinas</button>
+  <button data-tab="history">Histórico</button>
+  <button data-tab="transfer">Importar / Exportar</button>
+</div>
+<div id="view"></div>
+<div id="toast"></div>
+<script>
+// Same page works two ways: opened locally on the PC (http://127.0.0.1:4011/...,
+// direct calls, no auth needed) or opened remotely via the VM's Cloudflare relay
+// (https://YOUR-VM-RELAY.example.workers.dev/api/..., needs the "/api"
+// strip-prefix and a bearer token). A one-time "?token=" query param on first
+// visit is captured into localStorage and stripped from the URL bar so the
+// token never has to be pasted or re-typed, and never lingers in browser
+// history/bookmarks as plain query text.
+const REMOTE_ORIGIN = "YOUR-VM-RELAY.example.workers.dev";
+const isRemote = location.hostname.endsWith(REMOTE_ORIGIN);
+const API = isRemote ? "/api" : "";
+(function captureTokenFromUrl() {
+  const params = new URLSearchParams(location.search);
+  const token = params.get("token");
+  if (token) {
+    try { localStorage.setItem("evenBrainVmToken", token); } catch (e) {}
+    params.delete("token");
+    const rest = params.toString();
+    history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : ""));
+  }
+})();
+function vmToken() { try { return localStorage.getItem("evenBrainVmToken") || ""; } catch (e) { return ""; } }
+
+let profile = "primary";
+let tab = "active";
+let state = null;
+let editRoutine = null;
+let tick = null;
+
+function esc(s){ return String(s??"").replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c])); }
+function toast(m){ const t=document.getElementById("toast"); t.textContent=m; t.style.display="block"; setTimeout(()=>t.style.display="none", 2200); }
+async function api(p, body){
+  const headers = body ? {"content-type":"application/json"} : {};
+  if (isRemote) { const t = vmToken(); if (t) headers.authorization = `Bearer ${t}`; }
+  const r = await fetch(API + p, { method: body ? "POST" : "GET", headers, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(()=>({ok:false,error:"bad json"}));
+  if (!r.ok && j.error) toast("Erro: " + j.error);
+  return j;
+}
+function setProfile(p){ profile=p; document.getElementById("pPrimary").classList.toggle("on", p==="primary"); document.getElementById("pSecondary").classList.toggle("on", p==="secondary"); refresh(); }
+document.querySelectorAll("[data-tab]").forEach(b=>b.addEventListener("click", ()=>{ tab=b.dataset.tab; document.querySelectorAll("[data-tab]").forEach(x=>x.classList.toggle("on", x===b)); render(); }));
+
+async function refresh(){
+  state = await api(`/v1/workout/state?profile=${profile}`);
+  document.getElementById("statePill").textContent = state.active ? "sessão ativa" : "pronto";
+  document.getElementById("statePill").className = "pill" + (state.active ? " ok" : "");
+  render();
+}
+
+function render(){
+  const v = document.getElementById("view");
+  if (!state) { v.innerHTML = "<div class='muted'>Carregando…</div>"; return; }
+  if (tab === "active") renderActive(v);
+  else if (tab === "routines") renderRoutines(v);
+  else if (tab === "history") renderHistory(v);
+  else renderTransfer(v);
+}
+
+function renderTransfer(v){
+  v.innerHTML = `<div class="panel"><h2>Template universal de treino</h2>
+    <p>Baixe o modelo JSON, preencha manualmente ou entregue a uma IA junto com seu treino. Depois importe aqui. O Even Brain valida tudo antes de substituir as rotinas; o histórico permanece intacto.</p>
+    <div class="row" style="margin-top:12px"><a class="btn" href="${API}/v1/workout/template?profile=${profile}" download>Baixar template vazio</a><a class="btn ghost" href="${API}/v1/workout/export?profile=${profile}" download>Exportar programa atual</a></div></div>
+    <div class="panel"><h2>Importar para ${profile==='primary'?'Primary':'Secondary'}</h2>
+      <div class="drop"><label class="btn ghost">Escolher arquivo JSON<input id="programFile" type="file" accept="application/json,.json" hidden></label><p class="muted" style="margin-top:8px">A importação substitui apenas as rotinas deste perfil. Histórico e recordes não são apagados.</p></div>
+      <div id="importPreview" class="notice muted">Nenhum arquivo selecionado.</div></div>`;
+  document.getElementById('programFile').addEventListener('change', previewProgramFile);
+}
+
+let pendingProgram = null;
+async function previewProgramFile(event){
+  const file=event.target.files[0]; if(!file)return;
+  const out=document.getElementById('importPreview');
+  try{
+    pendingProgram=JSON.parse(await file.text());
+    const result=await api('/v1/workout/import/preview',{profile,program:pendingProgram});
+    out.innerHTML=result.ok
+      ? `<b>Pronto para importar</b><br>${result.routineCount} rotinas · ${result.exerciseCount} exercícios<br><button class="btn" style="margin-top:10px" onclick="applyProgramImport()">Confirmar importação</button>`
+      : `<b>Arquivo inválido</b><br>${(result.errors||[]).map(esc).join('<br>')}`;
+  }catch(error){ pendingProgram=null; out.textContent='Arquivo inválido: '+error.message; }
+}
+async function applyProgramImport(){
+  if(!pendingProgram||!confirm(`Substituir as rotinas de ${profile} pelo programa importado? O histórico será preservado.`))return;
+  const result=await api('/v1/workout/import/apply',{profile,program:pendingProgram});
+  if(result.ok){ pendingProgram=null; toast(`${result.routineCount} rotinas importadas; histórico preservado`); await refresh(); tab='routines'; document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('on',x.dataset.tab===tab)); render(); }
+}
+
+function fmtRest(sec){ const m=Math.floor(sec/60), s=sec%60; return `${m}:${String(s).padStart(2,"0")}`; }
+
+function renderActive(v){
+  const a = state.active;
+  if (!a) {
+    v.innerHTML = `<div class="panel"><h2>Iniciar treino — ${esc(state.profiles?.[profile]?.name||profile)}</h2>
+      <div class="row">${(state.routines||[]).map(r=>`<button class="btn ghost" onclick="startSession('${esc(r.id)}')">${esc(r.code||"")} ${esc(r.title)} <span class="muted">(${r.exerciseCount} ex)</span></button>`).join("")}</div>
+      ${state.lastSession?`<p class="muted" style="margin-top:10px">Último: ${esc(state.lastSession.routineTitle)} em ${esc((state.lastSession.endedAt||"").slice(0,10))} · ${state.lastSession.summary?.volume??"?"} kg volume</p>`:""}
+    </div>`;
+    return;
+  }
+  const ex = a.exercises[a.currentExerciseIndex];
+  const cur = a.currentExercise || {};
+  const last = cur.last, sug = cur.suggestion;
+  v.innerHTML = `
+  <div class="panel">
+    <div class="exnav">
+      <button class="btn ghost" onclick="nav('prev')">◀</button>
+      <div class="name">${a.currentExerciseIndex+1}/${a.exercises.length} · ${esc(ex.name)} ${ex.skipped?"<span class='pill'>pulado</span>":""}</div>
+      <button class="btn ghost" onclick="nav('next')">▶</button>
+    </div>
+    <p class="muted">Alvo: ${ex.targetSets}x${esc(ex.targetReps)} · RIR ${ex.targetRir} · descanso ${ex.restSeconds}s
+      ${ex.targetSource==="default"?"<span class='pill'>alvo padrão — confirmar com a Valéria</span>":""}</p>
+    ${last?`<p class="muted">Último (${esc(last.date)}): <b>${last.weight}kg × ${last.reps}</b>${last.rir!=null?` · RIR ${last.rir}`:""}</p>`:"<p class='muted'>Primeira vez neste exercício.</p>"}
+    ${sug?`<p class="muted">Sugestão: <b>${sug.weight??"livre"}${sug.weight?"kg":""}</b> · ${esc(sug.note||"")}</p>`:""}
+    <table><thead><tr><th>#</th><th>Tipo</th><th>Kg</th><th>Reps</th><th>RIR</th><th></th></tr></thead>
+    <tbody>
+      ${ex.sets.map(s=>`<tr><td>${s.number}</td><td>${esc(s.type)}</td><td>${s.weight??""}</td><td>${s.reps??""}</td><td>${s.rir??""}</td>
+        <td><button class="btn ghost" onclick="editSetPrompt(${a.currentExerciseIndex},${s.number},${s.weight??0},${s.reps??0})">editar</button></td></tr>`).join("")}
+      <tr>
+        <td>${ex.sets.length+1}</td>
+        <td><select id="nType"><option value="working">work</option><option value="warmup">aquec.</option><option value="drop">drop</option><option value="failure">falha</option><option value="backoff">backoff</option></select></td>
+        <td><input id="nW" type="number" step="0.5" value="${sug?.weight??last?.weight??""}"></td>
+        <td><input id="nR" type="number" value="${last?.reps??""}"></td>
+        <td><input id="nRir" type="number" value="${ex.targetRir??2}"></td>
+        <td><button class="btn" onclick="logSet()">✓ Concluir série</button></td>
+      </tr>
+    </tbody></table>
+    <div class="rest" id="restBox" style="display:${a.restRemaining>0?"block":"none"}">${fmtRest(a.restRemaining||0)}</div>
+    <div class="row" style="margin-top:8px">
+      <button class="btn ghost" onclick="rest('start')">Descanso</button>
+      <button class="btn ghost" onclick="rest('adjust',15)">+15s</button>
+      <button class="btn ghost" onclick="rest('adjust',-15)">−15s</button>
+      <button class="btn ghost" onclick="rest('skip')">Pular descanso</button>
+      <span class="grow"></span>
+      <button class="btn ghost" onclick="nav('skip')">Pular exercício</button>
+      <button class="btn ghost" onclick="replaceExercise()">Substituir</button>
+    </div>
+  </div>
+  <div class="panel">
+    <h2>Sessão — ${esc(a.routineTitle)} · volume ${a.volume} kg</h2>
+    ${a.exercises.map((e,i)=>`<div class="row" style="padding:3px 0">
+      <span class="pill ${i===a.currentExerciseIndex?"ok":""}" style="cursor:pointer" onclick="nav('goto',${i})">${i+1}</span>
+      <span class="grow">${esc(e.name)} ${e.skipped?"(pulado)":""}</span>
+      <span class="muted">${e.sets.filter(s=>s.type!=="warmup").length}/${e.targetSets}</span></div>`).join("")}
+    <div class="row" style="margin-top:12px">
+      <button class="btn" onclick="finish()">Finalizar treino</button>
+      <button class="btn warn" onclick="cancelSession()">Descartar sessão</button>
+    </div>
+  </div>`;
+  if (tick) clearInterval(tick);
+  if (a.restRemaining > 0) {
+    let r = a.restRemaining;
+    tick = setInterval(()=>{ r=Math.max(0,r-1); const b=document.getElementById("restBox"); if(b){ b.textContent=fmtRest(r); if(r===0){ b.style.display="none"; toast("Descanso concluído!"); clearInterval(tick);} } }, 1000);
+  }
+}
+
+function renderRoutines(v){
+  if (editRoutine) return renderRoutineEditor(v);
+  v.innerHTML = `<div class="panel"><h2>Rotinas de ${profile==="primary"?"Primary":"Secondary"}</h2>
+    ${(state.routines||[]).map(r=>`<div class="row" style="padding:5px 0">
+      <span class="grow"><b>${esc(r.code||"")}</b> ${esc(r.title)} <span class="muted">· ${esc(r.goal||"")} · ${r.exerciseCount} exercícios</span></span>
+      <button class="btn ghost" onclick="openRoutine('${esc(r.id)}')">Editar</button>
+      <button class="btn ghost" onclick="dupRoutine('${esc(r.id)}')">Duplicar</button>
+    </div>`).join("")}
+    <div style="margin-top:10px"><button class="btn" onclick="newRoutine()">+ Nova rotina</button></div></div>`;
+}
+
+function renderRoutineEditor(v){
+  const r = editRoutine;
+  v.innerHTML = `<div class="panel"><h2>${r.id?"Editar":"Nova"} rotina</h2>
+    <div class="row"><input id="rTitle" placeholder="Título" value="${esc(r.title||"")}" class="grow"><input id="rGoal" placeholder="Objetivo/foco" value="${esc(r.goal||"")}" class="grow"></div>
+    <table style="margin-top:10px"><thead><tr><th>#</th><th>Exercício</th><th>Séries</th><th>Reps</th><th>RIR</th><th>Desc(s)</th><th></th></tr></thead><tbody>
+    ${(r.exercises||[]).map((e,i)=>`<tr>
+      <td>${i+1} <button class="btn ghost" onclick="moveEx(${i},-1)">↑</button><button class="btn ghost" onclick="moveEx(${i},1)">↓</button></td>
+      <td><input value="${esc(e.name||"")}" onchange="editRoutine.exercises[${i}].name=this.value"></td>
+      <td><input type="number" value="${e.targetSets??3}" onchange="editRoutine.exercises[${i}].targetSets=Number(this.value)"></td>
+      <td><input style="width:70px" value="${esc(e.targetReps??"8-12")}" onchange="editRoutine.exercises[${i}].targetReps=this.value"></td>
+      <td><input type="number" value="${e.targetRir??2}" onchange="editRoutine.exercises[${i}].targetRir=Number(this.value)"></td>
+      <td><input type="number" value="${e.restSeconds??90}" onchange="editRoutine.exercises[${i}].restSeconds=Number(this.value)"></td>
+      <td><button class="btn ghost" onclick="editRoutine.exercises.splice(${i},1);render()">✕</button></td></tr>`).join("")}
+    </tbody></table>
+    <div class="row" style="margin-top:10px">
+      <button class="btn ghost" onclick="editRoutine.exercises.push({name:'',targetSets:3,targetReps:'8-12',targetRir:2,restSeconds:90});render()">+ exercício</button>
+      <span class="grow"></span>
+      <button class="btn ghost" onclick="editRoutine=null;render()">Cancelar</button>
+      ${r.id?`<button class="btn warn" onclick="delRoutine('${esc(r.id)}')">Excluir</button>`:""}
+      <button class="btn" onclick="saveRoutine()">Salvar rotina</button>
+    </div></div>`;
+}
+
+async function renderHistoryData(){ return api(`/v1/workout/history?profile=${profile}&limit=30`); }
+function renderHistory(v){
+  v.innerHTML = "<div class='panel muted'>Carregando histórico…</div>";
+  renderHistoryData().then(h=>{
+    v.innerHTML = `<div class="panel"><h2>Histórico (${h.total||0} sessões)</h2>
+      ${(h.sessions||[]).map(s=>`<div class="row" style="padding:5px 0">
+        <span class="grow"><b>${esc((s.endedAt||"").slice(0,10))}</b> ${esc(s.routineTitle)}</span>
+        <span class="muted">${s.summary?.durationMinutes??"?"} min · ${s.summary?.volume??"?"} kg · ${s.summary?.sets??"?"} séries</span>
+        ${s.summary?.prs?.length?`<span class="pr">${s.summary.prs.length} PR${s.summary.prs.length>1?"s":""}</span>`:""}
+      </div>`).join("") || "<p class='muted'>Nenhuma sessão registrada ainda.</p>"}</div>
+      <div class="panel"><h2>Histórico por exercício</h2>
+      <div class="row"><input id="exq" placeholder="Nome do exercício (ex: Leg Press 45°)" class="grow"><button class="btn ghost" onclick="exHist()">Buscar</button></div>
+      <div id="exhistout"></div></div>`;
+  });
+}
+async function exHist(){
+  const name = document.getElementById("exq").value.trim(); if(!name) return;
+  const h = await api(`/v1/workout/history?profile=${profile}&exercise=${encodeURIComponent(name)}`);
+  document.getElementById("exhistout").innerHTML = `
+    ${h.best?`<p style="margin:8px 0">Recordes: <span class="pr">${h.best.weight}kg</span> · e1RM <span class="pr">${h.best.e1rm}</span></p>`:""}
+    ${(h.entries||[]).map(e=>`<div class="muted">${esc(e.date)}: ${e.sets.map(s=>`${s.weight??"?"}×${s.reps??"?"}`).join(", ")}</div>`).join("") || "<p class='muted'>Sem registros.</p>"}`;
+}
+
+async function startSession(id){ const r = await api("/v1/workout/start", {profile, routineId:id}); if(r.ok) toast("Treino iniciado!"); refresh(); }
+async function logSet(){
+  const body = { profile,
+    type: document.getElementById("nType").value,
+    weight: Number(document.getElementById("nW").value)||null,
+    reps: Number(document.getElementById("nR").value)||null,
+    rir: document.getElementById("nRir").value===""?null:Number(document.getElementById("nRir").value) };
+  const r = await api("/v1/workout/set", body); if(r.ok) toast("Série registrada"); refresh();
+}
+async function editSetPrompt(exIdx, num, w, reps){
+  const nw = prompt("Peso (kg):", w); if(nw===null) return;
+  const nr = prompt("Reps:", reps); if(nr===null) return;
+  await api("/v1/workout/set/edit", {profile, exerciseIndex:exIdx, setNumber:num, patch:{weight:Number(nw), reps:Number(nr)}});
+  refresh();
+}
+async function rest(action, seconds){ await api("/v1/workout/rest", {profile, action, seconds}); refresh(); }
+async function nav(action, index){ await api("/v1/workout/navigate", {profile, action, index}); refresh(); }
+async function replaceExercise(){ const name = prompt("Substituir por qual exercício?"); if(!name) return; await api("/v1/workout/navigate", {profile, action:"replace", name}); refresh(); }
+async function finish(){
+  if(!confirm("Finalizar e salvar o treino?")) return;
+  const r = await api("/v1/workout/finish", {profile});
+  if(r.ok){ toast(`Treino salvo! ${r.summary.volume}kg · ${r.summary.sets} séries` + (r.summary.prs.length?` · ${r.summary.prs.length} PR!`:"")); }
+  refresh();
+}
+async function cancelSession(){ if(!confirm("Descartar a sessão SEM salvar?")) return; await api("/v1/workout/cancel", {profile}); refresh(); }
+async function openRoutine(id){ const r = await api(`/v1/workout/routine?profile=${profile}&id=${encodeURIComponent(id)}`); if(r.ok){ editRoutine = r.routine; render(); } }
+async function dupRoutine(id){ const r = await api(`/v1/workout/routine?profile=${profile}&id=${encodeURIComponent(id)}`); if(r.ok){ editRoutine = {...r.routine, id:null, title:r.routine.title+" (cópia)"}; render(); } }
+function newRoutine(){ editRoutine = {title:"", goal:"", exercises:[{name:"",targetSets:3,targetReps:"8-12",targetRir:2,restSeconds:90}]}; render(); }
+function moveEx(i,d){ const a=editRoutine.exercises; const j=i+d; if(j<0||j>=a.length)return; [a[i],a[j]]=[a[j],a[i]]; render(); }
+async function saveRoutine(){
+  editRoutine.title = document.getElementById("rTitle").value.trim();
+  editRoutine.goal = document.getElementById("rGoal").value.trim();
+  editRoutine.exercises = (editRoutine.exercises||[]).filter(e=>e.name && e.name.trim());
+  if(!editRoutine.title || !editRoutine.exercises.length){ toast("Título e ao menos 1 exercício."); return; }
+  const r = await api("/v1/workout/routine", {profile, routine: editRoutine});
+  if(r.ok){ toast("Rotina salva"); editRoutine=null; refresh(); }
+}
+async function delRoutine(id){ if(!confirm("Excluir esta rotina?")) return; await api("/v1/workout/routine/delete", {profile, routineId:id}); editRoutine=null; refresh(); }
+
+refresh();
+setInterval(()=>{ if(tab==="active") refresh(); }, 20000);
+</script>
+</body>
+</html>

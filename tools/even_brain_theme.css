@@ -1,0 +1,136 @@
+/*
+ * Even Brain shared design tokens.
+ * Dark, black-and-green HUD-inspired theme — ported from the Lovable
+ * redesign (oklch tokens -> hex) and reconciled with the #27E08A accent
+ * already used across every dashboard in this app.
+ *
+ * Green is reserved for: live state, primary action, active/selected,
+ * focus. Long text, transcript body and secondary info stay neutral.
+ *
+ * Legacy variable names (--bg, --accent, --text, --muted, --line, --warn,
+ * --error) are kept as aliases so existing inline styles in
+ * brain_dashboard.html keep working without a rename.
+ */
+:root {
+    color-scheme: dark;
+
+    /* Core surfaces */
+    --background: #070a09;
+    --elevated: #0c1210;
+    --panel: #101714;
+    --panel-hover: #141d19;
+    --card: #101714;
+    --popover: #0e1512;
+
+    /* Text */
+    --foreground: #edf4f0;
+    --muted-foreground: #a3b2aa;
+    --subtle-foreground: #68766f;
+
+    /* Brand green */
+    --primary: #27e08a;
+    --primary-soft: #7befb6;
+    --primary-muted: #3fa578;
+    --primary-foreground: #04130c;
+
+    /* Status */
+    --warning: #e8b84a;
+    --destructive: #e46b6b;
+    --info: #88a4e6;
+
+    /* Structure */
+    --border: rgba(255, 255, 255, 0.07);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --ring: rgba(39, 224, 138, 0.5);
+
+    --radius-sm: 6px;
+    --radius-md: 8px;
+    --radius-lg: 12px;
+    --radius-xl: 16px;
+    --radius-full: 999px;
+
+    --shadow-panel: 0 1px 0 0 rgba(255, 255, 255, 0.03) inset, 0 12px 32px -20px rgba(0, 0, 0, 0.9);
+    --shadow-float: 0 24px 60px -24px rgba(0, 0, 0, 0.95);
+
+    --font-sans: 'Space Grotesk', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Legacy aliases used by older inline styles across the app */
+    --bg: var(--background);
+    --accent: var(--primary);
+    --accent-dim: var(--primary-muted);
+    --text: var(--foreground);
+    --muted: var(--muted-foreground);
+    --line: var(--border);
+    --warn: var(--warning);
+    --error: var(--destructive);
+}
+
+/* Panel surface: tonal contrast instead of borders everywhere. */
+.eb-panel {
+    background-color: var(--panel);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-panel);
+}
+
+.eb-surface {
+    background-color: var(--elevated);
+    border-radius: var(--radius-lg);
+}
+
+.eb-label {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--subtle-foreground);
+}
+
+.eb-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+}
+.eb-scroll::-webkit-scrollbar { width: 6px; }
+.eb-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
+
+.eb-live-dot {
+    position: relative;
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--primary);
+}
+.eb-live-dot::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: var(--primary);
+    animation: eb-pulse 2s ease-out infinite;
+}
+@keyframes eb-pulse {
+    0% { opacity: 0.6; transform: scale(1); }
+    100% { opacity: 0; transform: scale(2.6); }
+}
+
+.eb-badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: var(--radius-full);
+    font-family: var(--font-mono); font-size: 11px; font-weight: 500;
+    letter-spacing: 0.02em;
+    background: rgba(255, 255, 255, 0.04); color: var(--muted-foreground);
+}
+.eb-badge .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.eb-badge.ok, .eb-badge.live { background: rgba(39, 224, 138, 0.12); color: var(--primary-soft); }
+.eb-badge.degraded { background: rgba(232, 184, 74, 0.12); color: var(--warning); }
+.eb-badge.down, .eb-badge.err { background: rgba(228, 107, 107, 0.12); color: var(--destructive); }
+.eb-badge.idle { background: rgba(255, 255, 255, 0.05); color: var(--subtle-foreground); }
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.001ms !important;
+    }
+}

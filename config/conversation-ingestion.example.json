@@ -1,0 +1,24 @@
+{
+  "conversation_ingestion": {
+    "enabled": false,
+    "timezone": "UTC",
+    "initial_backfill_from": null,
+    "providers": {
+      "chatgpt": { "enabled": false },
+      "claude": { "enabled": false }
+    },
+    "capture": {
+      "mode": "local_browser",
+      "host": "127.0.0.1",
+      "port": 4025,
+      "localhost_only": true,
+      "auto_pair": true,
+      "periodic_check_seconds": 45,
+      "save_after_response": true
+    },
+    "raw_storage": { "use_existing_vault_structure": true, "preferred_folder": null },
+    "compiler": { "enabled": false, "mode": "review", "incremental_only": true },
+    "indexing": { "enabled": true, "incremental_only": true, "debounce_ms": 8000 },
+    "exclusions": { "tags": ["no_compile", "no_index", "private"], "sensitive_content": true }
+  }
+}

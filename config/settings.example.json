@@ -1,0 +1,34 @@
+{
+  "configVersion": 1,
+  "revision": 0,
+  "profile": {
+    "name": "",
+    "email": "",
+    "timezone": "UTC",
+    "language": "en",
+    "workoutProfile": "default"
+  },
+  "storage": {
+    "vaultPath": "",
+    "folders": {
+      "rawConversations": "90_Imports",
+      "meetings": "20_Trabalho/Reunioes",
+      "sumexamples": "60_Diario/Resumos_IA",
+      "knowledge": "50_Conhecimento",
+      "archive": "90_Imports/Archive"
+    }
+  },
+  "ai": {
+    "enabled": true,
+    "preset": "balanced",
+    "providerPriority": ["glm", "anthropic", "openai", "gemini"],
+    "advanced": { "roles": {} }
+  },
+  "integrations": {
+    "obsidian": { "enabled": false }
+  },
+  "devices": {
+    "g2": { "enabled": false },
+    "iphone": { "enabled": false }
+  }
+}

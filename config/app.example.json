@@ -1,0 +1,15 @@
+{
+  "configVersion": 1,
+  "server": {
+    "host": "127.0.0.1",
+    "port": 4011,
+    "publicBaseUrl": "",
+    "trustedOrigins": []
+  },
+  "features": {
+    "meetingCopilot": true,
+    "interviewCopilot": true,
+    "workout": false,
+    "conversationIngestion": false
+  }
+}

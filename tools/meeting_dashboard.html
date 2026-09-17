@@ -1,0 +1,2499 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Even G2 Meeting Assistant — Dashboard</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/v1/meeting/theme.css">
+    <!-- Transcript reconciliation rules (partial/final, ordering, de-dup,
+         session isolation) shared verbatim with the Node test suite. -->
+    <script src="/v1/meeting/stream-reducer.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        /* An author `display:grid/flex` rule outranks the UA stylesheet's
+           `[hidden]{display:none}`, so collapsing a panel silently did nothing.
+           This keeps `hidden` authoritative for every collapsible region. */
+        [hidden] { display: none !important; }
+        /* The page scrolls. Panels are sized by the user (drag the grip at the
+           bottom of each one) and are free to be taller than the viewport —
+           locking everything to 100vh made the blocks too small to read. */
+        html, body { min-height: 100%; }
+        body {
+            font-family: var(--font-sans);
+            background: var(--background);
+            color: var(--foreground);
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+        }
+        button, select, input, textarea { font-family: inherit; }
+        button { cursor: pointer; }
+
+        /* ---------- Top bar ---------- */
+        .eb-topbar {
+            background: rgba(12, 18, 16, 0.85);
+            border-bottom: 1px solid var(--border);
+            padding: 7px 16px;
+            display: flex; align-items: center; justify-content: space-between;
+            flex: none;
+        }
+        .eb-topbar-left { display: flex; align-items: center; gap: 10px; }
+        .eb-logo {
+            width: 22px; height: 22px;
+            background: linear-gradient(135deg, var(--primary), var(--primary-muted));
+            border-radius: 5px;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 10px; font-weight: 700; color: var(--primary-foreground);
+        }
+        .eb-topbar h1 { font-size: 13px; font-weight: 700; letter-spacing: -0.01em; }
+        .eb-topbar h1 span { color: var(--subtle-foreground); font-weight: 400; }
+        .back-link { font-size: 12.5px; color: var(--muted-foreground); text-decoration: none; }
+        .back-link:hover { color: var(--foreground); }
+
+        /* ---------- Layout ---------- */
+        .eb-main {
+            padding: 10px 14px 16px; width: 100%;
+            flex: none;
+            display: flex; flex-direction: column; gap: 8px;
+            position: relative; /* anchor for the floating setup panel */
+        }
+        .eb-panel { background: var(--panel); border-radius: var(--radius-lg); box-shadow: var(--shadow-panel); }
+
+        /* ---------- Meeting header (compact single row) ---------- */
+        .meeting-header { padding: 8px 14px; flex: none; }
+        .mh-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+        .mh-title-wrap { min-width: 0; flex: 1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+        #meetingTitle {
+            font-size: 16px; font-weight: 600; letter-spacing: -0.01em;
+            background: transparent; border: 1px solid transparent; border-radius: 6px;
+            color: var(--foreground); padding: 2px 6px; margin-left: -6px;
+            min-width: 120px; max-width: 34vw;
+        }
+        #meetingTitle:hover, #meetingTitle:focus { border-color: var(--border-strong); background: var(--elevated); outline: none; }
+        .mh-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--muted-foreground); }
+        .mh-meta .sep { color: var(--subtle-foreground); }
+        .stt-chip {
+            display: inline-flex; align-items: center; gap: 5px;
+            padding: 2px 8px; border-radius: 999px; cursor: help;
+            font-family: var(--font-mono); font-size: 10.5px; font-weight: 500;
+            background: rgba(255,255,255,0.05); color: var(--subtle-foreground);
+        }
+        .stt-chip .dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
+        .stt-chip .stt-mode { opacity: 0.75; }
+        .stt-chip.ok { background: rgba(39,224,138,0.12); color: var(--primary-soft); }
+        .stt-chip.degraded { background: rgba(232,184,74,0.12); color: var(--warning); }
+        .stt-chip.err { background: rgba(228,107,107,0.12); color: var(--destructive); }
+        .stt-chip.idle { background: rgba(255,255,255,0.05); color: var(--subtle-foreground); }
+
+        .mh-timer { display: flex; align-items: baseline; gap: 6px; }
+        .mh-timer .value { font-family: var(--font-mono); font-size: 21px; font-weight: 600; font-variant-numeric: tabular-nums; }
+        .mh-actions { display: flex; align-items: center; gap: 6px; position: relative; }
+
+        .btn {
+            font-weight: 600; font-size: 12.5px;
+            padding: 6px 13px; border-radius: var(--radius-sm); border: none;
+            transition: background 0.15s ease;
+            display: inline-flex; align-items: center; gap: 6px;
+            background: var(--elevated); color: var(--foreground);
+        }
+        .btn:hover { background: var(--panel-hover); }
+        .btn:disabled { opacity: 0.35; cursor: not-allowed; }
+        .btn-primary { background: var(--primary); color: var(--primary-foreground); }
+        .btn-primary:hover { background: var(--primary-soft); }
+        .btn-outline { background: transparent; border: 1px solid var(--border-strong); color: var(--foreground); }
+        .btn-outline:hover { background: var(--elevated); }
+        .btn-ghost { background: transparent; color: var(--muted-foreground); }
+        .btn-ghost:hover { background: var(--elevated); color: var(--foreground); }
+        .btn-danger { background: rgba(228, 107, 107, 0.12); color: var(--destructive); }
+        .btn-danger:hover { background: rgba(228, 107, 107, 0.2); }
+        .btn-icon { padding: 6px; }
+        .btn-sm { padding: 4px 9px; font-size: 11.5px; }
+
+        .eb-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; font-family: var(--font-mono); font-size: 10.5px; font-weight: 500; }
+        .eb-badge .dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+        .eb-badge.live { background: rgba(228, 107, 107, 0.12); color: var(--destructive); }
+        .eb-badge.live .dot { animation: eb-blink 1.2s infinite ease-in-out; }
+        .eb-badge.paused { background: rgba(232, 184, 74, 0.12); color: var(--warning); }
+        .eb-badge.idle { background: rgba(255,255,255,0.05); color: var(--subtle-foreground); }
+        .eb-badge.ok { background: rgba(39,224,138,0.12); color: var(--primary-soft); }
+        .eb-badge.warn { background: rgba(232,184,74,0.12); color: var(--warning); }
+        .eb-badge.err { background: rgba(228,107,107,0.12); color: var(--destructive); }
+        .eb-badge.busy { background: rgba(122,162,255,0.14); color: #9db4ff; }
+        .eb-badge.busy .dot { animation: eb-blink 0.9s infinite ease-in-out; }
+        @keyframes eb-blink { 0%,100% { opacity: 0.45; } 50% { opacity: 1; } }
+
+        /* Overflow menu */
+        .menu-wrap { position: relative; }
+        .menu-pop {
+            position: absolute; right: 0; top: calc(100% + 6px); min-width: 200px;
+            background: var(--popover); border-radius: var(--radius-md); box-shadow: var(--shadow-float);
+            padding: 6px; z-index: 50; display: none;
+        }
+        .menu-pop.open { display: block; }
+        .menu-pop button {
+            width: 100%; text-align: left; background: transparent; border: none;
+            color: var(--foreground); padding: 8px 10px; font-size: 13px; border-radius: var(--radius-sm);
+        }
+        .menu-pop button:hover { background: var(--panel-hover); }
+        .menu-pop button.danger { color: var(--destructive); }
+        .menu-pop hr { border: none; border-top: 1px solid var(--border); margin: 4px 0; }
+
+        /* ---------- Session summary / setup (one control) ---------- */
+        .summary-bar {
+            width: 100%; display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+            background: var(--elevated); border-radius: var(--radius-md); padding: 6px 14px;
+            border: none; color: inherit; text-align: left; flex: none;
+        }
+        .summary-bar:hover { background: var(--panel-hover); }
+        .summary-item { display: none; align-items: baseline; gap: 6px; }
+        @media (min-width: 720px) { .summary-item { display: flex; } }
+        .summary-item .v { font-family: var(--font-mono); font-size: 12px; }
+        .summary-toggle { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted-foreground); }
+        .chev { transition: transform 0.15s; font-size: 11px; }
+        .chev.open { transform: rotate(180deg); }
+
+        /* The setup drawer is the only expand/collapse in the page, and it
+           FLOATS over the workspace instead of sitting in the column flow.
+           Inline, it stole vertical space and squeezed the transcript down to a
+           few lines every time it was opened. */
+        .setup-grid {
+            position: absolute; z-index: 90;
+            left: 14px; right: 14px; top: var(--setup-top, 96px);
+            display: grid; grid-template-columns: 1.1fr 1fr; gap: 10px;
+            align-items: start;
+            max-height: min(58vh, 520px); overflow-y: auto;
+            padding: 2px; border-radius: var(--radius-lg);
+            background: rgba(7, 16, 11, 0.86);
+            backdrop-filter: blur(8px);
+            box-shadow: var(--shadow-float);
+        }
+        @media (max-width: 900px) { .setup-grid { grid-template-columns: 1fr; } }
+        /* Click-away target so the floating panel behaves like a real popover. */
+        .setup-scrim { position: absolute; inset: 0; z-index: 80; display: none; }
+        .setup-scrim.open { display: block; }
+        .setup-panel-body { padding: 12px 16px 14px; }
+        .setup-panel-body h3 { font-size: 12.5px; font-weight: 600; margin-bottom: 2px; }
+        .setup-panel-body h3 span { font-size: 11px; color: var(--subtle-foreground); font-family: var(--font-mono); font-weight: 400; margin-left: 6px; }
+        .field { display: flex; flex-direction: column; gap: 4px; }
+        .field label { font-size: 11.5px; color: var(--muted-foreground); }
+        .field select, .field input[type="text"], .field textarea {
+            background: var(--elevated); border: 1px solid var(--border-strong);
+            color: var(--foreground); border-radius: var(--radius-sm); padding: 7px 9px;
+            font-size: 12.5px; outline: none;
+        }
+        .field select:focus, .field input:focus, .field textarea:focus { border-color: var(--primary); }
+        .setup-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+        .setup-fields .span2 { grid-column: 1 / -1; }
+
+        .switch { position: relative; display: inline-block; width: 34px; height: 19px; flex: none; }
+        .switch input { opacity: 0; width: 0; height: 0; }
+        .switch .slider { position: absolute; cursor: pointer; inset: 0; background: rgba(255,255,255,0.12); border-radius: 20px; transition: 0.2s; }
+        .switch .slider::before { content: ""; position: absolute; height: 13px; width: 13px; left: 3px; bottom: 3px; background: #cfd6d2; border-radius: 50%; transition: 0.2s; }
+        .switch input:checked + .slider { background: var(--primary); }
+        .switch input:checked + .slider::before { transform: translateX(15px); background: var(--primary-foreground); }
+        .translation-row { display: flex; align-items: center; gap: 10px; background: var(--elevated); border-radius: var(--radius-sm); padding: 8px 11px; }
+
+        #prepNotesText { min-height: 96px; resize: vertical; line-height: 1.5; width: 100%; }
+        .prep-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 9px; }
+        .prep-meta { font-size: 11px; color: var(--subtle-foreground); margin-top: 7px; }
+
+        /* ---------- workspace ---------- */
+        /* Row heights are NOT derived from the viewport — each panel carries its
+           own resizable height, so the workspace can be taller than the screen
+           and the page scrolls to it. */
+        .workspace {
+            display: grid; gap: 10px; align-items: start;
+            grid-template-columns: minmax(0, 2.05fr) minmax(300px, 1fr);
+        }
+        /* Vertical layout (the default): Copilot below the transcript, both
+           full width. */
+        .workspace.stack { grid-template-columns: minmax(0, 1fr); }
+        /* Focus (either panel) hands the whole Meeting Assistant block to the
+           surviving panel — during an interview the tips need the middle of the
+           screen, not a side rail. */
+        .workspace.focus { grid-template-columns: minmax(0, 1fr); }
+        /* Collapsing always lays out as rows: a header-only vertical column in
+           side-by-side mode would be unreadable. */
+        .workspace.has-collapsed { grid-template-columns: minmax(0, 1fr) !important; }
+
+        .panel-flex { height: var(--panel-height, 420px); }
+        .panel-flex.collapsed { height: auto !important; overflow: visible; }
+        .panel-flex.collapsed > *:not(.panel-topbar) { display: none !important; }
+        .panel-collapse-btn { padding: 4px 7px; font-size: 12px; line-height: 1; }
+
+        /* Drag grip: the primary way to enlarge a block, so it has to read as a
+           handle at a glance rather than a hairline. */
+        .resize-grip {
+            flex: none; height: 18px; cursor: ns-resize; position: relative;
+            border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+            border-top: 1px solid var(--border);
+            background: rgba(255,255,255,0.02);
+            display: flex; align-items: center; justify-content: center;
+            transition: background 0.15s;
+        }
+        .resize-grip::before {
+            content: "⋮⋮⋮"; letter-spacing: 2px; font-size: 11px; line-height: 1;
+            transform: rotate(90deg); transform-origin: center;
+            color: var(--subtle-foreground); transition: color 0.15s;
+        }
+        .resize-grip:hover { background: rgba(39,224,138,0.08); }
+        .resize-grip:hover::before, .resize-grip.dragging::before { color: var(--primary); }
+        .resize-grip .size-readout {
+            position: absolute; right: 12px; font-family: var(--font-mono); font-size: 10px;
+            color: var(--subtle-foreground); opacity: 0; transition: opacity 0.15s;
+            pointer-events: none;
+        }
+        .resize-grip:hover .size-readout, .resize-grip.dragging .size-readout { opacity: 1; }
+        .resize-grip.dragging { background: rgba(39,224,138,0.14); }
+        .panel-flex.collapsed .resize-grip { display: none; }
+        body.resizing { cursor: ns-resize; user-select: none; }
+        @media (max-width: 1000px) { .workspace { grid-template-columns: minmax(0, 1fr); } }
+
+        .panel-flex { display: flex; flex-direction: column; overflow: hidden; min-height: 0; position: relative; }
+        .panel-topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 14px; flex: none; }
+        .panel-topbar h2 { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 7px; }
+        .divider { height: 1px; background: var(--border); flex: none; }
+
+        .tabs { display: flex; gap: 3px; background: var(--elevated); border-radius: var(--radius-sm); padding: 2px; }
+        .tabs button { background: transparent; border: none; color: var(--muted-foreground); font-size: 11.5px; padding: 4px 10px; border-radius: 5px; font-weight: 500; }
+        .tabs button.active { background: var(--panel-hover); color: var(--foreground); }
+        .tabs button:disabled { opacity: 0.35; cursor: not-allowed; }
+
+        .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+        .toggle-group { display: flex; background: var(--elevated); border-radius: var(--radius-sm); padding: 2px; gap: 2px; }
+        .toggle-group button { background: transparent; border: none; color: var(--muted-foreground); padding: 4px 8px; border-radius: 4px; font-size: 11.5px; }
+        .toggle-group button.active { background: var(--panel-hover); color: var(--foreground); }
+        .toolbar label.mini { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted-foreground); }
+
+        /* ---------- transcript ---------- */
+        .transcript-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 10px 18px 24px; scroll-behavior: auto; }
+        /* One consistent reading column, always left-aligned. Centring each
+           sentence individually made the transcript impossible to scan. */
+        .transcript-inner { margin: 0 auto; max-width: 760px; text-align: left; }
+        .transcript-inner.wide { max-width: none; }
+        .seg {
+            border-radius: 7px; padding: 3px 8px; margin-bottom: 3px;
+            line-height: 1.5; text-align: left;
+            border-left: 2px solid transparent;
+        }
+        .seg.newest { border-left-color: rgba(39,224,138,0.45); background: rgba(39,224,138,0.045); }
+        .seg .t { font-family: var(--font-mono); font-size: 10.5px; color: var(--subtle-foreground); margin-right: 9px; font-variant-numeric: tabular-nums; }
+        .seg .who { font-size: 10.5px; color: var(--primary-soft); font-weight: 600; margin-right: 6px; }
+        .seg.size-sm { font-size: 14.5px; }
+        .seg.size-md { font-size: 16.5px; }
+        .seg.size-lg { font-size: 19px; }
+        /* Interim text is visibly provisional so nobody quotes a word that the
+           final result is about to correct. */
+        .seg.partial { color: var(--muted-foreground); border-left-color: rgba(255,255,255,0.16); opacity: 0.92; }
+        .seg.partial::after { content: "▌"; margin-left: 3px; opacity: 0.5; animation: eb-blink 1s infinite; }
+        .split-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
+        .split-grid > div { padding: 0 14px; min-width: 0; }
+        .split-grid > div:first-child { border-right: 1px solid var(--border); padding-left: 0; }
+        .split-grid > div:last-child { padding-right: 0; }
+
+        .live-jump {
+            position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+            z-index: 20; box-shadow: var(--shadow-float); display: none;
+        }
+        .live-jump.show { display: inline-flex; }
+
+        .empty-state { display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 34px 20px; text-align: center; }
+        .empty-state .title { font-size: 13.5px; font-weight: 500; color: var(--muted-foreground); }
+        .empty-state .desc { font-size: 12px; color: var(--subtle-foreground); max-width: 300px; line-height: 1.5; }
+
+        /* ---------- Copilot ---------- */
+        .copilot-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 14px 14px; }
+        /* The Copilot gets the same reading controls as the transcript: a
+           comfortable centred column (or full width) and its own text size. */
+        .copilot-scroll.col > .qa-card, .copilot-scroll.col > .empty-state,
+        .copilot-scroll.col > article.qa-card { max-width: 860px; margin-left: auto; margin-right: auto; }
+        .copilot-scroll.size-sm .qs-body { font-size: 12px; }
+        .copilot-scroll.size-sm .qa-section.answer > .qs-body { font-size: 12.5px; }
+        .copilot-scroll.size-lg .qs-body { font-size: 15px; line-height: 1.55; }
+        .copilot-scroll.size-lg .qa-section.answer > .qs-body { font-size: 16px; }
+        .qa-card { background: var(--elevated); border-radius: var(--radius-md); padding: 12px; margin-bottom: 8px; }
+        .qa-card.featured { background: rgba(39,224,138,0.055); box-shadow: inset 0 0 0 1px rgba(39,224,138,0.18); }
+        .qa-card .head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+        .qa-card .head .icon { font-size: 13px; }
+        .qa-card .head .label { font-size: 12px; font-weight: 600; }
+        .qa-card .head .time { margin-left: auto; font-family: var(--font-mono); font-size: 10px; color: var(--subtle-foreground); }
+        /* The 3 key points lead every hint and are deliberately the loudest
+           thing on the card: they are what gets read mid-sentence. */
+        .qa-keypoints {
+            margin: 10px 0 2px; padding: 9px 12px 9px 30px;
+            list-style: decimal; border-radius: var(--radius-sm);
+            background: rgba(39,224,138,0.07);
+            box-shadow: inset 0 0 0 1px rgba(39,224,138,0.16);
+        }
+        .qa-keypoints li {
+            font-size: 14px; font-weight: 600; line-height: 1.45;
+            color: var(--primary-soft); padding-left: 2px;
+        }
+        .qa-keypoints li + li { margin-top: 3px; }
+        .qa-keypoints li::marker { color: rgba(39,224,138,0.55); font-weight: 600; }
+        .copilot-scroll.size-sm .qa-keypoints li { font-size: 12.5px; }
+        .copilot-scroll.size-lg .qa-keypoints li { font-size: 16px; }
+
+        /* Structured answer sections — never a JSON blob. */
+        .qa-section { margin-top: 9px; }
+        .qa-section > .qs-label {
+            font-size: 10px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase;
+            color: var(--subtle-foreground); font-family: var(--font-mono);
+        }
+        .qa-section > .qs-body { margin-top: 3px; font-size: 13px; line-height: 1.5; color: rgba(237,244,240,0.92); white-space: pre-wrap; overflow-wrap: anywhere; }
+        .qa-section.answer > .qs-body { background: rgba(0,0,0,0.2); border-radius: var(--radius-sm); padding: 8px 10px; font-size: 13.5px; }
+        .qa-card .source-line { margin-top: 9px; font-size: 10.5px; color: var(--subtle-foreground); font-family: var(--font-mono); overflow-wrap: anywhere; }
+        .qa-card .actions { margin-top: 9px; display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+        .qa-card .status-msg { margin-top: 5px; font-size: 10.5px; color: var(--subtle-foreground); font-family: var(--font-mono); min-height: 13px; }
+        .qa-error { background: rgba(228,107,107,0.08); box-shadow: inset 0 0 0 1px rgba(228,107,107,0.22); }
+
+        /* ---------- footer ---------- */
+        .eb-footer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 2px; flex: none; }
+        .eb-footer-bar .status-str { margin-left: auto; font-family: var(--font-mono); font-size: 10.5px; color: var(--subtle-foreground); }
+        /* The cockpit floats its own status pill over the bottom-right of this
+           iframe. Reserve that corner so the capture status is not sitting
+           underneath it. */
+        body.embedded .eb-footer-bar { padding-right: 360px; }
+        @media (max-width: 900px) { body.embedded .eb-footer-bar { padding-right: 2px; } }
+
+        /* ---------- health popover ---------- */
+        .health-btn { display: flex; align-items: center; gap: 6px; background: transparent; border: 1px solid var(--border-strong); border-radius: 999px; padding: 4px 11px; font-size: 11.5px; color: var(--muted-foreground); }
+        .health-pop {
+            position: absolute; right: 0; top: calc(100% + 8px); width: 300px;
+            background: var(--popover); border-radius: var(--radius-md); box-shadow: var(--shadow-float);
+            padding: 12px; z-index: 60; display: none;
+        }
+        .health-pop.open { display: block; }
+        .health-pop .row { display: flex; align-items: center; justify-content: space-between; padding: 5px 4px; font-size: 12px; }
+        .health-pop .row .name { color: var(--muted-foreground); }
+
+        /* ---------- drawers ---------- */
+        .drawer-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 300; display: none; }
+        .drawer-overlay.open { display: block; }
+        .drawer {
+            position: fixed; top: 0; bottom: 0; width: min(440px, 94vw);
+            background: var(--elevated); box-shadow: var(--shadow-float); z-index: 301;
+            display: flex; flex-direction: column; transition: transform 0.2s ease;
+        }
+        .drawer.right { right: 0; transform: translateX(100%); }
+        .drawer.right.open { transform: translateX(0); }
+        .drawer.left { left: 0; transform: translateX(-100%); }
+        .drawer.left.open { transform: translateX(0); }
+        .drawer-head { padding: 16px 20px; border-bottom: 1px solid var(--border); }
+        .drawer-head h3 { font-size: 15px; font-weight: 600; }
+        .drawer-head p { font-size: 12.5px; color: var(--muted-foreground); margin-top: 4px; line-height: 1.5; }
+        .drawer-body { flex: 1; overflow-y: auto; padding: 12px 20px 20px; }
+        .drawer-close { position: absolute; top: 14px; right: 14px; }
+        .diag-group { margin-bottom: 14px; }
+        .diag-group > h4 {
+            font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+            color: var(--subtle-foreground); font-family: var(--font-mono); margin-bottom: 4px;
+        }
+        .diag-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 4px; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+        .diag-row .val { font-family: var(--font-mono); font-size: 11.5px; color: var(--foreground); text-align: right; overflow-wrap: anywhere; }
+        .diag-row .val.good { color: var(--primary-soft); }
+        .diag-row .val.warn { color: var(--warning); }
+        .diag-row .val.bad { color: var(--destructive); }
+        .diag-err { font-family: var(--font-mono); font-size: 11px; padding: 5px 4px; border-bottom: 1px solid var(--border); color: var(--destructive); overflow-wrap: anywhere; }
+        .diag-err .when { color: var(--subtle-foreground); margin-right: 6px; }
+        /* The question a suggested answer belongs to. Without it a held or
+           slightly stale hint is easy to misread as answering whatever was
+           just asked. */
+        .hint-question {
+            font-size: 12.5px; line-height: 1.45; color: var(--muted-foreground);
+            border-left: 2px solid var(--primary-soft); padding: 4px 0 4px 9px;
+            margin: 2px 0 8px; overflow-wrap: anywhere;
+        }
+        .hint-question::before { content: "Q: "; color: var(--subtle-foreground); font-family: var(--font-mono); font-size: 11px; }
+        .diag-share { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+        .diag-share .btn { padding: 4px 9px; font-size: 11px; }
+        /* The verdict banner. This is the part someone reads first and screenshots. */
+        .diag-verdict { border: 1px solid var(--border); border-left-width: 3px; border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; }
+        .diag-verdict.idle { border-left-color: var(--border); }
+        .diag-verdict.good { border-left-color: var(--primary-soft); }
+        .diag-verdict.degraded { border-left-color: var(--warning); }
+        .diag-verdict.bad { border-left-color: var(--destructive); }
+        .diag-verdict .tag { font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--subtle-foreground); }
+        .diag-verdict .head { font-size: 12.5px; line-height: 1.55; margin-top: 5px; }
+        .diag-cause { border-bottom: 1px solid var(--border); padding: 8px 4px; font-size: 12.5px; line-height: 1.5; }
+        .diag-cause .t { font-weight: 600; }
+        .diag-cause .t .sev { margin-right: 5px; }
+        .diag-cause .why { color: var(--muted-foreground); margin-top: 3px; }
+        .diag-cause .fix { margin-top: 4px; }
+        .diag-cause .fix b { color: var(--primary-soft); font-weight: 600; }
+        .diag-cause .meta { font-family: var(--font-mono); font-size: 10.5px; color: var(--subtle-foreground); margin-top: 4px; }
+        .hist-item { width: 100%; text-align: left; background: transparent; border: none; color: inherit; padding: 10px 4px; border-radius: 8px; border-bottom: 1px solid var(--border); }
+        .hist-item:hover { background: var(--panel-hover); }
+        .hist-item .t { font-size: 13.5px; font-weight: 500; }
+        .hist-item .m { margin-top: 3px; font-family: var(--font-mono); font-size: 10.5px; color: var(--subtle-foreground); }
+        .hist-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+        .hist-actions .btn { padding: 4px 9px; font-size: 11px; }
+        #historySearch { width: 100%; margin-bottom: 10px; }
+
+        /* ---------- reset confirm dialog ---------- */
+        .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 400; display: none; align-items: center; justify-content: center; }
+        .modal-overlay.open { display: flex; }
+        .modal-box { background: var(--popover); border-radius: var(--radius-lg); box-shadow: var(--shadow-float); padding: 20px; width: min(380px, 90vw); }
+        .modal-box h3 { font-size: 15px; font-weight: 600; }
+        .modal-box p { margin-top: 8px; font-size: 13px; color: var(--muted-foreground); line-height: 1.5; }
+        .modal-actions { margin-top: 16px; display: flex; justify-content: flex-end; gap: 8px; }
+
+        @media (max-width: 640px) {
+            .eb-main { padding: 8px; }
+            .setup-fields { grid-template-columns: 1fr; }
+            #meetingTitle { max-width: 60vw; }
+        }
+    </style>
+</head>
+<body>
+    <div class="eb-topbar">
+        <div class="eb-topbar-left">
+            <a class="back-link" href="/v1/dashboard">← Cockpit</a>
+            <div class="eb-logo">G2</div>
+            <h1>Meeting Assistant <span>— Dashboard</span></h1>
+        </div>
+        <!-- Single global service-attention indicator. Hidden when the page is
+             embedded in the cockpit, which already shows its own — two copies of
+             the same warning was pure noise. -->
+        <div class="menu-wrap" id="healthWrap">
+            <button class="health-btn" id="healthBtn" onclick="toggleHealthPopover()">
+                <span class="eb-live-dot" id="healthDot" style="width:7px;height:7px;"></span>
+                <span id="healthLabel">Checking systems…</span>
+            </button>
+            <div class="health-pop" id="healthPop"></div>
+        </div>
+    </div>
+
+    <div class="eb-main">
+        <!-- Meeting header -->
+        <div class="eb-panel meeting-header">
+            <div class="mh-row">
+                <div class="mh-title-wrap">
+                    <input id="meetingTitle" type="text" placeholder="Untitled meeting" autocomplete="off" onchange="onTitleChange()">
+                    <span id="statusBadge" class="eb-badge idle"><span class="dot"></span><span id="statusText">Idle</span></span>
+                    <span class="mh-meta">
+                        <span id="metaMode">Normal Conversation</span>
+                        <span class="sep">·</span>
+                        <span id="metaLang">Auto</span>
+                        <span class="sep">·</span>
+                        <span id="sttChip" class="stt-chip idle" title="Speech-to-text provider">
+                            <span class="dot"></span><span id="sttChipName">STT —</span><span class="stt-mode" id="sttChipMode"></span>
+                        </span>
+                    </span>
+                </div>
+                <div class="mh-timer">
+                    <span class="value" id="metricDuration">0:00</span>
+                    <span class="eb-label">elapsed</span>
+                </div>
+                <div class="mh-actions">
+                    <button id="btnStart" class="btn btn-outline" onclick="controlMeeting('start')">▶ Start recording</button>
+                    <button id="btnPause" class="btn btn-outline" style="display:none;" onclick="controlMeeting('pause')">⏸ Pause</button>
+                    <button id="btnStop" class="btn btn-primary" style="display:none;" onclick="controlMeeting('stop')">💾 Save &amp; finish</button>
+                    <div class="menu-wrap">
+                        <button class="btn btn-ghost btn-icon" onclick="toggleMenu()" aria-label="More options">⋯</button>
+                        <div class="menu-pop" id="overflowMenu">
+                            <button onclick="fitPanelsToScreen(); closeMenu();">⤢ Fit panels to screen</button>
+                            <button onclick="scrollPanelToTop('transcript'); closeMenu();">↑ Transcript to top of page</button>
+                            <hr>
+                            <button onclick="openHistoryDrawer(); closeMenu();">Meeting history</button>
+                            <button onclick="openDiagnosticsDrawer(); closeMenu();">Diagnostics</button>
+                            <button onclick="exportTranscript(); closeMenu();">Export transcript</button>
+                            <hr>
+                            <button class="danger" onclick="openResetConfirm(); closeMenu();">↺ Reset session</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Session summary — the ONLY setup expand/collapse control -->
+        <button type="button" class="summary-bar" id="summaryToggle" onclick="toggleSetup()" aria-controls="setupPanel" aria-expanded="false">
+            <span class="summary-item"><span class="eb-label">Language</span><span class="v" id="sumLang">Auto</span></span>
+            <span class="summary-item"><span class="eb-label">Translation</span><span class="v" id="sumTranslation">Off</span></span>
+            <span class="summary-item"><span class="eb-label">Mode</span><span class="v" id="sumMode">Conversation</span></span>
+            <span class="summary-item"><span class="eb-label">Calendar</span><span class="v" id="sumCalendar">Standalone</span></span>
+            <span class="summary-toggle"><span id="summaryToggleLabel">Meeting setup</span><span class="chev" id="summaryChevron">▾</span></span>
+        </button>
+
+        <div class="setup-scrim" id="setupScrim" onclick="toggleSetup()"></div>
+        <div class="setup-grid" id="setupPanel" hidden>
+            <div class="eb-panel">
+                <div class="setup-panel-body">
+                <h3>Meeting configuration<span>applies to this session</span></h3>
+                <div class="setup-fields">
+                    <div class="field">
+                        <label for="modeSelect">Mode</label>
+                        <select id="modeSelect" onchange="changeMode()"></select>
+                    </div>
+                    <div class="field">
+                        <label for="langSelect">Input language</label>
+                        <select id="langSelect" onchange="updateMeetingLanguage()">
+                            <option value="auto" selected>Auto-detect</option>
+                            <option value="pt">Português</option>
+                            <option value="en">English</option>
+                            <option value="fr">Français</option>
+                        </select>
+                    </div>
+                    <div class="field span2">
+                        <label>Translation</label>
+                        <div class="translation-row">
+                            <label class="switch"><input type="checkbox" id="translationToggle" onchange="setTranslation()"><span class="slider"></span></label>
+                            <span id="translationOnOffLabel" style="font-size:12px;color:var(--muted-foreground);">Off</span>
+                            <select id="translationLangSelect" onchange="setTranslation()" style="margin-left:auto;">
+                                <option value="pt" selected>Português (BR)</option>
+                                <option value="en">English</option>
+                                <option value="fr">Français</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="field span2">
+                        <label for="calendarEventSelect">Calendar link</label>
+                        <div style="display:flex; gap:8px;">
+                            <select id="calendarEventSelect" onchange="onCalendarEventChange()" style="flex:1;">
+                                <option value="">— No link — standalone recording —</option>
+                            </select>
+                            <button class="btn btn-outline btn-sm" onclick="loadCalendarEvents(true)">↻ Agenda</button>
+                        </div>
+                        <span id="calendarEventInfo" style="font-size:11px;color:var(--subtle-foreground);"></span>
+                    </div>
+                </div>
+                </div>
+            </div>
+            <div class="eb-panel">
+                <div class="setup-panel-body">
+                <h3 id="prepTitle">Preparation notes<span id="prepSubtitle">context for the Copilot</span></h3>
+                <textarea id="prepNotesText" class="field" style="margin-top:10px;" placeholder="Add observations, documents or context the Copilot should use…"></textarea>
+                <div class="prep-actions">
+                    <button class="btn btn-primary btn-sm" onclick="savePrepNotes()">Save notes</button>
+                    <button class="btn btn-outline btn-sm" onclick="triggerPrepAttach()">📎 Attach</button>
+                    <input id="prepFileInput" type="file" multiple accept=".txt,.pdf,.doc,.docx" style="display:none" onchange="handlePrepFileSelect(event)">
+                    <button class="btn btn-ghost btn-sm" onclick="clearPrepNotes()">Clear</button>
+                    <span style="margin-left:auto; font-size:10.5px; color:var(--subtle-foreground);">Up to 5 files · TXT, PDF, Word</span>
+                </div>
+                <div class="prep-meta" id="prepMeta"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Live workspace -->
+        <div class="workspace" id="workspace">
+            <div class="eb-panel panel-flex" id="transcriptPanel">
+                <div class="panel-topbar">
+                    <div style="display:flex;align-items:center;gap:10px;">
+                        <h2>Transcript</h2>
+                        <div class="tabs" id="transcriptTabs">
+                            <button class="active" data-tab="original" onclick="setTranscriptTab('original')">Original <span id="transcriptLangTag"></span></button>
+                            <button data-tab="translation" onclick="setTranscriptTab('translation')" id="tabTranslationBtn" disabled>Translation</button>
+                            <button data-tab="split" onclick="setTranscriptTab('split')" id="tabSplitBtn" disabled>Split</button>
+                        </div>
+                    </div>
+                    <div class="toolbar">
+                        <div class="toggle-group" id="fontSizeGroup" title="Text size">
+                            <button data-v="sm" onclick="setTranscriptSetting('fontSize','sm')">A</button>
+                            <button data-v="md" class="active" onclick="setTranscriptSetting('fontSize','md')">A</button>
+                            <button data-v="lg" onclick="setTranscriptSetting('fontSize','lg')">A</button>
+                        </div>
+                        <div class="toggle-group" id="widthGroup" title="Reading column width">
+                            <button data-v="comfortable" class="active" onclick="setTranscriptSetting('width','comfortable')">Column</button>
+                            <button data-v="wide" onclick="setTranscriptSetting('width','wide')">Wide</button>
+                        </div>
+                        <div class="toggle-group" id="layoutGroup" title="Panel layout">
+                            <button data-v="side" class="active" onclick="setLayoutMode('side')">◧ Side</button>
+                            <button data-v="stack" onclick="setLayoutMode('stack')">⬓ Stacked</button>
+                        </div>
+                        <label class="mini" title="Follow the live text automatically"><input type="checkbox" id="autoScrollToggle" checked onchange="setTranscriptSetting('autoScroll', this.checked)"> Auto-scroll</label>
+                        <button class="btn btn-ghost btn-sm" id="focusModeBtn" onclick="toggleFocus('transcript')" title="Give the transcript the whole assistant">⤢ Focus</button>
+                        <button class="btn btn-ghost btn-sm panel-collapse-btn" id="transcriptCollapseBtn" onclick="togglePanelCollapse('transcript')" title="Collapse the transcript" aria-expanded="true">▾</button>
+                    </div>
+                </div>
+                <div class="divider"></div>
+                <div id="tabOriginal" class="transcript-scroll"><div class="transcript-inner" id="transcriptOriginalBox"></div></div>
+                <div id="tabTranslation" class="transcript-scroll" style="display:none;"><div class="transcript-inner" id="transcriptTranslationBox"></div></div>
+                <div id="tabSplit" class="transcript-scroll split-grid" style="display:none;">
+                    <div id="transcriptSplitOriginal"></div>
+                    <div id="transcriptSplitTranslation"></div>
+                </div>
+                <button class="btn btn-primary btn-sm live-jump" id="liveJumpBtn" onclick="returnToLive()">↓ Return to live</button>
+                <div class="resize-grip" data-panel="transcript" title="Drag to resize · double-click to fit the screen"><span class="size-readout"></span></div>
+            </div>
+
+            <div class="eb-panel panel-flex" id="copilotPanel">
+                <div class="panel-topbar">
+                    <h2><span>💡</span><span id="copilotTitle">QA Copilot</span></h2>
+                    <div class="toolbar">
+                        <div class="toggle-group" id="copilotFontSizeGroup" title="Answer text size">
+                            <button data-v="sm" onclick="setCopilotSetting('fontSize','sm')">A</button>
+                            <button data-v="md" class="active" onclick="setCopilotSetting('fontSize','md')">A</button>
+                            <button data-v="lg" onclick="setCopilotSetting('fontSize','lg')">A</button>
+                        </div>
+                        <div class="toggle-group" id="copilotWidthGroup" title="Reading column width">
+                            <button data-v="comfortable" class="active" onclick="setCopilotSetting('width','comfortable')">Column</button>
+                            <button data-v="wide" onclick="setCopilotSetting('width','wide')">Wide</button>
+                        </div>
+                        <!-- The one surviving quick action lives with the Copilot
+                             it drives, instead of a separate Quick Actions row. -->
+                        <span id="answerActionSlot"></span>
+                        <span class="eb-badge idle" id="copilotStatusBadge"><span class="dot"></span><span id="copilotStatusText">Idle</span></span>
+                        <button class="btn btn-ghost btn-sm" id="copilotFocusBtn" onclick="toggleFocus('copilot')" title="Give the Copilot the whole assistant">⤢ Focus</button>
+                        <button class="btn btn-ghost btn-sm panel-collapse-btn" id="copilotCollapseBtn" onclick="togglePanelCollapse('copilot')" title="Collapse the Copilot" aria-expanded="true">▾</button>
+                    </div>
+                </div>
+                <div class="divider"></div>
+                <div style="padding:9px 14px 0;">
+                    <div class="tabs" style="width:100%;">
+                        <button class="active" data-tab="current" onclick="setCopilotTab('current')" style="flex:1;">Current</button>
+                        <button data-tab="recent" onclick="setCopilotTab('recent')" style="flex:1;" id="tabRecentBtn">Recent</button>
+                        <button data-tab="context" onclick="setCopilotTab('context')" style="flex:1;">Context</button>
+                    </div>
+                </div>
+                <div id="copilotCurrent" class="copilot-scroll"></div>
+                <div id="copilotRecent" class="copilot-scroll" style="display:none;"></div>
+                <div id="copilotContext" class="copilot-scroll" style="display:none;"></div>
+                <div class="resize-grip" data-panel="copilot" title="Drag to resize · double-click to fit the screen"><span class="size-readout"></span></div>
+            </div>
+        </div>
+
+        <div class="eb-footer-bar">
+            <button class="btn btn-ghost btn-sm" onclick="openHistoryDrawer()">🕘 History <span id="historyCountLabel"></span></button>
+            <button class="btn btn-ghost btn-sm" onclick="openDiagnosticsDrawer()">📟 Diagnostics</button>
+            <span class="status-str" id="footerStatusStr">Capture idle</span>
+        </div>
+    </div>
+
+    <!-- Diagnostics drawer -->
+    <div class="drawer-overlay" id="diagOverlay" onclick="closeDiagnosticsDrawer()"></div>
+    <div class="drawer right" id="diagDrawer">
+        <div class="drawer-head" style="position:relative;">
+            <button class="btn btn-ghost btn-icon drawer-close" onclick="closeDiagnosticsDrawer()">✕</button>
+            <h3>Diagnostics</h3>
+            <p>Live pipeline state, plus the shareable story of what happened to this conversation.</p>
+            <div class="diag-share">
+                <button class="btn btn-outline btn-sm" onclick="copyDiagnosticReport(this)" title="Copy the full report to the clipboard">📋 Copy report</button>
+                <button class="btn btn-outline btn-sm" onclick="downloadDiagnosticReport(this)" title="Download the report as Markdown">⬇ Download .md</button>
+            </div>
+        </div>
+        <div class="drawer-body" id="diagBody"></div>
+    </div>
+
+    <!-- History drawer -->
+    <div class="drawer-overlay" id="histOverlay" onclick="closeHistoryDrawer()"></div>
+    <div class="drawer left" id="histDrawer">
+        <div class="drawer-head" style="position:relative;">
+            <button class="btn btn-ghost btn-icon drawer-close" onclick="closeHistoryDrawer()">✕</button>
+            <h3>Meeting history <span id="histDrawerCount"></span></h3>
+            <p>Search saved sessions and transcripts.</p>
+        </div>
+        <div class="drawer-body">
+            <input id="historySearch" class="field" type="text" placeholder="Search meetings…" oninput="renderHistoryList()">
+            <div id="histList"></div>
+        </div>
+    </div>
+
+    <!-- Reset confirm -->
+    <div class="modal-overlay" id="resetOverlay">
+        <div class="modal-box">
+            <h3>Reset this session?</h3>
+            <p>The current transcript, translation and Copilot hints will be discarded. Saved meetings are not affected.</p>
+            <div class="modal-actions">
+                <button class="btn btn-outline" onclick="closeResetConfirm()">Cancel</button>
+                <button class="btn btn-danger" onclick="confirmReset()">Reset session</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ============================================================
+        // State
+        // ============================================================
+        let ws = null;
+        let calendarEvents = [];
+        let transcriptSegments = [];
+        let translationSegments = [];
+        let livePartialText = "";
+        let currentQaEvent = null;
+        // True while Interview/Interviewer mode is driving #copilotCurrent, so
+        // the QA Copilot's renderer leaves that panel alone. Cleared whenever
+        // the QA path legitimately takes the panel back.
+        let liveHintOwnsPanel = false;
+        let lastQuickActionMode = null;
+        let lastLiveHintMode = null;
+        let statusPollInterval = null;
+        // Meeting timer. Anchored to the server's meeting clock, NOT to this
+        // page's mount time and not to any STT state.
+        //
+        // The previous version read `status.totalDurationSec` (seconds of audio
+        // handed to the batch Whisper fallback — permanently 0 whenever Soniox
+        // streaming is live) and re-stamped its wall-clock base on every 2s
+        // poll, so the number never got a chance to grow past a couple of
+        // seconds. `clockAnchor` instead stores the server's elapsedMs together
+        // with the local time it arrived, so between polls the timer advances
+        // on its own and a poll only ever corrects drift.
+        let clockAnchor = null; // { elapsedMs, localAtMs, running }
+        let latestStatus = {};
+        let transcriptTab = "original";
+        let copilotTab = "current";
+        let quickActionLog = "";
+        // The session the client believes it is rendering. Any transcript
+        // message stamped with a different session is a leftover from the
+        // previous meeting and is dropped rather than rendered.
+        let activeSessionId = null;
+        let recentQaEvents = [];
+
+        // The reducer owns transcript state; the variables above are the view's
+        // window onto it, refreshed by syncFromStreamState().
+        const streamState = MeetingStreamReducer.createStreamState();
+        function syncFromStreamState() {
+            transcriptSegments = streamState.segments;
+            translationSegments = streamState.translationSegments;
+            livePartialText = streamState.partial;
+            activeSessionId = streamState.sessionId;
+        }
+
+        const DEBUG = new URLSearchParams(location.search).has("debug");
+        // Development-only pipeline timing. Silent in production; there is no
+        // per-event console logging on the hot path unless ?debug=1 is set.
+        const perf = { audioAt: 0, partialAt: 0, finalAt: 0, paintedAt: 0, qaStartedAt: 0, qaReceivedAt: 0 };
+        function mark(stage, extra) {
+            if (!DEBUG) return;
+            perf[stage] = performance.now();
+            console.debug(`[meeting:perf] ${stage}`, extra || "");
+        }
+
+        // Adopt a meeting clock snapshot from any server payload that carries
+        // one (status poll OR transcript broadcast). Accepting it from the
+        // socket too means the timer keeps ticking correctly even if status
+        // polling is degraded.
+        function adoptMeetingClock(clock) {
+            if (!clock || typeof clock !== "object") return;
+            const elapsedMs = Number(clock.elapsedMs);
+            if (!Number.isFinite(elapsedMs)) return;
+            clockAnchor = {
+                elapsedMs,
+                localAtMs: Date.now(),
+                running: clock.state === "running",
+            };
+        }
+
+        function currentElapsedMs() {
+            if (!clockAnchor) return 0;
+            if (!clockAnchor.running) return clockAnchor.elapsedMs;
+            return clockAnchor.elapsedMs + (Date.now() - clockAnchor.localAtMs);
+        }
+
+        function tickDuration() {
+            const elapsed = currentElapsedMs() / 1000;
+            const hours = Math.floor(elapsed / 3600);
+            const mins = Math.floor((elapsed % 3600) / 60), secs = Math.floor(elapsed % 60);
+            // Meetings run for hours; m:ss silently wrapped every 60 minutes.
+            const label = hours > 0
+                ? `${hours}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`
+                : `${mins}:${String(secs).padStart(2, "0")}`;
+            document.getElementById("metricDuration").innerText = label;
+        }
+
+        // Default layout is stacked: the Copilot reads as a full-width block
+        // under the transcript instead of a narrow side rail.
+        let transcriptSettings = {
+            fontSize: "md", width: "comfortable", autoScroll: true, layout: "stack",
+            focus: null, collapsed: null,
+            // Panel heights in px. null = "not chosen yet", filled from the
+            // viewport on first paint and then owned by the user.
+            heights: { transcript: null, copilot: null },
+        };
+        let copilotSettings = { fontSize: "md", width: "comfortable" };
+        try {
+            const savedCopilot = JSON.parse(localStorage.getItem("even-brain:copilot-settings") || "null");
+            if (savedCopilot) Object.assign(copilotSettings, savedCopilot);
+        } catch {}
+        try {
+            const saved = JSON.parse(localStorage.getItem("even-brain:transcript-settings") || "null");
+            if (saved) Object.assign(transcriptSettings, saved);
+        } catch {}
+        // `align` was removed: centred/right-aligned sentences made the
+        // transcript unscannable. Drop any persisted value.
+        delete transcriptSettings.align;
+        // `focusMode` (boolean, transcript-only) became `focus` (which panel).
+        if (transcriptSettings.focusMode === true && !transcriptSettings.focus) transcriptSettings.focus = "transcript";
+        delete transcriptSettings.focusMode;
+        if (!["transcript", "copilot"].includes(transcriptSettings.focus)) transcriptSettings.focus = null;
+        if (!["transcript", "copilot"].includes(transcriptSettings.collapsed)) transcriptSettings.collapsed = null;
+        if (!transcriptSettings.heights || typeof transcriptSettings.heights !== "object") {
+            transcriptSettings.heights = { transcript: null, copilot: null };
+        }
+
+        const PANEL_MIN_H = 140;
+        const PANEL_MAX_H = 4000;
+        function clampPanelHeight(px) { return Math.max(PANEL_MIN_H, Math.min(PANEL_MAX_H, Math.round(px))); }
+
+        // "Fit the screen" = the height at which this panel ends exactly at the
+        // bottom of the viewport, given whatever sits above it right now.
+        function fitHeightFor(panel) {
+            const el = document.getElementById(panel === "transcript" ? "transcriptPanel" : "copilotPanel");
+            if (!el || el.hidden) return 420;
+            const top = el.getBoundingClientRect().top;
+            const footer = document.querySelector(".eb-footer-bar");
+            const reserve = (footer ? footer.getBoundingClientRect().height : 24) + 26;
+            return clampPanelHeight(window.innerHeight - top - reserve);
+        }
+
+        function otherPanel(panel) { return panel === "transcript" ? "copilot" : "transcript"; }
+
+        function panelHeight(panel) {
+            const saved = transcriptSettings.heights[panel];
+            if (Number.isFinite(saved)) return clampPanelHeight(saved);
+            // First run: split the viewport sensibly, then hand control over.
+            const vh = window.innerHeight;
+            return clampPanelHeight(panel === "transcript" ? vh * 0.48 : vh * 0.36);
+        }
+
+        // Space freed by a collapsed (or focused-away) sibling goes to the panel
+        // that is still open. Collapsing the transcript used to leave the Copilot
+        // at its old small height with a screen of nothing under it.
+        function inheritedHeight(panel) {
+            const other = otherPanel(panel);
+            if (transcriptSettings.collapsed === other) return panelHeight(other);
+            if (transcriptSettings.focus === panel) return panelHeight(other) + 10;
+            return 0;
+        }
+
+        function applyPanelHeights() {
+            for (const [panel, id] of [["transcript", "transcriptPanel"], ["copilot", "copilotPanel"]]) {
+                const el = document.getElementById(id);
+                if (!el) continue;
+                el.style.setProperty("--panel-height", `${clampPanelHeight(panelHeight(panel) + inheritedHeight(panel))}px`);
+            }
+        }
+
+        // `px` is the on-screen height the user dragged to. Store it minus what
+        // was inherited, so expanding the sibling again does not double-count.
+        function setPanelHeight(panel, px) {
+            transcriptSettings.heights[panel] = clampPanelHeight(px - inheritedHeight(panel));
+            applyPanelHeights();
+        }
+
+        // Drag-to-resize. Pointer capture keeps the drag alive over the iframe
+        // edges and over the transcript's own scroller.
+        function updateSizeReadouts() {
+            document.querySelectorAll(".resize-grip").forEach((grip) => {
+                const el = grip.closest(".panel-flex");
+                const readout = grip.querySelector(".size-readout");
+                if (el && readout) readout.textContent = `${Math.round(el.getBoundingClientRect().height)} px`;
+            });
+        }
+
+        function initResizeGrips() {
+            document.querySelectorAll(".resize-grip").forEach((grip) => {
+                const panel = grip.dataset.panel;
+                grip.addEventListener("pointerenter", updateSizeReadouts);
+                grip.addEventListener("pointerdown", (event) => {
+                    event.preventDefault();
+                    const startY = event.clientY;
+                    const startH = grip.closest(".panel-flex").getBoundingClientRect().height;
+                    grip.setPointerCapture(event.pointerId);
+                    grip.classList.add("dragging");
+                    document.body.classList.add("resizing");
+                    const onMove = (moveEvent) => {
+                        setPanelHeight(panel, startH + (moveEvent.clientY - startY));
+                        updateSizeReadouts();
+                    };
+                    const onUp = () => {
+                        grip.removeEventListener("pointermove", onMove);
+                        grip.removeEventListener("pointerup", onUp);
+                        grip.removeEventListener("pointercancel", onUp);
+                        grip.classList.remove("dragging");
+                        document.body.classList.remove("resizing");
+                        persistTranscriptSettings();
+                        renderTranscript(true);
+                    };
+                    grip.addEventListener("pointermove", onMove);
+                    grip.addEventListener("pointerup", onUp);
+                    grip.addEventListener("pointercancel", onUp);
+                });
+                grip.addEventListener("dblclick", () => {
+                    setPanelHeight(panel, fitHeightFor(panel));
+                    persistTranscriptSettings();
+                    renderTranscript(true);
+                });
+            });
+        }
+
+        // Reset both panels to a one-screen layout.
+        function fitPanelsToScreen() {
+            transcriptSettings.heights = { transcript: null, copilot: null };
+            applyPanelHeights();
+            const shrinkToFit = () => {
+                const overflow = document.documentElement.scrollHeight - window.innerHeight;
+                if (overflow <= 0) return;
+                const target = transcriptSettings.focus || (transcriptSettings.collapsed === "transcript" ? "copilot" : "transcript");
+                setPanelHeight(target, panelHeight(target) - overflow);
+            };
+            shrinkToFit();
+            persistTranscriptSettings();
+            window.scrollTo(0, 0);
+            renderTranscript(true);
+        }
+
+        function persistTranscriptSettings() {
+            try { localStorage.setItem("even-brain:transcript-settings", JSON.stringify(transcriptSettings)); } catch {}
+        }
+
+        const TYPE_META = {
+            QUESTION: { icon: "❔", label: "Question" },
+            TERM: { icon: "✳", label: "Technical term" },
+            PROJECT_CONTEXT: { icon: "ℹ", label: "Context" },
+            DECISION: { icon: "⚖", label: "Decision" },
+            CONTRADICTION: { icon: "⚠", label: "Contradiction" },
+            RISK: { icon: "⚠", label: "Risk" },
+            ACTION: { icon: "☑", label: "Action" },
+            DEADLINE: { icon: "⏰", label: "Deadline" },
+            DEPENDENCY: { icon: "🔗", label: "Dependency" },
+            REQUIREMENT: { icon: "☑", label: "Requirement" },
+            OPEN_QUESTION: { icon: "❓", label: "Open question" },
+        };
+
+        function escapeHtml(s) {
+            return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+        }
+        function fmtTime(ms) {
+            if (!Number.isFinite(ms)) return "";
+            const totalSec = Math.floor(ms / 1000);
+            const m = Math.floor(totalSec / 60);
+            const s = totalSec % 60;
+            return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+        }
+        function fmtClock(iso) {
+            if (!iso) return "";
+            try { return new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }); } catch { return ""; }
+        }
+        function fmtAge(ms) {
+            if (ms == null || !Number.isFinite(Number(ms))) return "—";
+            const value = Number(ms);
+            if (value < 1000) return `${Math.round(value)} ms`;
+            if (value < 60000) return `${(value / 1000).toFixed(1)} s`;
+            return `${Math.round(value / 60000)} min`;
+        }
+
+        // ============================================================
+        // Meeting header / controls
+        // ============================================================
+        function clearLocalTranscript() {
+            // Keep the session identity: only the content of the previous
+            // meeting is discarded.
+            streamState.segments = [];
+            streamState.translationSegments = [];
+            streamState.partial = "";
+            transcriptSegments = [];
+            translationSegments = [];
+            livePartialText = "";
+            quickActionLog = "";
+            currentQaEvent = null;
+            recentQaEvents = [];
+            renderTranscript(true);
+            renderCopilotCurrent();
+        }
+
+        async function controlMeeting(action) {
+            const language = document.getElementById("langSelect").value;
+            const mode = document.getElementById("modeSelect").value || "conversation";
+            const meetingTitle = document.getElementById("meetingTitle").value.trim();
+            const translationEnabled = document.getElementById("translationToggle").checked;
+            const translationLang = document.getElementById("translationLangSelect").value;
+            // Clearing BEFORE the round-trip: the old code cleared after
+            // applyStatus(), so any failure there left the previous meeting's
+            // transcript on screen.
+            if (action === "reset" || action === "start") clearLocalTranscript();
+            try {
+                const calendarEvent = action === "start" ? selectedCalendarEvent() : null;
+                const res = await fetch("/v1/meeting/control", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action, language, mode, meetingTitle, translationEnabled, translationLang, calendarEvent }),
+                });
+                applyStatus(await res.json());
+            } catch (e) {
+                console.error("Control error:", e);
+            }
+        }
+
+        function onTitleChange() {
+            if (latestStatus.recording || latestStatus.startedAt) {
+                fetch("/v1/meeting/control", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "update_title", meetingTitle: document.getElementById("meetingTitle").value.trim() }),
+                }).catch(() => {});
+            }
+        }
+
+        function toggleMenu() { document.getElementById("overflowMenu").classList.toggle("open"); }
+        function closeMenu() { document.getElementById("overflowMenu").classList.remove("open"); }
+        document.addEventListener("click", (e) => {
+            if (!e.target.closest(".menu-wrap")) { closeMenu(); toggleHealthPopover(true); }
+        });
+
+        function openResetConfirm() { document.getElementById("resetOverlay").classList.add("open"); }
+        function closeResetConfirm() { document.getElementById("resetOverlay").classList.remove("open"); }
+        function confirmReset() { closeResetConfirm(); controlMeeting("reset"); }
+
+        async function exportTranscript() {
+            const file = latestStatus.transcriptFilePath || latestStatus.lastSaved?.path;
+            if (!file) { alert("No saved transcript file yet for this session."); return; }
+            window.open(`/v1/meeting/download?file=${encodeURIComponent(file)}&format=txt`, "_blank");
+        }
+
+        async function updateMeetingLanguage() {
+            const value = document.getElementById("langSelect").value;
+            try {
+                const res = await fetch("/v1/meetings/language", {
+                    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ language: value }),
+                });
+                const result = await res.json();
+                if (!result.ok) console.error("Language update failed:", result.error);
+            } catch (e) { console.error("Language update error:", e); }
+        }
+
+        async function setTranslation() {
+            const enabled = document.getElementById("translationToggle").checked;
+            const lang = document.getElementById("translationLangSelect").value;
+            try {
+                const res = await fetch("/v1/meeting/translation", {
+                    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled, lang }),
+                });
+                applyStatus(await res.json());
+            } catch (e) { console.error("Translation toggle error:", e); }
+        }
+
+        async function refreshModes(selectId) {
+            try {
+                const res = await fetch("/v1/meeting/modes");
+                const data = await res.json();
+                const sel = document.getElementById("modeSelect");
+                const current = selectId || sel.value || data.active || "conversation";
+                sel.innerHTML = "";
+                (data.modes || []).forEach((m) => {
+                    const opt = document.createElement("option");
+                    opt.value = m.id; opt.textContent = m.label;
+                    if (m.id === current) opt.selected = true;
+                    sel.appendChild(opt);
+                });
+            } catch (e) { console.error("refreshModes error:", e); }
+        }
+
+        async function changeMode() {
+            const mode = document.getElementById("modeSelect").value;
+            try {
+                await fetch("/v1/meeting/mode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }) });
+            } catch (e) { console.error("Mode change error:", e); }
+            updateCopilotTitleForMode(mode);
+            await loadPrepNotes(mode);
+            if (["interview", "interviewer"].includes(mode)) { await refreshLiveHint(mode); } else { await loadQaCurrent(); }
+            loadAnswerAction();
+            renderCopilotContext();
+        }
+
+        // Only the Answer action survives, and it sits in the Copilot header.
+        // Everything else in the old Quick Actions row was visual noise during a
+        // live meeting.
+        function isAnswerAction(action) {
+            return /\b(answer|respond|resposta|responder|répond)/i.test(`${action.id || ""} ${action.label || ""}`);
+        }
+        async function loadAnswerAction() {
+            const slot = document.getElementById("answerActionSlot");
+            try {
+                const data = await fetch("/v1/meeting/quick-actions").then(r => r.json());
+                lastQuickActionMode = data.mode;
+                const action = (data.actions || []).find(isAnswerAction);
+                slot.innerHTML = "";
+                if (!action) return;
+                const btn = document.createElement("button");
+                btn.className = "btn btn-primary btn-sm";
+                btn.innerText = action.label;
+                btn.title = action.instruction || "";
+                btn.onclick = () => runQuickAction(action.id, btn);
+                slot.appendChild(btn);
+            } catch (e) { console.error("Answer action load error:", e); }
+        }
+
+        async function runQuickAction(id, btn) {
+            const original = btn ? btn.innerText : "";
+            if (btn) { btn.disabled = true; btn.innerText = "…"; }
+            try {
+                const res = await fetch("/v1/meeting/quick-action/run", {
+                    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }),
+                });
+                const data = await res.json();
+                if (!data.ok) { quickActionLog = `⚠ ${data.error || "failed"}`; renderCopilotCurrent(); }
+            } catch (e) { console.error("Quick action run error:", e); }
+            finally { if (btn) { btn.disabled = false; btn.innerText = original; } }
+        }
+
+        // ============================================================
+        // Calendar
+        // ============================================================
+        async function loadCalendarEvents(forceSync = false) {
+            const sel = document.getElementById("calendarEventSelect");
+            const info = document.getElementById("calendarEventInfo");
+            try {
+                if (forceSync) {
+                    info.textContent = "Syncing with Google Calendar...";
+                    await fetch("/v1/calendar/refresh", { method: "POST" }).catch(() => {});
+                }
+                const res = await fetch("/v1/calendar/events");
+                const data = await res.json();
+                const today = new Date();
+                const pad = (n) => String(n).padStart(2, "0");
+                const todayStr = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+                const limit = new Date(today.getTime() + 7 * 86400000);
+                const limitStr = `${limit.getFullYear()}-${pad(limit.getMonth() + 1)}-${pad(limit.getDate())}`;
+                calendarEvents = (data.meetings || []).filter(m => m.date >= todayStr && m.date <= limitStr);
+                const current = sel.value;
+                sel.innerHTML = '<option value="">— No link — standalone recording —</option>';
+                calendarEvents.forEach((m) => {
+                    const opt = document.createElement("option");
+                    opt.value = m.id || `${m.date}|${m.start_time}|${m.title}`;
+                    const dayLabel = m.date === todayStr ? "Today" : m.date.slice(5).split("-").reverse().join("/");
+                    opt.textContent = `${dayLabel} ${m.start_time} · ${m.title}`;
+                    sel.appendChild(opt);
+                });
+                if (current && [...sel.options].some(o => o.value === current)) sel.value = current;
+                const syncedAt = data.sync && data.sync.last_success_at
+                    ? new Date(data.sync.last_success_at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : null;
+                info.textContent = `${calendarEvents.length} meetings (7d)` + (syncedAt ? ` · sync ${syncedAt}` : "");
+                updateSummaryBar();
+            } catch (e) { info.textContent = "Agenda unavailable: " + e.message; }
+        }
+        function selectedCalendarEvent() {
+            const sel = document.getElementById("calendarEventSelect");
+            if (!sel.value) return null;
+            return calendarEvents.find(m => (m.id || `${m.date}|${m.start_time}|${m.title}`) === sel.value) || null;
+        }
+        function onCalendarEventChange() {
+            const event = selectedCalendarEvent();
+            const titleInput = document.getElementById("meetingTitle");
+            if (event) {
+                titleInput.value = event.title;
+                const attendees = (event.attendees || []).length;
+                document.getElementById("calendarEventInfo").textContent = `${event.date} ${event.start_time}-${event.end_time}` + (attendees ? ` · ${attendees} participants` : "");
+            }
+            updateSummaryBar();
+        }
+
+        // ============================================================
+        // Setup collapse + summary bar
+        // ============================================================
+        function toggleSetup() {
+            const panel = document.getElementById("setupPanel");
+            const open = panel.hidden;
+            panel.hidden = !open;
+            document.getElementById("setupScrim").classList.toggle("open", open);
+            // The panel floats, so it has to be anchored just under the summary
+            // bar rather than assuming a fixed offset.
+            if (open) {
+                const bar = document.getElementById("summaryToggle");
+                const main = document.querySelector(".eb-main");
+                const top = bar.getBoundingClientRect().bottom - main.getBoundingClientRect().top + 8;
+                panel.style.setProperty("--setup-top", `${Math.round(top)}px`);
+            }
+            document.getElementById("summaryToggleLabel").innerText = open ? "Hide setup" : "Meeting setup";
+            document.getElementById("summaryChevron").classList.toggle("open", open);
+            document.getElementById("summaryToggle").setAttribute("aria-expanded", String(open));
+            try { localStorage.setItem("even-brain:setup-open", String(open)); } catch {}
+        }
+
+        function updateSummaryBar() {
+            const langSel = document.getElementById("langSelect");
+            document.getElementById("sumLang").innerText = langSel.options[langSel.selectedIndex]?.text || "Auto";
+            const on = document.getElementById("translationToggle").checked;
+            document.getElementById("sumTranslation").innerText = on ? document.getElementById("translationLangSelect").value.toUpperCase() : "Off";
+            const modeSel = document.getElementById("modeSelect");
+            document.getElementById("sumMode").innerText = modeSel.options[modeSel.selectedIndex]?.text || "Conversation";
+            const event = selectedCalendarEvent();
+            document.getElementById("sumCalendar").innerText = event ? event.title : "Standalone";
+        }
+
+        // ============================================================
+        // Prep notes
+        // ============================================================
+        function prepPerspective(mode) { return mode === "interviewer" ? "interviewer" : "candidate"; }
+        function updatePrepNotesLabels(mode) {
+            const interviewer = mode === "interviewer";
+            document.getElementById("prepTitle").childNodes[0].nodeValue = interviewer ? "Candidate context" : "Preparation notes";
+            document.getElementById("prepSubtitle").innerText = interviewer ? "CV · role · criteria" : "context for the Copilot";
+            document.getElementById("prepNotesText").placeholder = interviewer
+                ? "Paste candidate info or attach CV and job description…"
+                : "Add observations, documents or context the Copilot should use…";
+        }
+        async function loadPrepNotes(mode) {
+            updatePrepNotesLabels(mode);
+            const perspective = prepPerspective(mode);
+            try {
+                const data = await fetch(`/v1/meeting/prep-notes?perspective=${perspective}`, { cache: "no-store" }).then(r => r.json());
+                document.getElementById("prepNotesText").value = data.text || "";
+                const bits = [];
+                if ((data.topics || []).length) bits.push(`${data.topics.length} topics extracted`);
+                if ((data.attachments || []).length) bits.push(`Attached: ${data.attachments.map(a => a.name).join(", ")}`);
+                document.getElementById("prepMeta").innerText = bits.join(" · ");
+            } catch (e) { console.error("prep notes load error", e); }
+        }
+        async function savePrepNotes() {
+            const mode = document.getElementById("modeSelect").value;
+            const perspective = prepPerspective(mode);
+            const text = document.getElementById("prepNotesText").value;
+            try {
+                await fetch("/v1/meeting/prep-notes", {
+                    method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ text, perspective, replace: true }),
+                });
+                document.getElementById("prepMeta").innerText = "Saved.";
+                if (["interview", "interviewer"].includes(mode)) refreshLiveHint(mode);
+            } catch (e) { alert("Error saving notes: " + e.message); }
+        }
+        async function clearPrepNotes() {
+            const mode = document.getElementById("modeSelect").value;
+            const perspective = prepPerspective(mode);
+            try {
+                await fetch(`/v1/meeting/prep-notes?perspective=${perspective}`, { method: "DELETE" });
+                document.getElementById("prepNotesText").value = "";
+                document.getElementById("prepMeta").innerText = "Cleared.";
+            } catch (e) {}
+        }
+        function triggerPrepAttach() {
+            const input = document.getElementById("prepFileInput");
+            input.multiple = true;
+            input.click();
+        }
+        async function handlePrepFileSelect(event) {
+            const files = Array.from(event.target.files || []);
+            event.target.value = "";
+            if (!files.length) return;
+            if (files.length > 5) { alert("Maximum 5 files at a time."); return; }
+            const tooBig = files.find(f => f.size > 18 * 1024 * 1024);
+            if (tooBig) { alert(`File too large: ${tooBig.name} (max 18 MB).`); return; }
+            const mode = document.getElementById("modeSelect").value;
+            try {
+                document.getElementById("prepMeta").innerText = `Reading ${files.length} file(s)...`;
+                const payloadFiles = await Promise.all(files.map(f => new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve({ name: f.name, data: String(reader.result).split(",").pop() });
+                    reader.onerror = () => reject(new Error(f.name));
+                    reader.readAsDataURL(f);
+                })));
+                const res = await fetch("/v1/meeting/prep-notes", {
+                    method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ files: payloadFiles, perspective: prepPerspective(mode) }),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || data.ok === false) { document.getElementById("prepMeta").innerText = data.error || "Failed to attach file(s)."; return; }
+                document.getElementById("prepNotesText").value = data.text || document.getElementById("prepNotesText").value;
+                const names = (data.attachments || []).map(a => a.name).join(", ");
+                document.getElementById("prepMeta").innerText = `Attached: ${names || files.length + " file(s)"}`;
+            } catch (e) { document.getElementById("prepMeta").innerText = "Error: " + e.message; }
+        }
+
+        // ============================================================
+        // Transcript rendering
+        //
+        // Incremental, keyed by segment id. A partial token used to rebuild the
+        // innerHTML of the whole list; now only the affected row (plus the one
+        // interim row) is touched, so a long transcript stays cheap and the
+        // browser never re-lays-out hundreds of paragraphs per second.
+        // ============================================================
+        const RENDER_TARGETS = {
+            original: { box: "transcriptOriginalBox", scroller: "tabOriginal", source: () => transcriptSegments, partial: () => livePartialText },
+            translation: { box: "transcriptTranslationBox", scroller: "tabTranslation", source: () => translationSegments, partial: () => "" },
+            splitOriginal: { box: "transcriptSplitOriginal", scroller: "tabSplit", source: () => transcriptSegments, partial: () => livePartialText },
+            splitTranslation: { box: "transcriptSplitTranslation", scroller: "tabSplit", source: () => translationSegments, partial: () => "" },
+        };
+        // Per-target DOM cache: id -> { node, text, newest }.
+        const renderedRows = new Map();
+
+        function segmentKey(targetName, segment, index) {
+            return `${targetName}:${segment.id || `idx-${index}:${segment.startMs ?? ""}`}`;
+        }
+        function speakerLabelFor(segment) {
+            // Never invent a label: an unresolved speaker shows no label at all.
+            return segment.speakerLabel && segment.speakerId && segment.speakerId !== "person-unknown"
+                ? segment.speakerLabel : "";
+        }
+        function buildSegmentNode(segment) {
+            const node = document.createElement("p");
+            node.className = "seg";
+            const time = document.createElement("span");
+            time.className = "t";
+            node.appendChild(time);
+            const who = document.createElement("span");
+            who.className = "who";
+            node.appendChild(who);
+            node.appendChild(document.createTextNode(""));
+            return node;
+        }
+        function paintSegmentNode(node, segment, isNewest) {
+            node.className = `seg size-${transcriptSettings.fontSize}${isNewest ? " newest" : ""}`;
+            const [time, who, text] = [node.childNodes[0], node.childNodes[1], node.childNodes[2]];
+            const timeText = fmtTime(segment.startMs);
+            if (time.textContent !== timeText) time.textContent = timeText;
+            const label = speakerLabelFor(segment);
+            if (who.textContent !== label) who.textContent = label;
+            if (text.nodeValue !== segment.text) text.nodeValue = segment.text;
+        }
+        function emptyStateHtml() {
+            return `<div class="empty-state"><p class="title">Nothing captured yet</p><p class="desc">Transcription appears here as soon as the meeting starts.</p></div>`;
+        }
+
+        function renderTarget(targetName, force) {
+            const target = RENDER_TARGETS[targetName];
+            const box = document.getElementById(target.box);
+            if (!box) return;
+            const segments = target.source();
+            const partial = target.partial();
+
+            if (!segments.length && !partial) {
+                if (box.dataset.mode !== "empty" || force) {
+                    box.innerHTML = emptyStateHtml();
+                    box.dataset.mode = "empty";
+                    for (const key of [...renderedRows.keys()]) if (key.startsWith(`${targetName}:`)) renderedRows.delete(key);
+                }
+                return;
+            }
+            if (box.dataset.mode !== "list" || force) {
+                box.innerHTML = "";
+                box.dataset.mode = "list";
+                for (const key of [...renderedRows.keys()]) if (key.startsWith(`${targetName}:`)) renderedRows.delete(key);
+            }
+
+            const seen = new Set();
+            let cursor = box.firstChild;
+            segments.forEach((segment, index) => {
+                const key = segmentKey(targetName, segment, index);
+                seen.add(key);
+                // The last committed segment is highlighted only when no interim
+                // text is showing, so the "live" marker follows the real tail.
+                const isNewest = index === segments.length - 1 && !partial;
+                let entry = renderedRows.get(key);
+                if (!entry) {
+                    const node = buildSegmentNode(segment);
+                    entry = { node, text: null, newest: null };
+                    renderedRows.set(key, entry);
+                    box.insertBefore(node, cursor);
+                } else if (entry.node !== cursor) {
+                    // Chronological order is authoritative: move the node rather
+                    // than rebuilding, so out-of-order arrivals self-correct.
+                    box.insertBefore(entry.node, cursor);
+                }
+                if (entry.text !== segment.text || entry.newest !== isNewest || entry.size !== transcriptSettings.fontSize) {
+                    paintSegmentNode(entry.node, segment, isNewest);
+                    entry.text = segment.text;
+                    entry.newest = isNewest;
+                    entry.size = transcriptSettings.fontSize;
+                }
+                cursor = entry.node.nextSibling;
+            });
+
+            // The interim row is a single reused node: when the final arrives it
+            // replaces the committed segment above and this row simply empties —
+            // no duplicate line is ever inserted.
+            const partialKey = `${targetName}:__partial__`;
+            let partialEntry = renderedRows.get(partialKey);
+            if (partial) {
+                seen.add(partialKey);
+                if (!partialEntry) {
+                    const node = document.createElement("p");
+                    node.appendChild(document.createTextNode(""));
+                    partialEntry = { node, text: null };
+                    renderedRows.set(partialKey, partialEntry);
+                }
+                if (partialEntry.node.parentNode !== box || partialEntry.node.nextSibling) box.appendChild(partialEntry.node);
+                const cls = `seg partial size-${transcriptSettings.fontSize}`;
+                if (partialEntry.node.className !== cls) partialEntry.node.className = cls;
+                if (partialEntry.text !== partial) {
+                    partialEntry.node.childNodes[0].nodeValue = partial;
+                    partialEntry.text = partial;
+                }
+            }
+
+            for (const [key, entry] of [...renderedRows.entries()]) {
+                if (!key.startsWith(`${targetName}:`) || seen.has(key)) continue;
+                if (entry.node.parentNode === box) box.removeChild(entry.node);
+                renderedRows.delete(key);
+            }
+        }
+
+        // Auto-scroll only while the user is already at the tail. Scrolling up
+        // pauses following and reveals "Return to live".
+        const NEAR_BOTTOM_PX = 90;
+        let userPinnedAway = false;
+        function activeScroller() {
+            const id = transcriptTab === "original" ? "tabOriginal" : transcriptTab === "translation" ? "tabTranslation" : "tabSplit";
+            return document.getElementById(id);
+        }
+        function isNearBottom(el) {
+            return el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
+        }
+        function updateLiveJump() {
+            document.getElementById("liveJumpBtn").classList.toggle("show", userPinnedAway && transcriptSettings.autoScroll);
+        }
+        function returnToLive() {
+            const el = activeScroller();
+            userPinnedAway = false;
+            if (el) el.scrollTop = el.scrollHeight;
+            updateLiveJump();
+        }
+        ["tabOriginal", "tabTranslation", "tabSplit"].forEach((id) => {
+            document.getElementById(id).addEventListener("scroll", () => {
+                if (document.getElementById(id) !== activeScroller()) return;
+                const near = isNearBottom(document.getElementById(id));
+                if (near === !userPinnedAway) return;
+                userPinnedAway = !near;
+                updateLiveJump();
+            }, { passive: true });
+        });
+
+        let transcriptRenderQueued = false;
+        let forceNextRender = false;
+        function renderTranscript(force) {
+            if (force) forceNextRender = true;
+            if (transcriptRenderQueued) return;
+            transcriptRenderQueued = true;
+            const run = () => {
+                // Idempotent: whichever of the two schedulers below wins, the
+                // other becomes a no-op.
+                if (!transcriptRenderQueued) return;
+                transcriptRenderQueued = false;
+                const rebuild = forceNextRender;
+                forceNextRender = false;
+                renderTranscriptNow(rebuild);
+            };
+            requestAnimationFrame(run);
+            // requestAnimationFrame is SUSPENDED in a hidden tab, and the latch
+            // above can only be lowered by the callback. So a single repaint
+            // requested while the dashboard sat behind Meet or Teams left
+            // `transcriptRenderQueued` stuck true, and every later call returned
+            // at the guard — the transcript froze on whatever line was last
+            // painted, for the rest of the meeting, with the segments piling up
+            // unrendered in memory. A backgrounded timer still fires (throttled
+            // to about a second, which is fine for a transcript), so it is the
+            // path that keeps the panel building while nobody is looking at it.
+            setTimeout(run, 250);
+        }
+
+        function renderTranscriptNow(force) {
+            // Only the visible pane is kept current; a hidden pane is rebuilt
+            // when it is shown.
+            if (transcriptTab === "original") renderTarget("original", force);
+            else if (transcriptTab === "translation") renderTarget("translation", force);
+            else { renderTarget("splitOriginal", force); renderTarget("splitTranslation", force); }
+
+            const box = document.getElementById("transcriptOriginalBox");
+            const cls = `transcript-inner${transcriptSettings.width === "wide" ? " wide" : ""}`;
+            if (box.className !== cls) {
+                box.className = cls;
+                document.getElementById("transcriptTranslationBox").className = cls;
+            }
+
+            if (transcriptSettings.autoScroll && !userPinnedAway) {
+                const el = activeScroller();
+                if (el) el.scrollTop = el.scrollHeight;
+            }
+            mark("paintedAt");
+        }
+
+        function setTranscriptTab(tab) {
+            transcriptTab = tab;
+            ["original", "translation", "split"].forEach(t => {
+                document.getElementById(`tab${t[0].toUpperCase()}${t.slice(1)}`).style.display = t === tab ? "" : "none";
+            });
+            document.querySelectorAll("#transcriptTabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+            userPinnedAway = false;
+            updateLiveJump();
+            renderTranscript(true);
+        }
+        function setTranscriptSetting(key, value) {
+            transcriptSettings[key] = value;
+            persistTranscriptSettings();
+            const groupId = key === "fontSize" ? "fontSizeGroup" : key === "width" ? "widthGroup" : null;
+            if (groupId) document.querySelectorAll(`#${groupId} button`).forEach(b => b.classList.toggle("active", b.dataset.v === value));
+            if (key === "autoScroll" && value) returnToLive();
+            renderTranscript(true);
+        }
+        function setCopilotSetting(key, value) {
+            copilotSettings[key] = value;
+            try { localStorage.setItem("even-brain:copilot-settings", JSON.stringify(copilotSettings)); } catch {}
+            applyCopilotSettingsToUI();
+        }
+        function applyCopilotSettingsToUI() {
+            document.querySelectorAll("#copilotFontSizeGroup button").forEach(b => b.classList.toggle("active", b.dataset.v === copilotSettings.fontSize));
+            document.querySelectorAll("#copilotWidthGroup button").forEach(b => b.classList.toggle("active", b.dataset.v === copilotSettings.width));
+            const cls = `copilot-scroll size-${copilotSettings.fontSize}${copilotSettings.width === "comfortable" ? " col" : ""}`;
+            ["copilotCurrent", "copilotRecent", "copilotContext"].forEach((id) => {
+                const el = document.getElementById(id);
+                if (el && el.className !== cls) el.className = cls;
+            });
+        }
+
+        function setLayoutMode(mode) {
+            transcriptSettings.layout = mode === "stack" ? "stack" : "side";
+            persistTranscriptSettings();
+            applyWorkspaceState();
+        }
+        // `focus` and `collapsed` each name a panel ("transcript" | "copilot")
+        // or null. They are mutually exclusive: focusing already hides the other
+        // panel, so a collapse on top of it would have nothing to act on.
+        function toggleFocus(panel) {
+            transcriptSettings.focus = transcriptSettings.focus === panel ? null : panel;
+            if (transcriptSettings.focus) transcriptSettings.collapsed = null;
+            persistTranscriptSettings();
+            applyWorkspaceState();
+            // Put the focused block at the top of the window: that is the whole
+            // point of focus during a live conversation.
+            if (transcriptSettings.focus) scrollPanelToTop(panel);
+        }
+
+        // Scroll the PAGE (not the panel's inner scroller) so the panel's header
+        // sits just under the top of the window.
+        function scrollPanelToTop(panel) {
+            const el = document.getElementById(panel === "transcript" ? "transcriptPanel" : "copilotPanel");
+            if (!el || el.hidden) return;
+            // Instant, not smooth: this fires mid-conversation, and a smooth
+            // scroll is suppressed outright when the tab is not focused.
+            const top = window.scrollY + el.getBoundingClientRect().top - 8;
+            window.scrollTo(0, Math.max(0, top));
+        }
+        function togglePanelCollapse(panel) {
+            transcriptSettings.collapsed = transcriptSettings.collapsed === panel ? null : panel;
+            if (transcriptSettings.collapsed) transcriptSettings.focus = null;
+            persistTranscriptSettings();
+            applyWorkspaceState();
+        }
+
+        function applyWorkspaceState() {
+            const workspace = document.getElementById("workspace");
+            const focus = transcriptSettings.focus;
+            const collapsed = transcriptSettings.collapsed;
+
+            const transcriptHidden = focus === "copilot";
+            const copilotHidden = focus === "transcript";
+            document.getElementById("transcriptPanel").hidden = transcriptHidden;
+            document.getElementById("copilotPanel").hidden = copilotHidden;
+
+            workspace.classList.toggle("focus", !!focus);
+            workspace.classList.toggle("has-collapsed", !!collapsed);
+            workspace.classList.toggle("collapsed-transcript", collapsed === "transcript");
+            workspace.classList.toggle("collapsed-copilot", collapsed === "copilot");
+            // Side-by-side only makes sense with both panels open and expanded.
+            workspace.classList.toggle("stack", transcriptSettings.layout === "stack" && !focus);
+
+            document.getElementById("transcriptPanel").classList.toggle("collapsed", collapsed === "transcript");
+            document.getElementById("copilotPanel").classList.toggle("collapsed", collapsed === "copilot");
+
+            const label = (btn, isOn, onText, offText, title) => {
+                btn.innerText = isOn ? onText : offText;
+                btn.title = title;
+                btn.setAttribute("aria-expanded", String(!isOn));
+            };
+            label(document.getElementById("focusModeBtn"), focus === "transcript", "⤡ Exit focus", "⤢ Focus",
+                focus === "transcript" ? "Show the Copilot again" : "Give the transcript the whole assistant");
+            label(document.getElementById("copilotFocusBtn"), focus === "copilot", "⤡ Exit focus", "⤢ Focus",
+                focus === "copilot" ? "Show the transcript again" : "Give the Copilot the whole assistant");
+            label(document.getElementById("transcriptCollapseBtn"), collapsed === "transcript", "▸", "▾",
+                collapsed === "transcript" ? "Expand the transcript" : "Collapse the transcript");
+            label(document.getElementById("copilotCollapseBtn"), collapsed === "copilot", "▸", "▾",
+                collapsed === "copilot" ? "Expand the Copilot" : "Collapse the Copilot");
+
+            document.querySelectorAll("#layoutGroup button").forEach(b => b.classList.toggle("active", b.dataset.v === transcriptSettings.layout));
+            applyPanelHeights();
+            updateSizeReadouts();
+            // The visible pane changed size, so re-pin to the tail.
+            if (!transcriptHidden && collapsed !== "transcript") renderTranscript(true);
+        }
+        function applyTranscriptSettingsToUI() {
+            document.querySelectorAll("#fontSizeGroup button").forEach(b => b.classList.toggle("active", b.dataset.v === transcriptSettings.fontSize));
+            document.querySelectorAll("#widthGroup button").forEach(b => b.classList.toggle("active", b.dataset.v === transcriptSettings.width));
+            document.getElementById("autoScrollToggle").checked = transcriptSettings.autoScroll;
+            applyCopilotSettingsToUI();
+            applyWorkspaceState();
+        }
+
+        // ============================================================
+        // QA Copilot rendering
+        // ============================================================
+        // Last line of defence against a JSON blob reaching the screen. The
+        // engine now parses structured answers server-side, but a field that
+        // still arrives JSON-shaped is unpacked here rather than printed.
+        function readableQaText(value) {
+            const text = String(value || "").trim();
+            if (!text) return "";
+            if (!/^[{[]/.test(text) && !/^"?\w+"?\s*:\s*"/.test(text)) return text;
+            const parts = [];
+            for (const key of ["suggestedResponse", "suggestion", "suggestedQuestion", "answer", "text"]) {
+                const match = text.match(new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`));
+                if (match && match[1].trim()) parts.push(match[1].replace(/\\"/g, '"').replace(/\\n/g, " ").trim());
+            }
+            return parts.length ? parts[0] : "";
+        }
+
+        // The 3 beats that lead every hint. Read first, spoken from — the full
+        // answer below is there only if the user wants the wording.
+        function keyPointsHtml(points) {
+            const list = (Array.isArray(points) ? points : [])
+                .map(p => readableQaText(p)).filter(Boolean).slice(0, 3);
+            if (!list.length) return "";
+            return `<ol class="qa-keypoints">${list.map(p => `<li>${escapeHtml(p)}</li>`).join("")}</ol>`;
+        }
+
+        function qaSection(label, value, extraClass = "") {
+            const text = readableQaText(value);
+            // Empty sections are hidden rather than rendered as blank headings.
+            if (!text) return "";
+            return `<div class="qa-section ${extraClass}"><div class="qs-label">${escapeHtml(label)}</div><div class="qs-body">${escapeHtml(text)}</div></div>`;
+        }
+
+        function qaStatusMeta(item) {
+            if (item.parseError) return { cls: "warn", label: "Partial answer" };
+            if (item.degraded) return { cls: "warn", label: "Degraded" };
+            return null;
+        }
+
+        function qaCardHtml(item, { featured = false } = {}) {
+            const meta = TYPE_META[item.type] || { icon: "💡", label: item.type || "Hint" };
+            const state = qaStatusMeta(item);
+            const stateBadge = state ? `<span class="eb-badge ${state.cls}" style="margin-left:4px;"><span class="dot"></span>${state.label}</span>` : "";
+            const confidence = typeof item.confidence === "number"
+                ? `<span style="margin-left:4px; font-family:var(--font-mono); font-size:10px; color:var(--subtle-foreground);">${Math.round(item.confidence * 100)}%</span>` : "";
+            const sources = (item.sources || []).map(s => s.title || s.type).join(" · ") || "meeting";
+            const lat = item.latencyMs || {};
+            const answer = readableQaText(item.suggestedResponse) || readableQaText(item.suggestion);
+            const context = (item.sources || []).find(s => s.type !== "meeting")?.excerpt || "";
+            const missing = readableQaText(item.suggestedQuestion);
+            const secondary = answer && readableQaText(item.suggestion) !== answer ? readableQaText(item.suggestion) : "";
+            const nothingReadable = !answer && !secondary && !missing;
+
+            const body = nothingReadable
+                ? `<div class="qa-section"><div class="qs-body" style="color:var(--warning);">The model returned no readable answer${item.parseError ? ` (${escapeHtml(item.parseError)})` : ""}. Trigger Answer again once more context is available.</div></div>`
+                : [
+                    keyPointsHtml(item.keyPoints),
+                    qaSection("Suggested answer", answer, "answer"),
+                    qaSection("Key context", secondary || context),
+                    qaSection("Missing information", missing),
+                ].join("");
+
+            const copyId = `copy-${escapeHtml(item.id)}`;
+            return `
+                <article class="qa-card${featured ? " featured" : ""}${nothingReadable ? " qa-error" : ""}" data-event-id="${escapeHtml(item.id)}">
+                    <div class="head">
+                        <span class="icon">${meta.icon}</span>
+                        <span class="label">${meta.label}</span>
+                        ${stateBadge}${confidence}
+                        <span class="time">${fmtClock(item.detectedAt)}</span>
+                    </div>
+                    ${body}
+                    <div class="source-line">${escapeHtml(sources)} · ${lat.total || 0}ms total (retrieval ${lat.retrieval || 0} · model ${lat.model || 0})</div>
+                    <div class="actions">
+                        ${answer ? `<button class="btn btn-outline btn-sm" id="${copyId}" onclick="copyQaAnswer('${escapeHtml(item.id)}',this)">⧉ Copy answer</button>` : ""}
+                        <button class="btn btn-primary btn-sm" onclick="qaOperation('${item.type === "DECISION" ? "save-decision" : "create-action"}','${escapeHtml(item.id)}',this)">${item.type === "DECISION" ? "Save decision" : "Create action"}</button>
+                        <button class="btn btn-outline btn-sm" onclick="qaOperation('feedback','${escapeHtml(item.id)}',this,{useful:true})">👍</button>
+                        <button class="btn btn-outline btn-sm" onclick="qaOperation('feedback','${escapeHtml(item.id)}',this,{useful:false})">👎</button>
+                        <button class="btn btn-ghost btn-sm" style="margin-left:auto;" onclick="qaOperation('dismiss','${escapeHtml(item.id)}',this)">✕</button>
+                    </div>
+                    <div class="status-msg" data-role="status"></div>
+                </article>`;
+        }
+
+        function findQaEvent(id) {
+            if (currentQaEvent && currentQaEvent.id === id) return currentQaEvent;
+            return (recentQaEvents || []).find(e => e.id === id) || null;
+        }
+        async function copyQaAnswer(id, btn) {
+            const event = findQaEvent(id);
+            const answer = event ? (readableQaText(event.suggestedResponse) || readableQaText(event.suggestion)) : "";
+            if (!answer) return;
+            const original = btn.innerText;
+            try { await navigator.clipboard.writeText(answer); btn.innerText = "✓ Copied"; }
+            catch { btn.innerText = "Copy failed"; }
+            setTimeout(() => { btn.innerText = original; }, 1400);
+        }
+
+        async function qaOperation(operation, id, triggerEl, body = {}) {
+            if (!id) return;
+            const card = triggerEl ? triggerEl.closest(".qa-card") : null;
+            const statusEl = card ? card.querySelector('[data-role="status"]') : null;
+            const buttons = card ? Array.from(card.querySelectorAll("button")) : [];
+            buttons.forEach(b => b.disabled = true);
+            if (statusEl) statusEl.textContent = "Saving…";
+            try {
+                let response = await fetch(`/v1/qa/${encodeURIComponent(id)}/${operation}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+                let data = await response.json();
+                if (!response.ok || data.ok === false) throw new Error(data.message || data.error || "request_failed");
+                if (data.reviewRequired && (operation === "create-action" || operation === "save-decision")) {
+                    const field = operation === "create-action" ? "title" : "decision";
+                    const reviewed = window.prompt("Review before saving locally", data.draft?.payload?.[field] || "");
+                    if (reviewed == null) { if (statusEl) statusEl.textContent = "Draft kept for later review."; buttons.forEach(b => b.disabled = false); return; }
+                    response = await fetch(`/v1/qa/${encodeURIComponent(id)}/${operation}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, confirm: true, [field]: reviewed }) });
+                    data = await response.json();
+                    if (!response.ok || data.ok === false) throw new Error(data.message || data.error || "request_failed");
+                }
+                if (statusEl) statusEl.textContent = operation === "feedback" ? (body.useful ? "Marked useful." : "Marked not useful.") : (operation === "dismiss" ? "Dismissed." : "Saved.");
+                await loadQaCurrent();
+                if (copilotTab === "recent") await loadQaRecent();
+            } catch (error) {
+                if (statusEl) statusEl.textContent = `Could not save: ${error.message}`;
+            } finally {
+                buttons.forEach(b => b.disabled = false);
+            }
+        }
+
+        function updateCopilotTitleForMode(mode) {
+            document.getElementById("copilotTitle").innerText =
+                mode === "interview" ? "Interview Copilot" : mode === "interviewer" ? "Interviewer Copilot" : "QA Copilot";
+        }
+
+        // Only the newest QA response may win. An older in-flight request that
+        // resolves late is discarded instead of overwriting a fresher answer.
+        let qaRequestSeq = 0;
+        let qaCurrentController = null;
+        async function loadQaCurrent() {
+            const seq = ++qaRequestSeq;
+            if (qaCurrentController) qaCurrentController.abort();
+            qaCurrentController = new AbortController();
+            mark("qaStartedAt");
+            try {
+                const data = await fetch("/v1/qa/current", { signal: qaCurrentController.signal }).then(r => r.json());
+                if (seq !== qaRequestSeq) return;
+                mark("qaReceivedAt");
+                currentQaEvent = data.event || null;
+                // The QA path is running, so this panel is its own again —
+                // relevant when the user switches out of interview mode
+                // mid-meeting.
+                liveHintOwnsPanel = false;
+                renderCopilotCurrent();
+                setCopilotPhase(currentQaEvent ? "ready" : "listening");
+            } catch (e) {
+                if (e.name !== "AbortError" && seq === qaRequestSeq) setCopilotPhase("error");
+            }
+        }
+        function renderCopilotCurrent() {
+            // Interview/interviewer hints render through renderLiveHint() into
+            // the same element. Bailing out here is what stops the phase badge
+            // update from erasing a hint that was just drawn.
+            if (liveHintOwnsPanel) return;
+            const box = document.getElementById("copilotCurrent");
+            const quickLog = quickActionLog ? `<div class="qa-card"><div class="qa-section"><div class="qs-body">${escapeHtml(quickActionLog)}</div></div></div>` : "";
+            box.innerHTML = currentQaEvent
+                ? quickLog + qaCardHtml(currentQaEvent, { featured: true })
+                : quickLog + `<div class="empty-state"><p class="title">${copilotPhaseCopy().title}</p><p class="desc">${copilotPhaseCopy().desc}</p></div>`;
+        }
+
+        let qaRecentSeq = 0;
+        async function loadQaRecent() {
+            const seq = ++qaRecentSeq;
+            try {
+                const data = await fetch("/v1/qa/recent?limit=40").then(r => r.json());
+                if (seq !== qaRecentSeq) return;
+                // The endpoint is session-scoped, so nothing from an earlier
+                // meeting can appear here.
+                recentQaEvents = (data.events || []).filter(e => !currentQaEvent || e.id !== currentQaEvent.id);
+                document.getElementById("tabRecentBtn").innerText = `Recent · ${recentQaEvents.length}`;
+                const box = document.getElementById("copilotRecent");
+                box.innerHTML = recentQaEvents.length
+                    ? recentQaEvents.map(e => qaCardHtml(e)).join("")
+                    : `<div class="empty-state"><p class="title">No earlier hints</p><p class="desc">Hints from this session appear here.</p></div>`;
+            } catch {}
+        }
+        function renderCopilotContext() {
+            const event = selectedCalendarEvent();
+            const notes = document.getElementById("prepNotesText").value;
+            const notesPreview = notes ? escapeHtml(notes.slice(0, 240)) + (notes.length > 240 ? "…" : "") : "No preparation notes added for this session.";
+            const calendarLine = event ? `${escapeHtml(event.title)} · ${escapeHtml(event.date)} ${escapeHtml(event.start_time || "")}` : "Standalone recording — no calendar link.";
+            document.getElementById("copilotContext").innerHTML = `
+                <div class="qa-card"><div class="qa-section"><div class="qs-label">Preparation source</div><div class="qs-body">${notesPreview}</div></div></div>
+                <div class="qa-card"><div class="qa-section"><div class="qs-label">Linked meeting</div><div class="qs-body">${calendarLine}</div></div></div>`;
+        }
+
+        // Interview / interviewer hints
+        async function refreshLiveHint(mode) {
+            if (!["interview", "interviewer"].includes(mode)) return;
+            try {
+                const data = await fetch("/v1/hints/current", { cache: "no-store" }).then(r => r.json());
+                renderLiveHint(data.strategy, data.hint || null, data.holding === true);
+                // "Held" is a distinct state from "ready": the hint is staying
+                // put on purpose because the candidate is mid-answer. Saying so
+                // stops a deliberately unchanging panel from reading as stuck.
+                setCopilotPhase(data.holding ? "held" : (data.hint ? "ready" : "listening"));
+            } catch (e) { console.error("Live hints refresh error:", e); }
+            loadHintRecent(mode);
+        }
+        function hintCardHtml(strategy, hint, holding = false) {
+            const isInterviewer = strategy === "interviewer_question";
+            const primary = isInterviewer ? hint.primaryQuestion : (hint.shortAnswer || hint.standardAnswer || hint.note);
+            const secondary = isInterviewer ? hint.optionalFollowUp : hint.extendedAnswer;
+            const reason = isInterviewer ? hint.reason : "";
+            const source = isInterviewer ? (hint.sourceRefs || []).join(" · ") || "live answer" : (hint.sourceType || "model");
+            return `
+                <article class="qa-card featured">
+                    <div class="head"><span class="icon">💡</span><span class="label">${isInterviewer ? "Next question" : "Suggested answer"}</span>${holding ? `<span class="label" title="Kept while you answer — a new interviewer question replaces it">📌 held</span>` : ""}<span class="time">${escapeHtml(hint.confidenceLabel || "")}</span></div>
+                    ${!isInterviewer && hint.questionText ? `<div class="hint-question" title="The question this answer is for">${escapeHtml(hint.questionText)}</div>` : ""}
+                    ${keyPointsHtml(hint.keyPoints)}
+                    ${qaSection(isInterviewer ? "Ask this" : "Suggested answer", primary, "answer")}
+                    ${qaSection(isInterviewer ? "Follow-up" : "More detail", secondary)}
+                    ${qaSection("Why", reason)}
+                    <div class="source-line">Source: ${escapeHtml(source)}</div>
+                </article>`;
+        }
+        function renderLiveHint(strategy, hint, holding = false) {
+            const box = document.getElementById("copilotCurrent");
+            currentQaEvent = null;
+            // Interview and interviewer modes own this box. setCopilotPhase()
+            // re-renders it through the QA path whenever currentQaEvent is
+            // null — which renderLiveHint always makes true — so without this
+            // flag the hint we are about to draw is wiped by the generic
+            // "Watching for questions, decisions, risks and actions" empty
+            // state on the very next line. The backend generated 143 hints
+            // that could never be seen because of it.
+            liveHintOwnsPanel = true;
+            if (!hint) {
+                const waiting = strategy === "interviewer_question" ? "Listening to the candidate's answer to suggest the next question…" : "Listening for the question to suggest an answer…";
+                box.innerHTML = `<div class="empty-state"><p class="title">${strategy === "interviewer_question" ? "Interviewer" : "Candidate"} mode</p><p class="desc">${waiting}</p></div>`;
+                return;
+            }
+            box.innerHTML = hintCardHtml(strategy, hint, holding);
+        }
+        async function loadHintRecent(mode) {
+            const endpoint = mode === "interviewer" ? "/v1/interviewer/recent" : "/v1/interview/recent";
+            try {
+                const data = await fetch(endpoint).then(r => r.json());
+                const hints = data.hints || [];
+                document.getElementById("tabRecentBtn").innerText = `Recent · ${hints.length}`;
+                const box = document.getElementById("copilotRecent");
+                box.innerHTML = hints.length
+                    ? hints.map(h => hintCardHtml(mode === "interviewer" ? "interviewer_question" : "candidate_answer", h)).join("")
+                    : `<div class="empty-state"><p class="title">No earlier hints</p><p class="desc">Hints from this session appear here.</p></div>`;
+            } catch {}
+        }
+
+        // Explicit Copilot phases: the panel says what it is doing instead of
+        // permanently reading "Listening".
+        const PHASE_META = {
+            off:       { cls: "idle", label: "Off",        title: "Copilot off",         desc: "Enable cues to get live suggestions." },
+            idle:      { cls: "idle", label: "Idle",       title: "Not recording",       desc: "Start the meeting and the Copilot begins listening." },
+            listening: { cls: "ok",   label: "Listening",  title: "Listening",           desc: "Watching for questions, decisions, risks and actions." },
+            detecting: { cls: "busy", label: "Detecting",  title: "Question detected",   desc: "Collecting enough finalized context to answer." },
+            insufficient_context: { cls: "warn", label: "Need context", title: "Waiting for context", desc: "Too little finalized speech so far to answer usefully." },
+            generating:{ cls: "busy", label: "Generating", title: "Generating",          desc: "Building an answer from the meeting and your notes." },
+            ready:     { cls: "ok",   label: "Ready",      title: "No active suggestion", desc: "The latest suggestion is shown above." },
+            held:      { cls: "ok",   label: "Held",       title: "Answer held",         desc: "Keeping this suggestion while you answer. A new interviewer question replaces it." },
+            error:     { cls: "err",  label: "Error",      title: "Copilot unavailable", desc: "The Copilot could not be reached. The transcript is unaffected." },
+        };
+        let copilotPhase = "idle";
+        function copilotPhaseCopy() { return PHASE_META[copilotPhase] || PHASE_META.idle; }
+        function setCopilotPhase(phase) {
+            if (!PHASE_META[phase] || phase === copilotPhase) return;
+            copilotPhase = phase;
+            const meta = PHASE_META[phase];
+            const badge = document.getElementById("copilotStatusBadge");
+            badge.className = `eb-badge ${meta.cls}`;
+            document.getElementById("copilotStatusText").innerText = meta.label;
+            if (!currentQaEvent) renderCopilotCurrent();
+        }
+        function setCopilotTab(tab) {
+            copilotTab = tab;
+            ["current", "recent", "context"].forEach(t => {
+                document.getElementById(`copilot${t[0].toUpperCase()}${t.slice(1)}`).style.display = t === tab ? "" : "none";
+            });
+            document.querySelectorAll("#copilotPanel .tabs button[data-tab]").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+            if (tab === "recent") {
+                const mode = document.getElementById("modeSelect").value;
+                if (["interview", "interviewer"].includes(mode)) loadHintRecent(mode); else loadQaRecent();
+            }
+            if (tab === "context") renderCopilotContext();
+        }
+
+        // ============================================================
+        // WebSocket / status
+        // ============================================================
+        // A single socket, torn down explicitly before reconnecting, so a
+        // flapping connection cannot leave two listeners appending the same
+        // segment twice.
+        let wsReconnectTimer = null;
+        function connectWebSocket() {
+            if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
+            if (ws) { try { ws.onclose = null; ws.close(); } catch {} ws = null; }
+            const loc = window.location;
+            const wsUri = (loc.protocol === "https:" ? "wss:" : "ws:") + "//" + loc.host + "/v1/meeting/stream";
+            const socket = new WebSocket(wsUri);
+            ws = socket;
+            socket.onopen = () => { if (DEBUG) console.debug("[meeting] websocket open"); };
+            socket.onmessage = (event) => {
+                if (socket !== ws) return; // message from a superseded socket
+                let data;
+                try { data = JSON.parse(event.data); } catch { return; }
+                handleStreamMessage(data);
+            };
+            socket.onclose = () => {
+                if (socket !== ws) return;
+                ws = null;
+                wsReconnectTimer = setTimeout(connectWebSocket, 3000);
+            };
+        }
+
+        // A status snapshot for a newer session wipes the view; one for a
+        // finished session is ignored outright.
+        function adoptStatusSession(sessionId) {
+            if (typeof sessionId !== "number") return true;
+            if (streamState.sessionId === null) { streamState.sessionId = sessionId; activeSessionId = sessionId; return true; }
+            if (sessionId === streamState.sessionId) return true;
+            if (sessionId < streamState.sessionId) return false;
+            clearLocalTranscript();
+            streamState.sessionId = sessionId;
+            activeSessionId = sessionId;
+            return true;
+        }
+
+        function handleStreamMessage(data) {
+            if (data.type === "transcript" || data.type === "transcript_partial") {
+                // THE latency fix for `transcript_partial`: interim text is
+                // painted the moment it arrives. That message type used to be
+                // ignored entirely, so nothing appeared on screen until a final
+                // segment landed a second or two later.
+                // Transcript broadcasts carry the meeting clock too, so the
+                // timer stays correct between status polls and across an STT
+                // reconnect (which never touches the clock server-side).
+                if (data.meetingClock) { adoptMeetingClock(data.meetingClock); tickDuration(); }
+                const outcome = MeetingStreamReducer.applyStreamMessage(streamState, data);
+                if (outcome.ignored) return;
+                if (outcome.cleared) { currentQaEvent = null; quickActionLog = ""; recentQaEvents = []; renderCopilotCurrent(); }
+                syncFromStreamState();
+                mark(data.type === "transcript" ? "finalAt" : "partialAt", data.chunk || streamState.partial);
+                if (outcome.changed) renderTranscript(outcome.cleared);
+                return;
+            }
+            if (data.type === "qa") {
+                if (data.reset) { quickActionLog = ""; currentQaEvent = null; renderCopilotCurrent(); return; }
+                if (data.text) { quickActionLog = data.text; renderCopilotCurrent(); }
+            } else if (data.type === "qa_event" && data.event) {
+                // Push wins over any in-flight GET for the same panel.
+                qaRequestSeq += 1;
+                currentQaEvent = data.event;
+                renderCopilotCurrent();
+                setCopilotPhase("ready");
+            } else if (data.type === "live_hint" && data.hint) {
+                renderLiveHint(data.strategy, data.hint);
+                setCopilotPhase("ready");
+            } else if (data.type === "status") {
+                // The socket broadcast carries the meeting clock; adopt it here
+                // too. HTTP polling is skipped while the tab is hidden
+                // (`document.hidden`), so a timer that could only learn the
+                // clock from a poll would sit at 00:00 for a backgrounded
+                // dashboard and then jump when the tab was focused.
+                adoptMeetingClock(data.meetingClock);
+                applyStatus(null, data.recording);
+            }
+        }
+
+        // Which STT engine is actually transcribing right now, and how.
+        const STT_NAMES = {
+            soniox: "Soniox", deepgram: "Deepgram", "openai-realtime": "OpenAI Realtime",
+            openai: "OpenAI Whisper", groq: "Groq Whisper", none: "—", test: "Test",
+        };
+        function prettySttName(id) { return STT_NAMES[id] || id || "—"; }
+
+        function computeSttDisplay(s) {
+            const routing = s.sttRouting || {};
+            const streaming = routing.streaming || {};
+            let provider, mode, state;
+
+            if (streaming.status === "live") {
+                provider = streaming.provider; mode = "streaming"; state = "ok";
+            } else if (streaming.status === "fallback") {
+                provider = routing.fallbackProvider || s.sttProvider;
+                mode = "fallback · chunked"; state = "degraded";
+            } else if (s.recording) {
+                provider = (s.sttProvider && s.sttProvider !== "none") ? s.sttProvider : routing.currentCandidate;
+                mode = streaming.status === "disabled" ? "chunked" : "connecting…";
+                state = "degraded";
+            } else {
+                provider = routing.currentCandidate || s.sttProvider;
+                mode = "ready"; state = "idle";
+            }
+            if (s.lastSttError) state = "err";
+
+            const model = (streaming.status === "live" ? streaming.model : null) || s.sttModel || routing.lastModel || null;
+            const detail = [
+                `Engine: ${prettySttName(provider)}${model ? ` (${model})` : ""}`,
+                `Mode: ${mode}`,
+                `Streaming socket: ${streaming.status || "—"}${streaming.reconnects ? ` · ${streaming.reconnects} reconnects` : ""}`,
+                routing.fallbackChain && routing.fallbackChain.length
+                    ? `Priority chain: ${routing.fallbackChain.map(prettySttName).join(" → ")}` : "",
+                streaming.fallbackReason ? `Fallback reason: ${streaming.fallbackReason}` : "",
+                s.lastSttError ? `Last error: ${s.lastSttError}` : "",
+            ].filter(Boolean).join("\n");
+
+            return { state, mode, model, name: prettySttName(provider), label: `${prettySttName(provider)}${model ? ` · ${model}` : ""}`, detail };
+        }
+
+        function applyStatus(status, recordingOverride) {
+            if (status) latestStatus = status;
+            const s = status || latestStatus;
+            const recording = recordingOverride !== undefined ? recordingOverride : s.recording;
+
+            const badge = document.getElementById("statusBadge");
+            const text = document.getElementById("statusText");
+            const startedAt = s.startedAt;
+            let state = "idle";
+            if (recording) state = "live"; else if (startedAt) state = "paused";
+            badge.className = `eb-badge ${state === "live" ? "live" : state === "paused" ? "paused" : "idle"}`;
+            text.innerText = state === "live" ? "Recording" : state === "paused" ? "Paused" : "Idle";
+
+            document.getElementById("btnStart").style.display = state === "idle" ? "" : "none";
+            document.getElementById("btnPause").style.display = state === "live" ? "" : "none";
+            document.getElementById("btnPause").innerText = "⏸ Pause";
+            if (state === "paused") {
+                const startBtn = document.getElementById("btnStart");
+                startBtn.style.display = "";
+                startBtn.innerText = "▶ Resume";
+            } else if (state === "idle") {
+                document.getElementById("btnStart").innerText = "▶ Start recording";
+            }
+            document.getElementById("btnStop").style.display = state === "idle" ? "none" : "";
+
+            if (!status) { tickDuration(); return; } // recordingOverride-only path stops here
+
+            adoptMeetingClock(s.meetingClock);
+            tickDuration();
+
+            // A status snapshot from another session must not repopulate this
+            // one's transcript.
+            if (!adoptStatusSession(s.sessionId)) return;
+
+            const stt = computeSttDisplay(s);
+            const sttChip = document.getElementById("sttChip");
+            sttChip.className = `stt-chip ${stt.state}`;
+            sttChip.title = stt.detail;
+            document.getElementById("sttChipName").innerText = stt.label;
+            document.getElementById("sttChipMode").innerText = `· ${stt.mode}`;
+
+            // NOTE: this line used to read `const hours = dur / 3600` — `dur` was
+            // never defined, so applyStatus threw a ReferenceError on EVERY
+            // status update and silently killed everything below it (transcript
+            // sync, tab enabling, reset clearing, polling retune).
+            const hours = (s.totalDurationSec || 0) / 3600;
+            const rate = s.sttProvider === "groq" ? 0.04 : (s.sttProvider === "openai" ? 0.36 : 0);
+            document.getElementById("footerStatusStr").innerText =
+                `Capture ${recording ? "live" : startedAt ? "paused" : "idle"} · STT ${stt.name} (${stt.mode}) · Cost $${(hours * rate).toFixed(4)} · HUD ${s.hudClients || 0}`;
+
+            const langLabel = s.languageMode === "manual"
+                ? `${String(s.selectedLanguage || s.language).toUpperCase()} (Manual)`
+                : `Auto (${String(s.effectiveLanguage || s.detectedLanguage || "detecting").toUpperCase()})`;
+            document.getElementById("metaLang").innerText = langLabel;
+            document.getElementById("transcriptLangTag").innerText = `· ${langLabel}`;
+
+            const langSel = document.getElementById("langSelect");
+            const expectedLang = s.languageMode === "manual" ? s.selectedLanguage : "auto";
+            if (langSel && expectedLang && document.activeElement !== langSel && langSel.value !== expectedLang) langSel.value = expectedLang;
+
+            // The poll is a safety net behind the WebSocket. It must never undo
+            // a fresher interim already on screen, so the partial is only taken
+            // from a status snapshot when the socket is not connected.
+            MeetingStreamReducer.applyStreamMessage(streamState, {
+                type: "transcript",
+                sessionId: s.sessionId,
+                displayMode: "original",
+                speakerSegments: s.speakerSegments,
+                // Only trust the snapshot's interim when the socket is down;
+                // otherwise a 2s-old poll would overwrite fresher live text.
+                partial: ws ? streamState.partial : (typeof s.sttPartial === "string" ? s.sttPartial : ""),
+            });
+            syncFromStreamState();
+            renderTranscript();
+
+            const modeSel = document.getElementById("modeSelect");
+            if (modeSel && s.mode && document.activeElement !== modeSel && modeSel.value !== s.mode) modeSel.value = s.mode;
+            document.getElementById("metaMode").innerText = modeSel.options[modeSel.selectedIndex]?.text || "Conversation";
+            updateCopilotTitleForMode(s.mode);
+            if (s.mode && s.mode !== lastQuickActionMode) loadAnswerAction();
+            if (s.mode && s.mode !== lastLiveHintMode) {
+                lastLiveHintMode = s.mode;
+                loadPrepNotes(s.mode);
+                if (["interview", "interviewer"].includes(s.mode)) refreshLiveHint(s.mode); else loadQaCurrent();
+            }
+            if (!recording && !startedAt) setCopilotPhase("idle");
+            else if (s.qaPhase) setCopilotPhase(s.qaPhase);
+
+            if (typeof s.translationEnabled === "boolean") {
+                const toggle = document.getElementById("translationToggle");
+                const tLangSel = document.getElementById("translationLangSelect");
+                if (document.activeElement !== toggle) toggle.checked = s.translationEnabled;
+                if (s.translationLang && document.activeElement !== tLangSel) tLangSel.value = s.translationLang;
+                document.getElementById("translationOnOffLabel").innerText = s.translationEnabled ? "On" : "Off";
+                document.getElementById("tabTranslationBtn").disabled = !s.translationEnabled;
+                document.getElementById("tabSplitBtn").disabled = !s.translationEnabled;
+                if (!s.translationEnabled && transcriptTab !== "original") setTranscriptTab("original");
+            }
+            updateSummaryBar();
+            retunePolling();
+        }
+
+        async function pollStatus() {
+            if (document.hidden) return;
+            try {
+                const res = await fetch("/v1/meeting/status");
+                applyStatus(await res.json());
+            } catch (e) {}
+        }
+
+        let currentPollMs = null;
+        function retunePolling() {
+            const wanted = (latestStatus.recording || latestStatus.startedAt) ? 2000 : 5000;
+            if (wanted === currentPollMs) return;
+            currentPollMs = wanted;
+            if (statusPollInterval) clearInterval(statusPollInterval);
+            statusPollInterval = setInterval(pollStatus, wanted);
+        }
+
+        // ============================================================
+        // Diagnostics / History drawers
+        // ============================================================
+        let diagRefreshTimer = null;
+        function openDiagnosticsDrawer() {
+            document.getElementById("diagOverlay").classList.add("open");
+            document.getElementById("diagDrawer").classList.add("open");
+            loadDiagnostics();
+            if (diagRefreshTimer) clearInterval(diagRefreshTimer);
+            diagRefreshTimer = setInterval(loadDiagnostics, 2000);
+        }
+        function closeDiagnosticsDrawer() {
+            document.getElementById("diagOverlay").classList.remove("open");
+            document.getElementById("diagDrawer").classList.remove("open");
+            if (diagRefreshTimer) { clearInterval(diagRefreshTimer); diagRefreshTimer = null; }
+        }
+        function diagRow(label, value, tone = "") {
+            return `<div class="diag-row"><span>${escapeHtml(label)}</span><span class="val ${tone}">${escapeHtml(String(value))}</span></div>`;
+        }
+        function ageTone(ms, warnMs, badMs) {
+            if (ms == null) return "";
+            return ms > badMs ? "bad" : ms > warnMs ? "warn" : "good";
+        }
+        function diagGroup(title, rows) {
+            const body = rows.filter(Boolean).join("");
+            return body ? `<div class="diag-group"><h4>${escapeHtml(title)}</h4>${body}</div>` : "";
+        }
+        // The three blocks below are the "why", as opposed to the gauges below
+        // them which are the "what". They come from the same journal that backs
+        // the shareable report, so what you read here is what you send.
+        function diagVerdict(report) {
+            if (!report) return "";
+            const label = { idle: "Idle", good: "Healthy", degraded: "Degraded", bad: "Unreliable" }[report.verdict] || report.verdict;
+            return `<div class="diag-verdict ${escapeHtml(report.verdict)}">
+                <div class="tag">Transcription · ${escapeHtml(label)} · ${escapeHtml(String(report.coveragePct))}% connected · ${escapeHtml(String(report.switches))} switch(es)</div>
+                <div class="head">${escapeHtml(report.headline)}</div>
+            </div>`;
+        }
+        function diagCauses(report) {
+            if (!report || !report.causes || !report.causes.length) return "";
+            const icon = { critical: "🔴", warning: "🟠", info: "🔵" };
+            return `<div class="diag-group"><h4>What happened</h4>${report.causes.map(c => `
+                <div class="diag-cause">
+                    <div class="t"><span class="sev">${icon[c.severity] || "•"}</span>${escapeHtml(c.title)}</div>
+                    <div class="why">${escapeHtml(c.explain)}</div>
+                    <div class="fix"><b>Fix:</b> ${escapeHtml(c.fix)}</div>
+                    <div class="meta">${escapeHtml(c.providers.join(", ") || "—")} · ${c.count}× · ${escapeHtml(fmtTime(c.firstAtMs))}–${escapeHtml(fmtTime(c.lastAtMs))}${c.samples && c.samples.length ? ` · ${escapeHtml(c.samples[0])}` : ""}</div>
+                </div>`).join("")}</div>`;
+        }
+        function diagProviders(report) {
+            if (!report || !report.providers || !report.providers.length) return "";
+            return diagGroup("Provider share", report.providers.map(p => diagRow(
+                p.provider,
+                `${p.sharePct}% · ${p.connects} conn · ${p.failures + p.errors} fail · ${p.finals} seg`,
+                p.sharePct >= 80 ? "good" : (p.sharePct > 0 ? "warn" : ""),
+            )));
+        }
+        async function fetchDiagnosticReport(file) {
+            const query = file ? `?format=md&file=${file}` : "?format=md";
+            const response = await fetch(`/v1/meeting/diagnostics/report${query}`);
+            if (!response.ok) {
+                let detail = `HTTP ${response.status}`;
+                try { detail = (await response.json()).message || detail; } catch (e) {}
+                throw new Error(detail);
+            }
+            return response.text();
+        }
+        async function withButtonFeedback(button, done, work) {
+            const original = button.innerText;
+            button.disabled = true;
+            button.innerText = "…";
+            try {
+                await work();
+                button.innerText = done;
+            } catch (e) {
+                button.innerText = String(e.message || e).slice(0, 40);
+            } finally {
+                setTimeout(() => { button.innerText = original; button.disabled = false; }, 2200);
+            }
+        }
+        async function copyDiagnosticReport(button, file) {
+            await withButtonFeedback(button, "✓ Copied", async () => {
+                const markdown = await fetchDiagnosticReport(file);
+                // navigator.clipboard needs a secure context; the dashboard is
+                // also served over plain http on the LAN, so keep the old path.
+                if (navigator.clipboard && window.isSecureContext) {
+                    await navigator.clipboard.writeText(markdown);
+                } else {
+                    const scratch = document.createElement("textarea");
+                    scratch.value = markdown;
+                    scratch.style.position = "fixed";
+                    scratch.style.opacity = "0";
+                    document.body.appendChild(scratch);
+                    scratch.select();
+                    document.execCommand("copy");
+                    scratch.remove();
+                }
+            });
+        }
+        async function downloadDiagnosticReport(button, file) {
+            await withButtonFeedback(button, "✓ Saved", async () => {
+                const markdown = await fetchDiagnosticReport(file);
+                const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+                const blobUrl = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = blobUrl;
+                a.download = file
+                    ? `diagnostic-${decodeURIComponent(file).split(/[\\/]/).pop().replace(/\.md$/, "")}.md`
+                    : "transcript-diagnostic.md";
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
+            });
+        }
+        async function loadDiagnostics() {
+            const body = document.getElementById("diagBody");
+            try {
+                const data = await fetch("/v1/meeting/diagnostics").then(r => r.json());
+                const p = data.pipeline || {};
+                const stt = computeSttDisplay(latestStatus);
+                const streaming = (latestStatus.sttRouting || {}).streaming || {};
+
+                body.innerHTML = [
+                    diagVerdict(data.diagnostic),
+                    diagCauses(data.diagnostic),
+                    diagProviders(data.diagnostic),
+                    diagGroup("Session", [
+                        diagRow("Meeting ID", p.meetingId || "—"),
+                        diagRow("Session #", p.sessionId ?? "—"),
+                        diagRow("State", data.session?.recording ? "Recording" : (data.session?.startedAt ? "Paused" : "Idle"), data.session?.recording ? "good" : ""),
+                        diagRow("Mode", data.session?.mode || "—"),
+                        diagRow("Duration", fmtTime((data.session?.durationSec || 0) * 1000)),
+                    ]),
+                    diagGroup("Audio input", [
+                        diagRow("Source", data.audio?.source || "—"),
+                        diagRow("Capture running", data.audio?.captureRunning ? "Yes" : "No", data.audio?.captureRunning ? "good" : "bad"),
+                        diagRow("Last audio chunk", fmtAge(p.audio?.lastChunkAgeMs), ageTone(p.audio?.lastChunkAgeMs, 2000, 6000)),
+                        diagRow("Buffered chunks", p.audio?.bufferedChunks ?? 0),
+                        diagRow("Level", String(Math.round((p.audio?.level || 0) * 1000) / 1000)),
+                    ]),
+                    diagGroup("Speech to text", [
+                        diagRow("Engine", stt.label),
+                        diagRow("Provider / model", `${p.stt?.provider || "—"} · ${p.stt?.model || "—"}`),
+                        diagRow("Socket", p.stt?.socket || "—", p.stt?.socket === "live" ? "good" : "warn"),
+                        diagRow("Last partial", fmtAge(p.stt?.lastPartialAgeMs), ageTone(p.stt?.lastPartialAgeMs, 1500, 5000)),
+                        diagRow("Last final", fmtAge(p.stt?.lastFinalAgeMs), ageTone(p.stt?.lastFinalAgeMs, 4000, 12000)),
+                        diagRow("Partial → final", fmtAge(p.stt?.partialToFinalMs), ageTone(p.stt?.partialToFinalMs, 2000, 5000)),
+                        diagRow("Final chunks", p.stt?.finalChunks ?? 0),
+                        diagRow("Reconnects", p.stt?.reconnects ?? 0, (p.stt?.reconnects || 0) > 0 ? "warn" : "good"),
+                        diagRow("Fallback reason", streaming.fallbackReason || "—"),
+                    ]),
+                    diagGroup("Transcript", [
+                        diagRow("Segments", p.transcript?.segments ?? 0),
+                        diagRow("Last commit", fmtAge(p.transcript?.lastCommitAgeMs), ageTone(p.transcript?.lastCommitAgeMs, 5000, 15000)),
+                        diagRow("Characters", data.transcript?.chars ?? 0),
+                        diagRow("Rendered rows", renderedRows.size),
+                    ]),
+                    diagGroup("QA Copilot", [
+                        diagRow("Phase", p.qa?.phase || "—", p.qa?.phase === "ready" ? "good" : p.qa?.phase === "generating" ? "warn" : ""),
+                        diagRow("Queue depth", p.qa?.queueDepth ?? 0),
+                        diagRow("Last answer age", fmtAge(p.qa?.lastEventAgeMs)),
+                        diagRow("Last answer latency", fmtAge(p.qa?.lastLatencyMs), ageTone(p.qa?.lastLatencyMs, 4000, 9000)),
+                        diagRow("Parse repairs", data.qa?.metrics?.parseRepairs ?? 0, (data.qa?.metrics?.parseRepairs || 0) > 0 ? "warn" : "good"),
+                        diagRow("Fragments buffered", data.qa?.metrics?.contextFragmentsBuffered ?? 0),
+                        diagRow("Stale skipped", data.qa?.metrics?.staleCandidatesSkipped ?? 0),
+                        diagRow("Superseded", data.qa?.metrics?.supersededEvents ?? 0),
+                        diagRow("Last parse error", p.qa?.lastParseError || "—", p.qa?.lastParseError ? "warn" : ""),
+                    ]),
+                    diagGroup("Transport", [
+                        diagRow("Dashboard socket", ws ? "connected" : "reconnecting", ws ? "good" : "bad"),
+                        diagRow("Server WS clients", p.transport?.websocketClients ?? 0),
+                        diagRow("Audio sockets", p.transport?.audioSockets ?? 0),
+                        diagRow("Status poll", currentPollMs ? `${currentPollMs} ms` : "—"),
+                    ]),
+                    (p.errors || []).length
+                        ? `<div class="diag-group"><h4>Recent errors</h4>${p.errors.map(e =>
+                            `<div class="diag-err"><span class="when">${escapeHtml(fmtClock(e.at))}</span>[${escapeHtml(e.scope)}] ${escapeHtml(e.message)}</div>`).join("")}</div>`
+                        : diagGroup("Recent errors", [diagRow("Errors", "none", "good")]),
+                ].join("");
+            } catch (e) {
+                body.innerHTML = `<div class="empty-state"><p class="title">Could not load diagnostics</p><p class="desc">${escapeHtml(e.message)}</p></div>`;
+            }
+        }
+
+        let historySessions = [];
+        function openHistoryDrawer() {
+            document.getElementById("histOverlay").classList.add("open");
+            document.getElementById("histDrawer").classList.add("open");
+            loadHistory();
+        }
+        function closeHistoryDrawer() {
+            document.getElementById("histOverlay").classList.remove("open");
+            document.getElementById("histDrawer").classList.remove("open");
+        }
+        async function loadHistory() {
+            try {
+                const data = await fetch("/v1/meeting/sessions").then(r => r.json());
+                historySessions = data.sessions || (Array.isArray(data) ? data : []);
+                document.getElementById("histDrawerCount").innerText = `· ${historySessions.length}`;
+                document.getElementById("historyCountLabel").innerText = `· ${historySessions.length}`;
+                renderHistoryList();
+            } catch (e) {
+                document.getElementById("histList").innerHTML = `<div class="empty-state"><p class="title">Could not load history</p></div>`;
+            }
+        }
+        function renderHistoryList() {
+            const q = (document.getElementById("historySearch").value || "").toLowerCase();
+            const filtered = historySessions.filter(m => !q || String(m.title || m.meetingTitle || "").toLowerCase().includes(q));
+            const list = document.getElementById("histList");
+            if (!filtered.length) { list.innerHTML = `<div class="empty-state"><p class="title">No meetings found</p></div>`; return; }
+            list.innerHTML = filtered.slice(0, 100).map(m => {
+                const title = m.title || m.meetingTitle || "Untitled meeting";
+                const date = (m.endedAt || m.startedAt || "").slice(0, 10);
+                const dur = m.durationSec ? fmtTime(m.durationSec * 1000) : (m.duration || "—");
+                const file = encodeURIComponent(m.file || "");
+                const dl = (section, format) => `downloadHistoryItem('${file}','${section}','${format}',this)`;
+                return `<div class="hist-item">
+                    <div class="t">${escapeHtml(title)}</div>
+                    <div class="m">${escapeHtml(date)} · ${escapeHtml(String(dur))} · ${escapeHtml(m.language || "")}</div>
+                    <div class="hist-actions">
+                        <button class="btn btn-outline btn-sm" onclick="${dl('all', 'txt')}" title="Full transcript, plain text">Full</button>
+                        <button class="btn btn-outline btn-sm" onclick="${dl('all', 'pdf')}" title="Full transcript as PDF">PDF</button>
+                        <button class="btn btn-outline btn-sm" onclick="${dl('summary', 'txt')}" title="Even Brain summary only">Summary</button>
+                        <button class="btn btn-outline btn-sm" onclick="${dl('translation', 'txt')}" title="Translated text only, if this session had translation on">Translation</button>
+                        <button class="btn btn-outline btn-sm" onclick="copyDiagnosticReport(this,'${file}')" title="Copy this conversation's transcription diagnostic">📋 Diagnostic</button>
+                    </div>
+                </div>`;
+            }).join("");
+        }
+
+        async function downloadHistoryItem(file, section, format, triggerEl) {
+            const original = triggerEl.innerText;
+            triggerEl.disabled = true;
+            triggerEl.innerText = "…";
+            try {
+                const url = `/v1/meeting/download?file=${file}&section=${section}&format=${format}`;
+                const response = await fetch(url);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const blob = await response.blob();
+                if (format === "txt" && blob.size < 3 && section !== "all") {
+                    triggerEl.innerText = "Empty";
+                    setTimeout(() => { triggerEl.innerText = original; }, 1500);
+                    return;
+                }
+                const blobUrl = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = blobUrl;
+                a.download = `${section}-${decodeURIComponent(file).split(/[\\/]/).pop().replace(/\.md$/, "")}.${format}`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
+            } catch (e) {
+                triggerEl.innerText = "Failed";
+                setTimeout(() => { triggerEl.innerText = original; }, 1500);
+            } finally {
+                triggerEl.disabled = false;
+                if (triggerEl.innerText === "…") triggerEl.innerText = original;
+            }
+        }
+
+        // ============================================================
+        // Compact global health popover
+        // ============================================================
+        function toggleHealthPopover(forceClose) {
+            const pop = document.getElementById("healthPop");
+            if (forceClose) { pop.classList.remove("open"); return; }
+            const willOpen = !pop.classList.contains("open");
+            pop.classList.toggle("open", willOpen);
+            if (willOpen) loadHealthSummary();
+        }
+        async function loadHealthSummary() {
+            if (document.getElementById("healthWrap").hidden) return;
+            const dot = document.getElementById("healthDot");
+            const label = document.getElementById("healthLabel");
+            const pop = document.getElementById("healthPop");
+            try {
+                const [brain, notebook] = await Promise.all([
+                    fetch("/v1/brain/status").then(r => r.json()).catch(() => ({})),
+                    fetch("/v1/notebooklm/status").then(r => r.json()).catch(() => ({})),
+                ]);
+                const rows = [
+                    { name: "Todoist", ok: brain.todoist?.health?.ok === true, detail: brain.todoist?.health?.stale ? "stale" : (brain.todoist?.health?.status || "") },
+                    { name: "Google Calendar", ok: brain.google_calendar?.synced === true, detail: brain.google_calendar?.reason || "" },
+                    { name: "Gmail alerts", ok: brain.gmail_cloudflare?.synced === true, detail: brain.gmail_cloudflare?.reason || "" },
+                    { name: "NotebookLM", ok: notebook.ok === true, detail: notebook.reason || "" },
+                    { name: "Vault index", ok: brain.vault?.status !== "index_missing", detail: brain.vault?.status || "" },
+                    { name: "Cloudflare risk", ok: (brain.cloudflare?.durable_object_risk || "unknown") === "low", detail: brain.cloudflare?.durable_object_risk || "unknown" },
+                ];
+                const downCount = rows.filter(r => !r.ok).length;
+                dot.style.background = downCount === 0 ? "var(--primary)" : downCount <= rows.length / 2 ? "var(--warning)" : "var(--destructive)";
+                label.innerText = downCount === 0 ? "All systems operational" : `${downCount} service${downCount > 1 ? "s" : ""} need attention`;
+                pop.innerHTML = rows.map(r =>
+                    `<div class="row"><span class="name">${escapeHtml(r.name)}</span><span class="eb-badge ${r.ok ? "ok" : "err"}"><span class="dot"></span>${r.ok ? "OK" : escapeHtml(r.detail || "Down")}</span></div>`
+                ).join("") + `<div style="margin-top:6px;"><a href="/v1/dashboard" style="font-size:11.5px; color:var(--muted-foreground);">Open full system status →</a></div>`;
+            } catch (e) {
+                label.innerText = "Status unavailable";
+            }
+        }
+
+        // ============================================================
+        // Boot
+        // ============================================================
+        const embedded = window.self !== window.top;
+        if (embedded) {
+            document.body.classList.add("embedded");
+            // The cockpit shell already shows the back navigation and the global
+            // service-attention chip; showing them again here was the duplicate
+            // status the redesign called out.
+            const backLink = document.querySelector(".back-link");
+            if (backLink) backLink.style.display = "none";
+            document.getElementById("healthWrap").hidden = true;
+        }
+
+        try {
+            if (localStorage.getItem("even-brain:setup-open") === "true") toggleSetup();
+        } catch {}
+        initResizeGrips();
+        applyTranscriptSettingsToUI();
+        renderTranscript(true);
+        connectWebSocket();
+        pollStatus();
+        refreshModes();
+        loadAnswerAction();
+        loadCalendarEvents();
+        loadQaCurrent();
+        if (!embedded) loadHealthSummary();
+        setInterval(() => loadCalendarEvents(), 5 * 60 * 1000);
+        if (!embedded) setInterval(loadHealthSummary, 2 * 60 * 1000);
+        retunePolling();
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) return;
+            pollStatus();
+            // Flush anything that fell due while the tab was in the background.
+            // Deliberately NOT a forced rebuild: force empties the box and
+            // recreates every row, which drops scrollTop to the top. Someone who
+            // scrolled up to re-read an earlier passage, switched to Meet and
+            // came back would have lost their place. The diffing renderer
+            // repaints every row whose text changed on its own.
+            renderTranscript(false);
+        });
+        setInterval(tickDuration, 1000);
+    </script>
+</body>
+</html>

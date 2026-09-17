@@ -1,0 +1,26 @@
+{
+  "name": "eb-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local EB-Web workspace with a separate personal vault and optional smart-glasses companion.",
+  "type": "commonjs",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node tools/start_ebweb.js",
+    "start:mobile": "node tools/start_ebweb.js --mobile",
+    "start:capture": "node tools/start_ebweb.js --capture",
+    "test": "node --test --test-concurrency=1 tools/*.test.js tools/config/*.test.js",
+    "test:mobile": "node --test --test-concurrency=1 tools/mobile-meetings/*.test.js tools/mobile_g2_*.test.js tools/g2_*.test.js",
+    "gates": "node gates/run.js",
+    "scan": "node tools/scan_secrets.js --release",
+    "check": "npm test && npm run gates && npm run scan",
+    "app:install": "npm --prefix tools/meeting-hub-app install",
+    "app:dev": "npm --prefix tools/meeting-hub-app run dev",
+    "app:build": "npm --prefix tools/meeting-hub-app run build"
+  },
+  "dependencies": {
+    "mammoth": "^1.12.0",
+    "pdf-parse": "^2.4.5",
+    "ws": "^8.21.0"
+  }
+}

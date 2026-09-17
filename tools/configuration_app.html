@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Even Brain — System</title>
+  <link rel="stylesheet" href="/v1/configuration/app.css">
+  <script defer src="/v1/configuration/app.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><div><b>Even Brain</b><span>NEW · SYSTEM</span></div></div>
+    <nav id="nav" aria-label="System configuration"></nav>
+    <div class="side-note">Portable settings and encrypted secrets are separate. Exports never contain credentials.</div>
+  </aside>
+  <main>
+    <header class="top">
+      <div><div class="eyebrow">SYSTEM</div><h1 id="title">Overview</h1><p class="lede" id="subtitle">Loading the active installation…</p></div>
+      <span id="readiness" class="badge">LOADING</span>
+    </header>
+    <div id="setupBanner" class="banner hidden"></div>
+    <div id="content" aria-live="polite"></div>
+  </main>
+</div>
+<div id="savebar" class="savebar">
+  <span id="saveState">No unsaved configuration changes</span>
+  <div class="actions"><button id="discardButton" class="btn hidden">Discard changes</button><button id="saveButton" class="btn primary" disabled>Save configuration</button></div>
+</div>
+<div id="toast" class="toast hidden" role="status"></div>
+</body>
+</html>

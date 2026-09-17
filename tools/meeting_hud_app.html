@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Even G2 Smart Glasses Simulator</title>
+    <style>
+        body {
+            background-color: #0d0f0e;
+            color: #dfe6e2;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            margin: 0;
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+        }
+
+        .container {
+            max-width: 800px;
+            width: 100%;
+            background: #141a17;
+            border: 1px solid rgba(255,255,255,0.08);
+            border-radius: 8px;
+            padding: 24px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+            margin-bottom: 20px;
+        }
+
+        h2, h3 {
+            margin-top: 0;
+            color: #eef4f1;
+        }
+
+        /* Glasses Simulator Viewport */
+        .glasses-viewport {
+            width: 576px;
+            height: 288px;
+            background: #000000;
+            border: 4px solid #163625;
+            border-radius: 12px;
+            margin: 20px auto;
+            position: relative;
+            box-shadow: 0 0 25px rgba(39, 224, 138, 0.15);
+            font-family: 'Courier New', Courier, monospace;
+            padding: 10px;
+            color: #27e08a; /* Green phosphor style */
+        }
+        
+        .hud-status-container {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            width: 556px;
+            height: 48px;
+            border-bottom: 1px dashed rgba(39, 224, 138, 0.25);
+            font-size: 15px;
+            line-height: 1.5;
+            overflow: hidden;
+            white-space: pre-wrap;
+            font-weight: bold;
+        }
+        
+        .hud-transcript-container {
+            position: absolute;
+            top: 68px;
+            left: 10px;
+            width: 556px;
+            height: 110px;
+            font-size: 15px;
+            line-height: 1.5;
+            overflow: hidden;
+            white-space: pre-wrap;
+        }
+        
+        .hud-qa-container {
+            position: absolute;
+            top: 188px;
+            left: 10px;
+            width: 556px;
+            height: 90px;
+            border: 1px solid rgba(39, 224, 138, 0.35);
+            border-radius: 4px;
+            padding: 4px 8px;
+            font-size: 14px;
+            line-height: 1.4;
+            overflow: hidden;
+            white-space: pre-wrap;
+        }
+
+        .status-line {
+            font-size: 14px;
+            color: #888;
+            margin-bottom: 15px;
+            font-family: monospace;
+            text-align: center;
+        }
+
+        .live-box {
+            background-color: #070908;
+            border: 1px solid rgba(255,255,255,0.05);
+            border-radius: 4px;
+            padding: 12px;
+            height: 120px;
+            overflow-y: auto;
+            font-family: monospace;
+            font-size: 13px;
+            white-space: pre-wrap;
+            margin-bottom: 15px;
+        }
+
+        .qa-box {
+            background-color: #070908;
+            border: 1px solid rgba(255,255,255,0.05);
+            border-radius: 4px;
+            padding: 12px;
+            min-height: 60px;
+            font-family: monospace;
+            font-size: 13px;
+            color: #27e08a;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>Simulador Display Óculos Even G2 (576×288)</h2>
+        <div class="status-line" id="status">Conectando...</div>
+        
+        <!-- Live Glasses HUD Viewport -->
+        <div class="glasses-viewport">
+            <div id="hud-status" class="hud-status-container">⏸ PAUSADO   AUDIO OK</div>
+            <div id="hud-transcript" class="hud-transcript-container">Copiloto Pronto.
+Toque = gravar/pausar
+Duplo-toque = parar e salvar</div>
+            <div id="hud-qa" class="hud-qa-container">QA: aguardando perguntas...</div>
+        </div>
+    </div>
+
+    <div class="container">
+        <h3>Logs da Sessão no Navegador</h3>
+        
+        <h3>Transcrição Completa (Foz do PC)</h3>
+        <div id="transcript" class="live-box">Aguardando áudio da reunião...</div>
+
+        <h3>Copiloto de Respostas (QA Detalhado)</h3>
+        <div id="qa-answer" class="qa-box">Nenhuma pergunta relevante detectada ainda.</div>
+    </div>
+
+    <script type="module">
+        import { waitForEvenAppBridge, StartUpPageCreateResult } from '/v1/meeting/sdk.js';
+
+        let bridge = null;
+        let ws = null;
+        let glassesConnected = false;
+
+        async function initGlasses() {
+            try {
+                document.getElementById('status').innerText = 'Conectando com o Even App Bridge...';
+                bridge = await waitForEvenAppBridge();
+                glassesConnected = true;
+                document.getElementById('status').innerText = 'Conectado aos óculos Even G2!';
+
+                // Setup HUD UI layout identical to tools/meeting-hub-app/src/main.ts
+                const textObject = [
+                    {
+                        xPosition: 0,
+                        yPosition: 0,
+                        width: 576,
+                        height: 52,
+                        containerID: 3,
+                        containerName: 'status',
+                        content: 'Conectando...',
+                        isEventCapture: 0
+                    },
+                    {
+                        xPosition: 0,
+                        yPosition: 56,
+                        width: 576,
+                        height: 120,
+                        containerID: 1,
+                        containerName: 'transcript',
+                        content: 'Copiloto Pronto. Toque = gravar/pausar',
+                        isEventCapture: 1
+                    },
+                    {
+                        xPosition: 0,
+                        yPosition: 180,
+                        width: 576,
+                        height: 108,
+                        containerID: 2,
+                        containerName: 'qa',
+                        content: 'QA: aguardando perguntas...',
+                        isEventCapture: 0
+                    }
+                ];
+
+                const result = await bridge.createStartUpPageContainer({
+                    containerTotalNum: 3,
+                    textObject,
+                    listObject: [],
+                    imageObject: []
+                });
+
+                if (result !== StartUpPageCreateResult.success) {
+                    console.error('Failed to create start up page container:', result);
+                }
+
+                // Listen to G2 temple touchpad gesture clicks/swipes
+                bridge.onEvenHubEvent((event) => {
+                    const textEvent = event.textEvent;
+                    if (textEvent) {
+                        console.log('Gesture detected:', textEvent.eventType);
+                        if (ws && ws.readyState === WebSocket.OPEN) {
+                            if (textEvent.eventType === 3) {
+                                ws.send(JSON.stringify({ type: 'gesture', action: 'toggle' }));
+                            } else {
+                                ws.send(JSON.stringify({ type: 'gesture', eventType: textEvent.eventType }));
+                            }
+                        }
+                    }
+                });
+            } catch (e) {
+                console.error('Even Hub Bridge failed:', e);
+                document.getElementById('status').innerText = 'Modo de simulação: Rodando no navegador.';
+            }
+        }
+
+        function connectWebSocket() {
+            const loc = window.location;
+            const wsUri = (loc.protocol === "https:" ? "wss:" : "ws:") + "//" + loc.host + "/v1/meeting/stream";
+            ws = new WebSocket(wsUri);
+
+            ws.onopen = () => {
+                console.log('WebSocket connected to command center');
+            };
+
+            ws.onmessage = async (event) => {
+                const data = JSON.parse(event.data);
+                if (data.type === 'transcript') {
+                    const line = data.translation || (data.text.split('\n').pop() || '');
+                    const displayLine = line.trim() ? `> "${line.trim()}"` : '(sem fala ainda)';
+                    
+                    document.getElementById('transcript').innerText = data.text;
+                    document.getElementById('hud-transcript').innerText = displayLine;
+
+                    // Update live transcript/translation on the glasses HUD
+                    if (glassesConnected && bridge) {
+                        await bridge.textContainerUpgrade({
+                            containerID: 1,
+                            containerName: 'transcript',
+                            content: displayLine.slice(-180)
+                        });
+                    }
+                } else if (data.type === 'qa') {
+                    const qaText = 'QA: ' + data.text;
+                    document.getElementById('qa-answer').innerText = data.text;
+                    document.getElementById('hud-qa').innerText = qaText;
+
+                    // Update copiloto QA box on the glasses HUD
+                    if (glassesConnected && bridge) {
+                        await bridge.textContainerUpgrade({
+                            containerID: 2,
+                            containerName: 'qa',
+                            content: qaText
+                        });
+                    }
+                } else if (data.type === 'status') {
+                    const rec = data.recording ? '● REC' : '⏸ pausado';
+                    let aud = !data.captureRunning ? 'audio OFF' : (!data.audioConnected ? 'audio OFF' : 'audio OK');
+                    const title = (data.meetingTitle || 'REUNIAO').toUpperCase().slice(0, 16);
+                    
+                    const statusText = data.recording ? `${rec}   ${title}` : `${rec}   ${aud}`;
+                    document.getElementById('hud-status').innerText = statusText;
+                    
+                    const statusEl = document.getElementById('status');
+                    if (data.recording && !data.audioConnected) {
+                        statusEl.innerText = '⏳ Conectando áudio...';
+                        statusEl.style.color = '#f59e0b';
+                    } else if (data.recording) {
+                        statusEl.innerText = '🔴 Gravando reunião...';
+                        statusEl.style.color = '#ef4444';
+                    } else {
+                        statusEl.innerText = '⏸ Pausado';
+                        statusEl.style.color = '#888';
+                    }
+                    if (data.recording && !data.audioConnected) {
+                        const transcriptEl = document.getElementById('transcript');
+                        if (transcriptEl && !transcriptEl.innerText.trim()) {
+                            transcriptEl.innerText = 'Aguardando áudio...';
+                        }
+                    }
+                    if (data.lastTranslationError) {
+                        console.warn('[Translation] Erro:', data.lastTranslationError);
+                    }
+
+                    // Update glasses status too
+                    if (glassesConnected && bridge) {
+                        await bridge.textContainerUpgrade({
+                            containerID: 3,
+                            containerName: 'status',
+                            content: statusText
+                        });
+                    }
+                }
+            };
+
+            ws.onclose = () => {
+                console.log('WebSocket closed. Reconnecting in 3 seconds...');
+                setTimeout(connectWebSocket, 3000);
+            };
+        }
+
+        initGlasses();
+        connectWebSocket();
+    </script>
+</body>
+</html>

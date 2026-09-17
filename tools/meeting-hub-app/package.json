@@ -1,0 +1,26 @@
+{
+  "name": "even-brain",
+  "private": true,
+  "version": "0.12.13",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "validate:version": "node scripts/validate-app-version.cjs",
+    "build": "npm run validate:version && tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node --experimental-transform-types --test src/*.test.ts",
+    "pack": "npm run build && node scripts/pack-app.cjs",
+    "simulate": "evenhub-simulator http://localhost:5173",
+    "simulate:local": "node scripts/g2-simulator.cjs",
+    "test:simulator": "node scripts/g2-simulator.cjs --test"
+  },
+  "dependencies": {
+    "@evenrealities/even_hub_sdk": "^0.0.14"
+  },
+  "devDependencies": {
+    "@evenrealities/evenhub-cli": "^0.1.13",
+    "@evenrealities/evenhub-simulator": "^0.8.0",
+    "typescript": "^5.7.0",
+    "vite": "^5.4.0"
+  }
+}

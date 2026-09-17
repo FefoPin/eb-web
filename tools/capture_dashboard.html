@@ -1,0 +1,656 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Even Brain — Captura de Conversas</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; background: #14171f; color: #e6e6e6; }
+  header { padding: 14px 20px; border-bottom: 1px solid #2a2f3a; display: flex; align-items: center; gap: 12px; position: sticky; top: 0; background: #14171f; z-index: 5; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  .grow { flex: 1; }
+  button { font: inherit; cursor: pointer; border-radius: 6px; border: 1px solid #3a4150; background: #232936; color: #e6e6e6; padding: 6px 12px; }
+  button:hover { background: #2c3342; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.approve { border-color: #2f6f3f; color: #7ee29a; }
+  button.reject { border-color: #7a2f2f; color: #f0a0a0; }
+  button.primary { background: #2b4a7a; border-color: #37619e; color: #dbe7ff; }
+  button.on { background: #24405f; border-color: #4d7bb0; color:#cfe3ff; }
+  button.ghost { background: transparent; border-color: #2a2f3a; color: #8b93a3; padding: 4px 9px; }
+  main { padding: 18px 22px 26px; max-width: 1600px; margin: 0 auto; }
+  section { margin-bottom: 26px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: #8b93a3; margin: 0 0 12px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  h2 .count { color:#6b7280; text-transform:none; letter-spacing:0; font-weight:400; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+  .card { background: #1b2029; border: 1px solid #2a2f3a; border-radius: 8px; padding: 12px 14px; }
+  .card .n { font-size: 22px; font-weight: 600; }
+  .card .l { font-size: 12px; color: #8b93a3; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #232936; vertical-align: top; }
+  th { color: #8b93a3; font-weight: 500; font-size: 12px; }
+  tbody tr:hover { background:#181d26; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; border: 1px solid #3a4150; }
+  .prov { font-size:11px; text-transform:uppercase; letter-spacing:.04em; padding:1px 7px; border-radius:6px; border:1px solid #3a4150; }
+  .prov.chatgpt { color:#7ee2c4; border-color:#2f6f5a; }
+  .prov.claude { color:#e0b58a; border-color:#7a5a2f; }
+  .imported_new { color: #7ee29a; border-color: #2f6f3f; }
+  .updated_existing { color: #7fb3ff; border-color: #37619e; }
+  .unchanged { color: #8b93a3; }
+  .skipped_before_cutoff, .failed { color: #f0a0a0; border-color: #7a2f2f; }
+  .op { font-family: ui-monospace, monospace; font-size: 12px; color: #d0b0ff; }
+  .muted { color: #6b7280; }
+  .empty { color: #6b7280; padding: 12px; }
+  .row-actions { white-space: nowrap; }
+  .banner { background: #1c2a3a; border: 1px solid #37619e; color: #cfe3ff; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; display: none; }
+
+  /* summary panel */
+  .sumlayout { display: grid; grid-template-columns: 268px minmax(0, 1fr); gap: 16px; align-items: start; }
+  @media (max-width: 820px) { .sumlayout { grid-template-columns: 1fr; } }
+  .sumhead { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+  .summary { background:#161b24; border:1px solid #242a35; border-radius:10px; padding:4px 18px 14px; min-height: 180px; }
+  .summary h3 { font-size:14px; margin:16px 0 6px; color:#cdd6e4; border-bottom:1px solid #232a36; padding-bottom:4px; }
+  .summary ul { margin:6px 0 12px; padding-left:18px; }
+  .summary li { margin:10px 0; }
+  /* Each conversation is a native <details>: collapsed shows just the title row,
+     expanded shows asked/answer/considerations. Native = keyboard + find-in-page. */
+  .conv { margin:8px 0; }
+  .conv > summary { list-style:none; cursor:pointer; display:flex; align-items:baseline; gap:7px; padding:5px 8px; margin-left:-8px; border-radius:7px; }
+  .conv > summary::-webkit-details-marker { display:none; }
+  .conv > summary:hover { background:#1b2029; }
+  .conv > summary::before { content:"▸"; color:#6b7280; font-size:11px; transition:transform .12s; flex:none; }
+  .conv[open] > summary::before { transform:rotate(90deg); }
+  .conv > summary .ct { font-weight:600; color:#e6e6e6; }
+  .conv > summary .peek { color:#6b7280; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; min-width:0; }
+  .conv[open] > summary .peek { display:none; }
+  .summary .proj-empty { opacity:.75; }
+  .digest { margin:4px 0 0 0; padding:6px 0 0 10px; border-left:2px solid #2a3342; }
+  .digest .lbl { color:#7fb3ff; font-size:11px; text-transform:uppercase; letter-spacing:.05em; }
+  .digest .q { color:#b9c2d0; font-size:12.8px; display:block; margin:1px 0 6px; }
+  .digest .a { color:#d6dde8; font-size:12.8px; display:block; margin:1px 0 6px; }
+  .digest ul.cons { margin:2px 0 2px; padding-left:16px; }
+  .digest ul.cons li { margin:2px 0; color:#c3cbd8; font-size:12.5px; }
+  .mode { font-size:10px; border:1px solid #3a4150; border-radius:8px; padding:0 6px; color:#6b7280; margin-left:6px; }
+  .mode.llm { color:#7ee29a; border-color:#2f6f3f; }
+
+  /* calendar */
+  .cal { background:#161b24; border:1px solid #242a35; border-radius:10px; padding:12px; }
+  .calhead { display:flex; align-items:center; gap:6px; margin-bottom:10px; }
+  .calhead .m { flex:1; text-align:center; font-size:13px; color:#cdd6e4; text-transform:capitalize; }
+  .calgrid { display:grid; grid-template-columns:repeat(7,1fr); gap:3px; }
+  .caldow { font-size:10px; color:#6b7280; text-align:center; padding-bottom:2px; text-transform:uppercase; }
+  .calday { position:relative; aspect-ratio:1; border:1px solid transparent; border-radius:6px; background:#1b2029; color:#8b93a3; font-size:12px; display:flex; flex-direction:column; align-items:center; justify-content:center; cursor:pointer; padding:0; }
+  .calday:hover { background:#252c39; }
+  .calday.blank { background:transparent; cursor:default; }
+  .calday.has { color:#e6e6e6; }
+  .calday.today { border-color:#4d7bb0; }
+  .calday.sel { background:#2b4a7a; border-color:#5b8ac9; color:#eaf1ff; }
+  .calday .dot { width:5px; height:5px; border-radius:50%; background:#3fb950; margin-top:2px; }
+  .calday .dot.lg { width:7px; height:7px; }
+  .calday .arch { position:absolute; top:2px; right:3px; font-size:8px; color:#4d7bb0; }
+  .callegend { margin-top:8px; font-size:11px; color:#6b7280; line-height:1.5; }
+
+  /* health */
+  .health { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:10px; }
+  .hcard { background:#1b2029; border:1px solid #2a2f3a; border-radius:8px; padding:12px 14px; }
+  .hcard .top { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
+  .hcard .kv { font-size:12px; color:#8b93a3; margin:2px 0; }
+  .hcard .kv b { color:#d6dde8; font-weight:500; }
+  .hstate { width:9px; height:9px; border-radius:50%; display:inline-block; }
+  .hstate.ok { background:#3fb950; }
+  .hstate.warn { background:#d29922; }
+  .hstate.err { background:#f85149; }
+  .hstate.idle { background:#6b7280; }
+  .toggle { display:flex; align-items:center; gap:8px; font-size:12.5px; color:#b9c2d0; }
+  a.note { color:#7fb3ff; text-decoration:none; }
+  a.note:hover { text-decoration:underline; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🧠 <span data-t="title">Even Brain — Captura de Conversas</span></h1>
+  <span class="grow"></span>
+  <span id="conn" class="muted">…</span>
+  <button id="refresh" data-t="refresh">Atualizar</button>
+  <button id="settoken" data-t="token">Token</button>
+</header>
+<main>
+  <div id="banner" class="banner"></div>
+
+  <!-- ===== RESUMOS + CALENDÁRIO (TOPO) ===== -->
+  <section>
+    <h2><span data-t="sumexamples">Resumos por projeto &amp; tópico</span></h2>
+    <div class="sumhead">
+      <button id="sumDay" class="primary" data-t="sumDay">Resumo do dia</button>
+      <button id="sumWeek" data-t="sumWeek">Resumo da semana</button>
+      <button id="sumToday" class="ghost" data-t="sumToday">Hoje</button>
+      <button id="sumRefresh" class="ghost" data-t="sumRefresh">Regerar</button>
+      <span class="grow"></span>
+      <button id="sumExpand" class="ghost" data-t="expandAll">Expandir tudo</button>
+      <button id="sumCollapse" class="ghost" data-t="collapseAll">Recolher tudo</button>
+      <span id="sumNote" class="muted"></span>
+    </div>
+    <div class="sumlayout">
+      <div>
+        <div class="cal">
+          <div class="calhead">
+            <button id="calPrev" class="ghost">‹</button>
+            <span class="m" id="calMonth">…</span>
+            <button id="calNext" class="ghost">›</button>
+          </div>
+          <div class="calgrid" id="calDow"></div>
+          <div class="calgrid" id="calGrid"></div>
+          <div class="callegend" id="calLegend"></div>
+        </div>
+      </div>
+      <div id="summary" class="summary"><div class="empty" data-t="sumHint">Escolha um dia no calendário ou clique em "Resumo do dia".</div></div>
+    </div>
+  </section>
+
+  <!-- ===== SAÚDE DA CAPTURA (TAMPERMONKEY) ===== -->
+  <section>
+    <h2>
+      <span data-t="health">Saúde da captura (userscript)</span>
+      <span class="grow"></span>
+      <label class="toggle"><input type="checkbox" id="autoApprove" /> <span data-t="autoApproveLabel">Aprovar sync automaticamente</span></label>
+    </h2>
+    <div class="health" id="healthCards"><div class="empty">…</div></div>
+  </section>
+
+  <!-- ===== REVISÃO ===== -->
+  <section>
+    <h2>
+      <span data-t="review">Revisão — o que você quer aceitar</span>
+      <span class="count" id="reviewCount"></span>
+      <span class="grow"></span>
+      <button id="approveAll" class="approve" data-t="approveAll">Aprovar tudo</button>
+      <button id="rejectAll" class="reject" data-t="rejectAll">Rejeitar tudo</button>
+    </h2>
+    <table><thead><tr>
+      <th data-t="colType">Tipo</th><th data-t="colContent">Conteúdo</th>
+      <th data-t="colProject">Projeto</th><th data-t="colSource">Fonte</th><th></th>
+    </tr></thead>
+    <tbody id="review"><tr><td colspan="5" class="empty">…</td></tr></tbody></table>
+  </section>
+
+  <!-- ===== STATUS ===== -->
+  <section>
+    <h2><span data-t="status">Status</span></h2>
+    <div class="cards" id="statusCards"><div class="empty">…</div></div>
+  </section>
+
+  <!-- ===== CONVERSAS IMPORTADAS ===== -->
+  <section>
+    <h2><span data-t="imported">Conversas importadas</span> <span class="count" id="convCount"></span></h2>
+    <table><thead><tr>
+      <th data-t="colProvider">Fonte</th><th data-t="colTitle">Título</th>
+      <th data-t="colProject">Projeto</th><th data-t="colMsgs">Msgs</th>
+      <th data-t="colSynced">Última sync</th><th data-t="colNote">Nota</th>
+    </tr></thead>
+    <tbody id="conversations"><tr><td colspan="6" class="empty">…</td></tr></tbody></table>
+  </section>
+
+  <!-- ===== ATIVIDADE RECENTE ===== -->
+  <section>
+    <h2><span data-t="recent">Atividade recente da sessão</span></h2>
+    <table><thead><tr>
+      <th data-t="colWhen">Quando</th><th data-t="colProvider">Fonte</th>
+      <th data-t="colConv">Conversa</th><th data-t="colState">Estado</th><th data-t="colNote">Nota</th>
+    </tr></thead>
+    <tbody id="recentRows"><tr><td colspan="5" class="empty">…</td></tr></tbody></table>
+  </section>
+</main>
+
+<script>
+// --------------------------------------------------------------------------
+// i18n. Language comes from ?lang= (the cockpit passes its selector value) or
+// falls back to pt. Accepts codes (pt/en/fr) or names (Português/English/Français).
+// --------------------------------------------------------------------------
+const I18N = {
+  pt: {
+    title: "Even Brain — Captura de Conversas", refresh: "Atualizar", token: "Token",
+    sumexamples: "Resumos por projeto & tópico", sumDay: "Resumo do dia", sumWeek: "Resumo da semana",
+    sumToday: "Hoje", sumRefresh: "Regerar",
+    expandAll: "Expandir tudo", collapseAll: "Recolher tudo",
+    sumHint: 'Escolha um dia no calendário ou clique em "Resumo do dia".', generating: "Gerando…",
+    review: "Revisão — o que você quer aceitar", approveAll: "Aprovar tudo", rejectAll: "Rejeitar tudo",
+    colType: "Tipo", colContent: "Conteúdo", colProject: "Projeto", colSource: "Fonte",
+    approve: "Aprovar", reject: "Rejeitar", noPending: "Nada pendente para revisar.",
+    autoOn: "Aprovação automática ligada — os candidatos do sync entram sozinhos.",
+    status: "Status", imported: "Conversas importadas", recent: "Atividade recente da sessão",
+    colProvider: "Fonte", colTitle: "Título", colMsgs: "Msgs", colSynced: "Última sync", colNote: "Nota",
+    colWhen: "Quando", colConv: "Conversa", colState: "Estado", noConv: "Nenhuma conversa importada ainda.",
+    noRecent: "Sem capturas nesta sessão.", noProject: "Sem projeto",
+    cQueue: "Fila", cNew: "Novas", cUpd: "Atualizadas", cUnch: "Inalteradas", cSkip: "Fora do escopo", cFail: "Falhas",
+    askedLabel: "Perguntei", answeredLabel: "Resposta", consLabel: "Considerações",
+    conv: "conversa(s)", day: "Dia", week: "Semana", noneP: "Nenhuma conversa neste período.",
+    confirmApprove: "Aprovar TODOS os candidatos pendentes?", confirmReject: "Rejeitar TODOS os candidatos pendentes?",
+    processing: "Processando…", approved: "Aprovados", rejected: "Rejeitados", failed: "Falhou", note: "Nota",
+    health: "Saúde da captura (userscript)", autoApproveLabel: "Aprovar sync automaticamente",
+    lastSeen: "Visto por último", lastSweep: "Último sync", lastCapture: "Última captura",
+    sweepResult: "Enviadas", version: "Versão", never: "nunca", scriptErr: "Erro",
+    healthNever: "Nunca reportou. Abra o site e confirme que o userscript do Tampermonkey está ativo.",
+    gateBlocked: "Bloqueado pela política da empresa — aceite a página de aviso ao abrir o site; o sync perdido roda sozinho depois.",
+    gateSeen: "Último bloqueio de política",
+    windowLbl: "janela", hours: "h", refining: "Refinando resumos com IA…", archived: "arquivado",
+    calLegend: "Ponto verde = conversas nesse dia. ▪ = resumo arquivado.",
+    dows: ["S","T","Q","Q","S","S","D"],
+  },
+  en: {
+    title: "Even Brain — Conversation Capture", refresh: "Refresh", token: "Token",
+    sumexamples: "Sumexamples by project & topic", sumDay: "Daily summary", sumWeek: "Weekly summary",
+    sumToday: "Today", sumRefresh: "Rebuild",
+    expandAll: "Expand all", collapseAll: "Collapse all",
+    sumHint: 'Pick a day in the calendar or click "Daily summary".', generating: "Generating…",
+    review: "Review — what you want to accept", approveAll: "Approve all", rejectAll: "Reject all",
+    colType: "Type", colContent: "Content", colProject: "Project", colSource: "Source",
+    approve: "Approve", reject: "Reject", noPending: "Nothing pending to review.",
+    autoOn: "Auto-approval is on — sync candidates are accepted for you.",
+    status: "Status", imported: "Imported conversations", recent: "Recent session activity",
+    colProvider: "Source", colTitle: "Title", colMsgs: "Msgs", colSynced: "Last sync", colNote: "Note",
+    colWhen: "When", colConv: "Conversation", colState: "State", noConv: "No conversations imported yet.",
+    noRecent: "No captures this session.", noProject: "No project",
+    cQueue: "Queue", cNew: "New", cUpd: "Updated", cUnch: "Unchanged", cSkip: "Out of scope", cFail: "Failed",
+    askedLabel: "Asked", answeredLabel: "Answer", consLabel: "Considerations",
+    conv: "conversation(s)", day: "Day", week: "Week", noneP: "No conversations in this period.",
+    confirmApprove: "Approve ALL pending candidates?", confirmReject: "Reject ALL pending candidates?",
+    processing: "Processing…", approved: "Approved", rejected: "Rejected", failed: "Failed", note: "Note",
+    health: "Capture health (userscript)", autoApproveLabel: "Approve sync automatically",
+    lastSeen: "Last seen", lastSweep: "Last sync", lastCapture: "Last capture",
+    sweepResult: "Sent", version: "Version", never: "never", scriptErr: "Error",
+    healthNever: "Never reported. Open the site and check the Tampermonkey userscript is active.",
+    gateBlocked: "Blocked by the company policy page — accept it next time you open the site; the missed sync then runs on its own.",
+    gateSeen: "Last policy block",
+    windowLbl: "window", hours: "h", refining: "Refining sumexamples with AI…", archived: "archived",
+    calLegend: "Green dot = conversations that day. ▪ = archived summary.",
+    dows: ["M","T","W","T","F","S","S"],
+  },
+  fr: {
+    title: "Even Brain — Capture de Conversations", refresh: "Actualiser", token: "Jeton",
+    sumexamples: "Résumés par projet & sujet", sumDay: "Résumé du jour", sumWeek: "Résumé de la semaine",
+    sumToday: "Aujourd'hui", sumRefresh: "Régénérer",
+    expandAll: "Tout déplier", collapseAll: "Tout replier",
+    sumHint: 'Choisissez un jour dans le calendrier ou cliquez sur « Résumé du jour ».', generating: "Génération…",
+    review: "Revue — ce que vous voulez accepter", approveAll: "Tout approuver", rejectAll: "Tout rejeter",
+    colType: "Type", colContent: "Contenu", colProject: "Projet", colSource: "Source",
+    approve: "Approuver", reject: "Rejeter", noPending: "Rien à revoir.",
+    autoOn: "Approbation automatique activée — les candidats du sync sont acceptés.",
+    status: "Statut", imported: "Conversations importées", recent: "Activité récente de la session",
+    colProvider: "Source", colTitle: "Titre", colMsgs: "Msgs", colSynced: "Dernière sync", colNote: "Note",
+    colWhen: "Quand", colConv: "Conversation", colState: "État", noConv: "Aucune conversation importée.",
+    noRecent: "Aucune capture cette session.", noProject: "Sans projet",
+    cQueue: "File", cNew: "Nouvelles", cUpd: "Mises à jour", cUnch: "Inchangées", cSkip: "Hors périmètre", cFail: "Échecs",
+    askedLabel: "Demandé", answeredLabel: "Réponse", consLabel: "À considérer",
+    conv: "conversation(s)", day: "Jour", week: "Semaine", noneP: "Aucune conversation sur cette période.",
+    confirmApprove: "Approuver TOUS les candidats en attente ?", confirmReject: "Rejeter TOUS les candidats en attente ?",
+    processing: "Traitement…", approved: "Approuvés", rejected: "Rejetés", failed: "Échec", note: "Note",
+    health: "Santé de la capture (userscript)", autoApproveLabel: "Approuver le sync automatiquement",
+    lastSeen: "Vu la dernière fois", lastSweep: "Dernier sync", lastCapture: "Dernière capture",
+    sweepResult: "Envoyées", version: "Version", never: "jamais", scriptErr: "Erreur",
+    healthNever: "Aucun rapport. Ouvrez le site et vérifiez que le userscript Tampermonkey est actif.",
+    gateBlocked: "Bloqué par la page de politique de l'entreprise — acceptez-la à la prochaine ouverture ; la synchro manquée se relance seule.",
+    gateSeen: "Dernier blocage de politique",
+    windowLbl: "fenêtre", hours: "h", refining: "Affinage des résumés par IA…", archived: "archivé",
+    calLegend: "Point vert = conversations ce jour-là. ▪ = résumé archivé.",
+    dows: ["L","M","M","J","V","S","D"],
+  },
+};
+function detectLang() {
+  const raw = (new URLSearchParams(location.search).get("lang") || "").toLowerCase();
+  if (raw.startsWith("en") || raw.startsWith("ing")) return "en";
+  if (raw.startsWith("fr") || raw.startsWith("fra")) return "fr";
+  return "pt";
+}
+let LANG = detectLang();
+function t(k) { const v = (I18N[LANG] && I18N[LANG][k]); return v !== undefined ? v : (I18N.pt[k] !== undefined ? I18N.pt[k] : k); }
+function applyStaticI18n() {
+  document.documentElement.lang = LANG;
+  document.querySelectorAll("[data-t]").forEach(el => { el.textContent = t(el.getAttribute("data-t")); });
+}
+
+const EXPAND_KEY = "even_capture_expand_pref";
+const TKEY = "even_capture_dash_token";
+const INJECTED_TOKEN = "__CAPTURE_TOKEN__";
+if (INJECTED_TOKEN && INJECTED_TOKEN !== "__CAPTURE_" + "TOKEN__" && !localStorage.getItem(TKEY)) {
+  localStorage.setItem(TKEY, INJECTED_TOKEN);
+}
+function token() { return localStorage.getItem(TKEY) || ""; }
+function setToken() {
+  const v = prompt("Token — %USERPROFILE%\\\\.openclaw\\\\even-capture-token.txt:", token());
+  if (v != null) { localStorage.setItem(TKEY, v.trim()); load(); }
+}
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function banner(msg) { const b = document.getElementById("banner"); b.textContent = msg || ""; b.style.display = msg ? "block" : "none"; }
+// Unclassified conversations show "no project" instead of the raw fallback bucket.
+function projName(p) { return (!p || p === "ChatGPT Import" || p === "Sem projeto") ? t("noProject") : p; }
+function isEmptyProj(p) { return (!p || p === "ChatGPT Import" || p === "Sem projeto"); }
+
+async function api(path, opts) {
+  const res = await fetch(path, Object.assign({ headers: { Authorization: "Bearer " + token(), "Content-Type": "application/json" } }, opts || {}));
+  return res.json();
+}
+
+// --------------------------------------------------------------------------
+// Status / review / health.
+// --------------------------------------------------------------------------
+
+let SETTINGS = { auto_approve: true, llm_digests: true };
+
+async function loadStatus() {
+  const s = await api("/v1/capture/status");
+  document.getElementById("conn").textContent = "online";
+  const c = s.counts || {};
+  const q = s.queue_depth || 0;
+  const cards = [
+    [t("cQueue"), q], [t("cNew"), c.imported_new || 0], [t("cUpd"), c.updated_existing || 0],
+    [t("cUnch"), c.unchanged || 0], [t("cSkip"), c.skipped_before_cutoff || 0], [t("cFail"), c.failed || 0],
+  ];
+  document.getElementById("statusCards").innerHTML = cards.map(([l, n]) => `<div class="card"><div class="n">${n}</div><div class="l">${esc(l)}</div></div>`).join("");
+
+  SETTINGS = s.settings || SETTINGS;
+  document.getElementById("autoApprove").checked = SETTINGS.auto_approve !== false;
+  renderHealth(s.userscript || {});
+
+  const convs = (s.conversations || []);
+  document.getElementById("convCount").textContent = convs.length ? `(${convs.length})` : "";
+  document.getElementById("conversations").innerHTML = convs.length ? convs.map(x =>
+    `<tr><td><span class="prov ${esc(x.provider)}">${esc(x.provider)}</span></td>
+     <td>${esc(x.title || "")}</td>
+     <td class="${isEmptyProj(x.topic_project) ? "muted" : ""}">${esc(projName(x.topic_project))}</td>
+     <td class="muted">${x.message_count != null ? x.message_count : ""}</td>
+     <td class="muted">${esc((x.last_synced_at || "").replace("T", " ").slice(0, 16))}</td>
+     <td class="muted">${esc((x.output_file || "").split("/").pop())}</td></tr>`).join("")
+    : `<tr><td colspan="6" class="empty">${t("noConv")}</td></tr>`;
+
+  const recent = (s.recent || []);
+  document.getElementById("recentRows").innerHTML = recent.length ? recent.map(r =>
+    `<tr><td class="muted">${esc((r.at || "").slice(11, 19))}</td>
+     <td><span class="prov ${esc(r.provider)}">${esc(r.provider || "")}</span></td>
+     <td>${esc((r.conversation_id || "").slice(0, 12))}…</td>
+     <td><span class="pill ${esc(r.status)}">${esc(r.status || "")}</span></td>
+     <td class="muted">${esc((r.output_file || r.reason || "").split("/").pop())}</td></tr>`).join("")
+    : `<tr><td colspan="5" class="empty">${t("noRecent")}</td></tr>`;
+}
+
+function ago(iso) {
+  if (!iso) return t("never");
+  const ms = Date.now() - Date.parse(iso);
+  if (!isFinite(ms)) return t("never");
+  const min = Math.round(ms / 60000);
+  if (min < 1) return "agora";
+  if (min < 60) return `${min} min`;
+  const h = Math.round(min / 60);
+  if (h < 48) return `${h} h`;
+  return `${Math.round(h / 24)} d`;
+}
+
+// A provider is healthy when the userscript checked in recently; stale/erroring
+// sweeps are what silently broke capture before this panel existed.
+function renderHealth(providers) {
+  const known = ["chatgpt", "claude"];
+  document.getElementById("healthCards").innerHTML = known.map(p => {
+    const h = providers[p];
+    if (!h) {
+      return `<div class="hcard"><div class="top"><span class="hstate idle"></span><span class="prov ${p}">${p}</span></div>
+        <div class="kv">${t("healthNever")}</div></div>`;
+    }
+    const seenMs = Date.now() - Date.parse(h.last_seen_at || 0);
+    const err = h.last_sweep_error;
+    const errIsCurrent = err && Date.parse(err.at) >= Date.parse(h.last_sweep_at || 0);
+    // A policy interstitial is not a fault: the userscript is fine, a human just
+    // has to accept the gate. Amber + its own line, never a red "broken" light.
+    const gated = errIsCurrent && err.error === "policy_gate";
+    const state = gated ? "warn"
+      : errIsCurrent ? "err"
+      : (!isFinite(seenMs) || seenMs > 36 * 3600 * 1000 ? "warn" : "ok");
+    return `<div class="hcard">
+      <div class="top"><span class="hstate ${state}"></span><span class="prov ${p}">${p}</span>
+        <span class="grow"></span><span class="muted" style="font-size:11px">${t("version")} ${esc(h.script_version || "?")}</span></div>
+      <div class="kv">${t("lastSeen")}: <b>${esc(ago(h.last_seen_at))}</b></div>
+      <div class="kv">${t("lastSweep")}: <b>${esc(ago(h.last_sweep_at))}</b>${h.last_sweep_at ? ` — ${t("sweepResult")} <b>${h.last_sweep_sent || 0}</b>/${h.last_sweep_scanned || 0}` : ""}</div>
+      <div class="kv">${t("lastCapture")}: <b>${esc(ago(h.last_capture_at))}</b></div>
+      ${gated ? `<div class="kv" style="color:#d29922">${t("gateBlocked")} (${esc(ago(err.at))})</div>`
+        : errIsCurrent ? `<div class="kv" style="color:#f0a0a0">${t("scriptErr")}: ${esc(err.error)} (${esc(ago(err.at))})</div>` : ""}
+      ${!gated && h.last_gate_at ? `<div class="kv muted">${t("gateSeen")}: ${esc(ago(h.last_gate_at))}</div>` : ""}
+    </div>`;
+  }).join("");
+}
+
+async function loadReview() {
+  const r = await api("/v1/capture/review?status=pending");
+  document.getElementById("reviewCount").textContent = r.count ? `(${r.count})` : "";
+  const items = r.items || [];
+  const emptyMsg = SETTINGS.auto_approve !== false ? t("autoOn") : t("noPending");
+  document.getElementById("review").innerHTML = items.length ? items.map(it =>
+    `<tr>
+       <td><span class="op">${esc(it.op === "create_action" ? "✔ " + (LANG==="en"?"action":LANG==="fr"?"action":"ação") : "◆ " + (LANG==="en"?"decision":LANG==="fr"?"décision":"decisão"))}</span></td>
+       <td>${esc(it.text)}</td>
+       <td class="${isEmptyProj(it.topic_project) ? "muted" : ""}">${esc(projName(it.topic_project))}</td>
+       <td class="muted">${esc((it.source_note || "").split("/").pop())}</td>
+       <td class="row-actions">
+         <button class="approve" data-id="${esc(it.id)}" data-action="approve">${t("approve")}</button>
+         <button class="reject" data-id="${esc(it.id)}" data-action="reject">${t("reject")}</button>
+       </td>
+     </tr>`).join("")
+    : `<tr><td colspan="5" class="empty">${esc(emptyMsg)}</td></tr>`;
+  document.querySelectorAll("#review button").forEach(b => b.addEventListener("click", onReviewAction));
+}
+
+async function onReviewAction(e) {
+  const id = e.target.getAttribute("data-id");
+  const action = e.target.getAttribute("data-action");
+  e.target.disabled = true;
+  try {
+    const out = await api("/v1/capture/review", { method: "POST", body: JSON.stringify({ id, action }) });
+    if (!out.ok) { banner(t("failed") + ": " + (out.error || "")); e.target.disabled = false; return; }
+    banner(""); await loadReview();
+  } catch { e.target.disabled = false; }
+}
+
+async function reviewAll(action) {
+  if (!confirm(action === "approve" ? t("confirmApprove") : t("confirmReject"))) return;
+  banner(t("processing"));
+  try {
+    const out = await api("/v1/capture/review/all", { method: "POST", body: JSON.stringify({ action }) });
+    banner(out.ok ? `${action === "approve" ? t("approved") : t("rejected")}: ${out.processed}` + (out.failed ? ` (${out.failed} ${t("failed")})` : "") : t("failed"));
+    await loadReview();
+  } catch { banner(t("failed")); }
+}
+
+async function onAutoApproveToggle(e) {
+  const value = e.target.checked;
+  try {
+    const out = await api("/v1/capture/settings", { method: "POST", body: JSON.stringify({ auto_approve: value }) });
+    if (out.ok) {
+      SETTINGS = out.settings;
+      if (out.approved) banner(`${t("approved")}: ${out.approved}`);
+      await loadReview();
+    }
+  } catch { banner(t("failed")); }
+}
+
+// --------------------------------------------------------------------------
+// Summary rendering (asked / answered / considerations per conversation).
+// --------------------------------------------------------------------------
+
+function renderConversation(c, open) {
+  const d = c.digest || {};
+  const asked = d.asked || c.firstQuestion || "";
+  const when = c.time ? `, ${esc(c.time)}` : "";
+  const body = [];
+  if (asked) body.push(`<span class="lbl">${t("askedLabel")}</span><span class="q">${esc(asked)}</span>`);
+  if (d.answered) body.push(`<span class="lbl">${t("answeredLabel")}</span><span class="a">${esc(d.answered)}</span>`);
+  if ((d.considerations || []).length) {
+    body.push(`<span class="lbl">${t("consLabel")}</span><ul class="cons">` +
+      d.considerations.map(x => `<li>${esc(x)}</li>`).join("") + `</ul>`);
+  }
+  // Collapsed, the row still has to say something useful — show the start of the
+  // question rather than just a title, so scanning a long day is possible.
+  const peek = asked ? esc(asked.slice(0, 160)) : "";
+  const mode = d.mode ? `<span class="mode ${d.mode === "llm" ? "llm" : ""}">${d.mode === "llm" ? "IA" : "auto"}</span>` : "";
+  return `<li><details class="conv"${open ? " open" : ""}>` +
+    `<summary><span class="ct">${esc(c.title)}</span>` +
+    `<span class="muted">(${esc(c.provider)}, ${c.message_count} msgs${when})</span>${mode}` +
+    `<span class="peek">${peek}</span></summary>` +
+    (body.length ? `<div class="digest">${body.join("")}</div>` : "") +
+    `</details></li>`;
+}
+
+// A day usually holds a handful of conversations and reads well fully open; a
+// week holds dozens and becomes a wall. Whatever the user last chose with the
+// expand/collapse buttons wins over both.
+function defaultOpen(sum) {
+  const pref = localStorage.getItem(EXPAND_KEY);
+  if (pref === "open") return true;
+  if (pref === "closed") return false;
+  return sum.total <= 8;
+}
+
+function renderSummary(sum, meta) {
+  if (!sum) return `<div class="empty">${t("noneP")}</div>`;
+  const openByDefault = defaultOpen(sum);
+  const head = sum.period === "week"
+    ? `${t("week")} ${esc(sum.from)} → ${esc(sum.to)}`
+    : `${t("day")} ${esc(sum.date)} · ${t("windowLbl")} ${sum.window_hours || 36}${t("hours")}`;
+  let html = `<p class="muted">${head} — ${sum.total} ${t("conv")}`;
+  if (meta && meta.source === "archive") html += ` · ${t("archived")}`;
+  html += `</p>`;
+  if (meta && meta.pending_digests) html += `<p class="muted" id="refining">⏳ ${t("refining")} (${meta.pending_digests})</p>`;
+  if (!sum.total) return html + `<div class="empty">${t("noneP")}</div>`;
+  for (const p of sum.projects) {
+    const empty = isEmptyProj(p.project);
+    html += `<h3 class="${empty ? "proj-empty" : ""}">${esc(projName(p.project))} <span class="muted">(${p.count})</span></h3><ul>`;
+    for (const c of p.conversations) html += renderConversation(c, openByDefault);
+    html += `</ul>`;
+  }
+  return html;
+}
+
+let CURRENT = { period: "day", date: null };
+let refineTimer = null;
+
+async function loadSummary(period, date, refresh) {
+  CURRENT = { period: period || CURRENT.period, date: date || CURRENT.date };
+  document.getElementById("summary").innerHTML = `<div class="empty">${t("generating")}</div>`;
+  document.getElementById("sumDay").classList.toggle("on", CURRENT.period === "day");
+  document.getElementById("sumWeek").classList.toggle("on", CURRENT.period === "week");
+  const params = new URLSearchParams({ period: CURRENT.period, lang: LANG });
+  if (CURRENT.date) params.set("date", CURRENT.date);
+  if (refresh) params.set("refresh", "1");
+  try {
+    const out = await api(`/v1/capture/summary?${params.toString()}`);
+    if (!out.ok) { document.getElementById("summary").innerHTML = `<div class="empty">${esc(out.error || "")}</div>`; return; }
+    CURRENT.date = out.summary.date;
+    document.getElementById("summary").innerHTML = renderSummary(out.summary, out);
+    document.getElementById("sumNote").textContent = out.note ? `${t("note")}: ${String(out.note).split("/").pop()}` : "";
+    markSelectedDay(CURRENT.date);
+    // The server upgrades digests with the LLM in the background; poll until done.
+    if (refineTimer) { clearTimeout(refineTimer); refineTimer = null; }
+    if (out.pending_digests) {
+      refineTimer = setTimeout(() => loadSummary(CURRENT.period, CURRENT.date, false), 12000);
+    }
+  } catch { document.getElementById("summary").innerHTML = `<div class="empty">${t("failed")}</div>`; }
+}
+
+// --------------------------------------------------------------------------
+// Calendar.
+// --------------------------------------------------------------------------
+
+let CAL_MONTH = null; // "YYYY-MM"
+
+function monthLabel(month) {
+  const [y, m] = month.split("-").map(Number);
+  const locale = LANG === "en" ? "en-GB" : LANG === "fr" ? "fr-FR" : "pt-BR";
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString(locale, { month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+function markSelectedDay(date) {
+  document.querySelectorAll(".calday").forEach(el => el.classList.toggle("sel", el.getAttribute("data-date") === date));
+}
+
+// Guards against a slow response for one month painting over a newer one (the
+// 20 s refresh poll and a fast prev/next click overlap easily).
+let calSeq = 0;
+
+async function loadCalendar(month) {
+  const target = month || CAL_MONTH || new Date().toISOString().slice(0, 7);
+  const seq = ++calSeq;
+  CAL_MONTH = target;
+  document.getElementById("calMonth").textContent = monthLabel(target);
+  document.getElementById("calDow").innerHTML = t("dows").map(d => `<div class="caldow">${d}</div>`).join("");
+  document.getElementById("calLegend").textContent = t("calLegend");
+  let data = { days: [], today: null };
+  try { data = await api(`/v1/capture/calendar?month=${target}`); } catch { /* offline */ }
+  if (seq !== calSeq) return; // superseded by a later request
+  const byDate = {};
+  for (const d of (data.days || [])) byDate[d.date] = d;
+
+  const [y, m] = target.split("-").map(Number);
+  const first = new Date(Date.UTC(y, m - 1, 1));
+  const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const lead = (first.getUTCDay() + 6) % 7; // Monday-first grid
+  const cells = [];
+  for (let i = 0; i < lead; i++) cells.push(`<button class="calday blank" disabled></button>`);
+  for (let day = 1; day <= daysInMonth; day++) {
+    const date = `${target}-${String(day).padStart(2, "0")}`;
+    const info = byDate[date];
+    const count = info ? info.count : 0;
+    const classes = ["calday"];
+    if (count) classes.push("has");
+    if (date === data.today) classes.push("today");
+    if (date === CURRENT.date) classes.push("sel");
+    cells.push(
+      `<button class="${classes.join(" ")}" data-date="${date}" title="${count} ${t("conv")}">` +
+      `<span>${day}</span>` +
+      (count ? `<span class="dot ${count > 3 ? "lg" : ""}"></span>` : "") +
+      (info && info.archived ? `<span class="arch">▪</span>` : "") +
+      `</button>`
+    );
+  }
+  document.getElementById("calGrid").innerHTML = cells.join("");
+  document.querySelectorAll("#calGrid .calday[data-date]").forEach(el =>
+    el.addEventListener("click", () => loadSummary("day", el.getAttribute("data-date"), false)));
+}
+
+// Applies to what is on screen now AND becomes the default for later sumexamples.
+function setAllOpen(open) {
+  localStorage.setItem(EXPAND_KEY, open ? "open" : "closed");
+  document.querySelectorAll("#summary details.conv").forEach((d) => { d.open = open; });
+}
+
+function shiftMonth(delta) {
+  const [y, m] = CAL_MONTH.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  loadCalendar(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`);
+}
+
+// --------------------------------------------------------------------------
+
+async function load() {
+  banner("");
+  try { await loadStatus(); } catch { document.getElementById("conn").textContent = "offline"; }
+  try { await loadReview(); } catch {}
+  try { await loadCalendar(); } catch {}
+}
+
+applyStaticI18n();
+document.getElementById("refresh").addEventListener("click", load);
+document.getElementById("settoken").addEventListener("click", setToken);
+document.getElementById("approveAll").addEventListener("click", () => reviewAll("approve"));
+document.getElementById("rejectAll").addEventListener("click", () => reviewAll("reject"));
+document.getElementById("autoApprove").addEventListener("change", onAutoApproveToggle);
+document.getElementById("sumDay").addEventListener("click", () => loadSummary("day", CURRENT.date, false));
+document.getElementById("sumWeek").addEventListener("click", () => loadSummary("week", CURRENT.date, false));
+document.getElementById("sumToday").addEventListener("click", () => loadSummary("day", null, false));
+document.getElementById("sumRefresh").addEventListener("click", () => loadSummary(CURRENT.period, CURRENT.date, true));
+document.getElementById("sumExpand").addEventListener("click", () => setAllOpen(true));
+document.getElementById("sumCollapse").addEventListener("click", () => setAllOpen(false));
+document.getElementById("calPrev").addEventListener("click", () => shiftMonth(-1));
+document.getElementById("calNext").addEventListener("click", () => shiftMonth(1));
+load();
+loadSummary("day"); // show today's digest up top immediately
+setInterval(load, 20000);
+</script>
+</body>
+</html>
