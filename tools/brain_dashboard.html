@@ -1419,6 +1419,7 @@ class Component extends DCLogic {
       const actionData = actionRes.data || actionRes || { actions: [] };
       const calendarData = calendarRes.data || calendarRes || { meetings: [], status: "unavailable" };
       const meetingStatus = meetingRes.data || meetingRes || {};
+      this.meetingAudioBackend = meetingStatus.audioCapture?.backend;
       const quick = quickRes.data || quickRes || { quick_actions: [] };
       const notebook = notebookRes.data || notebookRes || { ready: false };
       const sessions = sessionsRes.data || sessionsRes || [];
@@ -1972,6 +1973,9 @@ class Component extends DCLogic {
   }
 
   async runQuickAction(actionId) {
+    if (['meeting_start', 'meeting_pause', 'meeting_stop'].includes(actionId)) {
+      return this.runMeetingControlAction({ meeting_start: 'start', meeting_pause: 'pause', meeting_stop: 'stop' }[actionId]);
+    }
     try {
       this.showToast(`Executando: ${actionId}`);
       const res = await fetch("/v1/meeting/quick-action/run", {
@@ -2087,6 +2091,7 @@ class Component extends DCLogic {
   }
 
   async runMeetingControlAction(action) {
+    if (action === 'start' && this.meetingAudioBackend === 'browser') return this.openBrowserMeeting();
     if (action === "stop" && !this.state.meetingStartedAt) {
       this.showToast("Nenhuma reunião ativa para salvar.");
       return;
@@ -2118,6 +2123,7 @@ class Component extends DCLogic {
   }
 
   async startMeetingWithEvent(m) {
+    if (this.meetingAudioBackend === 'browser') return this.openBrowserMeeting(m);
     try {
       this.showToast(`Iniciando gravação: ${m.title}`);
       const res = await fetch("/v1/meeting/control", {
@@ -2145,6 +2151,16 @@ class Component extends DCLogic {
     } catch (e) {
       alert("Erro ao iniciar gravação: " + e.message);
     }
+  }
+
+  openBrowserMeeting(event) {
+    const url = new URL('/v1/meeting/dashboard', location.origin);
+    if (event) {
+      url.searchParams.set('calendarEvent', event.id || `${event.date}|${event.start_time}|${event.title}`);
+      url.searchParams.set('title', event.title || '');
+    }
+    const opened = window.open(url.href, 'eb-web-recording');
+    this.showToast(opened ? 'Na janela da reunião, escolha o áudio e clique em Start recording.' : 'Permita abrir a janela da reunião neste navegador e tente novamente.');
   }
 
   async toggleTrad() {

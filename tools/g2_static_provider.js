@@ -8,6 +8,7 @@ const { spawn } = require("child_process");
 const { WebSocket, WebSocketServer } = require("ws");
 const PROJECT_ROOT = path.join(__dirname, "..");
 const runtimePaths = require("./runtime_paths");
+const { audioCapturePlatform } = require("./meeting_audio_platform");
 const { optionalDevices, unavailableDevice } = require("./optional_devices");
 const { getDefaultConfigService } = require("./config");
 const { handleConfigurationRoute, isLoopbackAddress, sameOriginOrCli } = require("./config/configuration_routes");
@@ -1815,6 +1816,7 @@ async function executeQuickAction(id, body = {}) {
   }
 
   if (id === "meeting_start") {
+    claimBrowserCapture(body.browserCaptureId);
     await runMeetingAction("start", { language: body.language, meetingTitle: body.meetingTitle || body.title });
     return { ok: true, action, meeting: getMeetingStatus() };
   }
@@ -1959,6 +1961,10 @@ function createServer(options = {}) {
         
         const triggerCapture = () => {
           try {
+            if (audioCapturePlatform().browserRequired) {
+              results.audioCapture = "Browser audio: abra Reuniões e clique em Start recording para autorizar as fontes de áudio.";
+              return sendJson(res, 200, { ok: true, results });
+            }
             captureStopped = false;
             if (captureProc) {
               captureProc.kill();
@@ -2227,6 +2233,17 @@ function createServer(options = {}) {
     }
 
     // --- Meeting Assistant routes (additive, no overlap with existing) ---
+    if (req.method === "GET" && url.pathname === "/v1/meeting/audio-capture") {
+      return sendJson(res, 200, audioCapturePlatform());
+    }
+    const browserAudioAssets = {
+      "/v1/meeting/browser-audio.js": "browser_audio_capture.js",
+      "/v1/meeting/browser-audio-worklet.js": "browser_audio_worklet.js",
+    };
+    if (req.method === "GET" && browserAudioAssets[url.pathname]) {
+      res.writeHead(200, { "content-type": "application/javascript; charset=utf-8", "cache-control": "no-cache" });
+      return res.end(fs.readFileSync(path.join(__dirname, browserAudioAssets[url.pathname])));
+    }
     if (req.method === "GET" && url.pathname === "/v1/meeting/dashboard") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       const filePath = path.join(__dirname, "meeting_dashboard.html");
@@ -2559,6 +2576,10 @@ function createServer(options = {}) {
     if (req.method === "POST" && url.pathname === "/v1/meeting/control") {
       const raw = await readBody(req);
       const body = JSON.parse(raw);
+      if (body.action === "start" || (body.action === "toggle" && !meetingSession.recording)) {
+        try { claimBrowserCapture(body.browserCaptureId); }
+        catch (error) { return sendJson(res, 409, { error: error.message }); }
+      }
       await runMeetingAction(body.action, {
         language: body.language,
         translationLang: body.translationLang,
@@ -4521,6 +4542,23 @@ const meetingState = {
 };
 let audioBufferList = [];
 let audioCaptureSockets = new Set();
+let browserAudioOwner = null;
+
+function claimBrowserCapture(id) {
+  if (!audioCapturePlatform().browserRequired) return;
+  const socket = [...audioCaptureSockets].find(item => item.browserCaptureId === id && item.browserReady && item.readyState === 1);
+  if (!id || !socket) {
+    const error = new Error("Open Meetings and press Start recording to grant microphone and call-audio access in your browser.");
+    error.statusCode = 409;
+    throw error;
+  }
+  if (browserAudioOwner && browserAudioOwner !== socket && meetingSession.recording) {
+    const error = new Error("Another browser window owns this recording. Pause it before switching audio sources.");
+    error.statusCode = 409;
+    throw error;
+  }
+  browserAudioOwner = socket;
+}
 let lastMeetingSave = null;
 let nextCueId = 1;
 
@@ -4723,6 +4761,7 @@ function appendCaptureLog(line) {
 }
 
 function startCaptureSupervisor() {
+  if (audioCapturePlatform().browserRequired) return;
   if (process.env.G2_MEETING_SPAWN_CAPTURE === "0") {
     captureState.lastError = "capture disabled by G2_MEETING_SPAWN_CAPTURE=0";
     return;
@@ -4752,6 +4791,7 @@ function audioCaptureArgs(script, audioUrl) {
 }
 
 function spawnCapture() {
+  if (audioCapturePlatform().browserRequired) return;
   if (captureStopped) return;
   // Never run two capture processes at once. A pending restart timer might fire
   // just after another path (startCaptureSupervisor / watchdog) already spawned
@@ -4877,6 +4917,7 @@ const AUDIO_COMMAND_REASSERT_MS = Number(process.env.G2_AUDIO_COMMAND_REASSERT_M
 // thrashing — a cold PyAudio restart every few seconds loses more audio than
 // it recovers. Returns true only when a restart was actually issued.
 function restartCapture(reason = "no_audio") {
+  if (audioCapturePlatform().browserRequired) return false;
   if (process.env.G2_MEETING_SPAWN_CAPTURE === "0") return false;
   const now = Date.now();
   if (captureState.lastForcedRestartAt && now - captureState.lastForcedRestartAt < WATCHDOG_MIN_RESTART_INTERVAL_MS) {
@@ -5205,6 +5246,10 @@ function meetingWatchdogTick() {
   const lastAudioMs = lastAudioChunkAt || startedAtMs;
   const now = Date.now();
   const elapsedMs = startedAtMs ? now - startedAtMs : 0;
+  if (browserAudioOwner && lastAudioMs && now - lastAudioMs > 15000) {
+    void runMeetingAction("pause").catch(error => console.error("Browser audio stalled:", safeError(error)));
+    return;
+  }
   // Case 2 only applies once somebody has actually spoken. A meeting that has
   // been quiet from the start may be a legitimately silent recording, and
   // culling it on a signal that never began would be guessing.
@@ -5581,6 +5626,7 @@ function getMeetingStatus() {
     lastAudioSource: meetingSession.lastAudioSource || null,
     audioPackets: meetingSession.audioPackets || 0,
     captureRunning: captureState.running,
+    audioCapture: audioCapturePlatform(),
     captureEnabled: process.env.G2_MEETING_SPAWN_CAPTURE !== "0",
     capturePid: captureState.pid,
     captureRestarts: captureState.restarts,
@@ -9989,6 +10035,8 @@ function setupWebSocketServer(server, options = {}) {
   server.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
     if (url.pathname === "/v1/audio/stream" || url.pathname === "/v1/meeting/stream") {
+      // Browsers must connect from this application, not an unrelated website.
+      if (url.searchParams.has("browserCapture") && (!req.headers.origin || !sameOriginOrCli(req) || !/^[a-zA-Z0-9-]{16,80}$/.test(url.searchParams.get("browserCapture")))) { socket.destroy(); return; }
       wss.handleUpgrade(req, socket, head, (ws) => {
         wss.emit("connection", ws, req);
       });
@@ -10174,17 +10222,19 @@ function setupWebSocketServer(server, options = {}) {
           }
       });
     } else if (url.pathname === "/v1/audio/stream") {
-      console.log("[Audio Stream] Gravador de áudio do Windows conectado!");
+      ws.browserCaptureId = url.searchParams.get("browserCapture") || null;
+      console.log(`[Audio Stream] ${ws.browserCaptureId ? "Browser" : "Desktop"} audio connected.`);
       audioCaptureSockets.add(ws);
       markAudioSourceState(AUDIO_SOURCE_PC, { active: true, requested: meetingSession.recording });
       broadcastStatus(); // tell the glasses/dashboard audio is now connected
       // If already recording, tell the newly connected capture client to start
-      if (meetingSession.recording) {
+      if (meetingSession.recording && !ws.browserCaptureId) {
         ws.send(JSON.stringify({ command: "start" }));
       }
       ws.on("message", async (msg, isBinary) => {
         if (isBinary) {
-          if (meetingSession.recording) rememberPcmChunk(msg, AUDIO_SOURCE_PC);
+          const ownsAudio = ws.browserCaptureId ? browserAudioOwner === ws && ws.browserReady : !browserAudioOwner;
+          if (ownsAudio && meetingSession.recording && msg.length > 0 && msg.length <= 32768 && msg.length % 2 === 0) rememberPcmChunk(msg, AUDIO_SOURCE_PC);
           return;
         }
 
@@ -10193,6 +10243,11 @@ function setupWebSocketServer(server, options = {}) {
         try {
           const text = Buffer.isBuffer(msg) ? msg.toString("utf8") : String(msg || "");
           const payload = JSON.parse(text);
+          if (payload.type === "browser_audio_ready" && ws.browserCaptureId) {
+            ws.browserReady = true;
+            ws.send(JSON.stringify({ type: "browser_audio_ready" }));
+            return;
+          }
           if (payload.type === "pc_audio_state") {
             handlePcAudioState(payload);
             broadcastStatus();
@@ -10207,6 +10262,12 @@ function setupWebSocketServer(server, options = {}) {
       });
       ws.on("close", () => {
         audioCaptureSockets.delete(ws);
+        if (browserAudioOwner === ws) {
+          browserAudioOwner = null;
+          // Closing/reloading the capture window must never leave a meeting
+          // recording silently. Preserve its transcript for Resume or Save.
+          if (meetingSession.recording) void runMeetingAction("pause").catch(error => console.error("Browser capture pause:", safeError(error)));
+        }
         if (audioCaptureSockets.size === 0) markAudioSourceState(AUDIO_SOURCE_PC, { active: false });
         broadcastStatus(); // audio just disconnected -- make it visible
         console.log("[Audio Stream] Gravador desconectado.");

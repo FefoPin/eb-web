@@ -1,10 +1,12 @@
 {
   "name": "eb-web",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Local EB-Web workspace with a separate personal vault and optional smart-glasses companion.",
   "type": "commonjs",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node tools/start_ebweb.js",
     "start:mobile": "node tools/start_ebweb.js --mobile",

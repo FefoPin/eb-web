@@ -28,3 +28,14 @@ test("EB-Web refuses a vault inside the publishable checkout", (t) => {
   assert.throws(() => prepareEnvironment({ EVEN_BRAIN_DATA_DIR: path.join(root, "state"), G2_KNOWLEDGE_VAULT: path.join(root, "vault") }, root), /outside the code/);
   assert.equal(fs.existsSync(path.join(root, "vault")), false);
 });
+
+test("Mac launcher selects browser capture even when a legacy Windows capture flag was inherited", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ebweb-mac-setup-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const projectRoot = path.join(root, "code");
+  fs.mkdirSync(projectRoot);
+  const result = prepareEnvironment({ EVEN_BRAIN_DATA_DIR: path.join(root, "data"), G2_MEETING_SPAWN_CAPTURE: "1" }, projectRoot, "darwin");
+  assert.equal(result.env.G2_MEETING_AUDIO_BACKEND, "browser");
+  assert.equal(result.env.G2_MEETING_SPAWN_CAPTURE, "0");
+  assert.equal(result.service.get("devices.g2.enabled"), false);
+});

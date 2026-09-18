@@ -5,6 +5,7 @@ const os = require("node:os");
 const { spawnSync } = require("node:child_process");
 const ROOT = path.resolve(__dirname, "..");
 const GATES = [
+  "browser_audio_capture", "browser_audio_integration", "start_ebweb",
   "meeting_abandon_watchdog", "meeting_ladder_recovery", "meeting_filename",
   "meeting_lifecycle_ebweb", "meeting_dead_air_recovery", "adjudicable_window",
   "meeting_dashboard_render_latch", "streaming_clock_alignment", "transcript_reliability",

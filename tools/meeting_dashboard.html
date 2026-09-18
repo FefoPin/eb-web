@@ -11,6 +11,7 @@
     <!-- Transcript reconciliation rules (partial/final, ordering, de-dup,
          session isolation) shared verbatim with the Node test suite. -->
     <script src="/v1/meeting/stream-reducer.js"></script>
+    <script src="/v1/meeting/browser-audio.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         /* An author `display:grid/flex` rule outranks the UA stylesheet's
@@ -179,6 +180,8 @@
         .setup-panel-body h3 span { font-size: 11px; color: var(--subtle-foreground); font-family: var(--font-mono); font-weight: 400; margin-left: 6px; }
         .field { display: flex; flex-direction: column; gap: 4px; }
         .field label { font-size: 11.5px; color: var(--muted-foreground); }
+        #browserAudioPanel select { background: var(--elevated); color: var(--foreground); border: 1px solid var(--border-strong); border-radius: 6px; padding: 7px; max-width: 100%; font-size: 12px; }
+        #browserAudioPanel label { font-size: 12px; color: var(--muted-foreground); }
         .field select, .field input[type="text"], .field textarea {
             background: var(--elevated); border: 1px solid var(--border-strong);
             color: var(--foreground); border-radius: var(--radius-sm); padding: 7px 9px;
@@ -518,6 +521,24 @@
             <span class="summary-toggle"><span id="summaryToggleLabel">Meeting setup</span><span class="chev" id="summaryChevron">▾</span></span>
         </button>
 
+        <div id="browserAudioPanel" class="eb-panel" hidden style="padding:12px 16px;margin-bottom:10px">
+            <strong>Browser audio · Mac / Linux</strong>
+            <p style="font-size:12px;margin:6px 0">Use Chrome or Edge for microphone + meeting-tab audio. Select the call tab and enable “Share tab audio”. No video is sent or saved. Keep the recording window open.</p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                <label for="browserAudioMode">Capture</label>
+                <select id="browserAudioMode" onchange="document.getElementById('loopbackInputRow').hidden = this.value !== 'input'">
+                    <option value="tab">Microphone + shared meeting tab</option>
+                    <option value="microphone">Microphone only (in-person conversation)</option>
+                    <option value="input">Microphone + virtual audio input (desktop calls)</option>
+                </select>
+                <label for="browserMicrophone">Microphone</label>
+                <select id="browserMicrophone"><option value="">System default</option></select>
+                <button class="btn btn-outline btn-sm" onclick="loadBrowserAudioDevices()">Choose audio devices</button>
+                <span id="loopbackInputRow" hidden><label for="browserLoopback">Call input</label> <select id="browserLoopback"><option value="">Select configured loopback device</option></select></span>
+            </div>
+            <p style="font-size:12px;margin-top:6px">Desktop apps: route call output to a virtual device such as BlackHole, then select it as Call input. Your microphone must be a different device. Headphones are recommended.</p>
+        </div>
+        <p id="browserAudioMessage" role="status" style="font-size:13px;padding:4px 12px;color:var(--foreground)"></p>
         <div class="setup-scrim" id="setupScrim" onclick="toggleSetup()"></div>
         <div class="setup-grid" id="setupPanel" hidden>
             <div class="eb-panel">
@@ -995,27 +1016,102 @@
             renderCopilotCurrent();
         }
 
+        let audioCaptureConfig = null;
+        let audioControlBusy = false;
+        const browserCapture = new BrowserMeetingCapture(window, message => {
+            document.getElementById("browserAudioMessage").textContent = message;
+            pollStatus();
+        });
+        async function loadAudioCaptureConfig() {
+            try {
+                const response = await fetch("/v1/meeting/audio-capture");
+                if (!response.ok) throw new Error("Audio configuration unavailable. Reload this page.");
+                audioCaptureConfig = await response.json();
+                document.getElementById("browserAudioPanel").hidden = !audioCaptureConfig.browserRequired;
+                if (audioCaptureConfig.browserRequired) {
+                    const cockpitLink = document.querySelector('a[href="/v1/dashboard"]');
+                    if (cockpitLink) { cockpitLink.target = "_blank"; cockpitLink.rel = "noopener"; }
+                }
+                if (embedded && audioCaptureConfig.browserRequired) document.getElementById("browserAudioMessage").textContent = "Start opens a separate recording window so you can continue using the dashboard.";
+                applyStatus(latestStatus);
+            } catch (error) { document.getElementById("browserAudioMessage").textContent = error.message; }
+        }
+        async function loadBrowserAudioDevices() {
+            let permission;
+            try {
+                permission = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+                const devices = (await navigator.mediaDevices.enumerateDevices()).filter(device => device.kind === "audioinput");
+                for (const id of ["browserMicrophone", "browserLoopback"]) {
+                    const select = document.getElementById(id);
+                    const value = select.value;
+                    select.options.length = 1;
+                    for (const device of devices) {
+                        if (!device.deviceId || device.deviceId === "default" || device.deviceId === "communications") continue;
+                        select.add(new Option(device.label || "Audio input", device.deviceId));
+                    }
+                    select.value = value;
+                    if (select.selectedIndex < 0) select.selectedIndex = 0;
+                }
+            } catch (error) { document.getElementById("browserAudioMessage").textContent = "Cannot list microphones: " + error.message; }
+            finally { permission?.getTracks().forEach(track => track.stop()); }
+        }
+        window.addEventListener("pagehide", () => { void browserCapture.stop(); });
+        window.addEventListener("beforeunload", event => {
+            if (browserCapture.active) { event.preventDefault(); event.returnValue = ""; }
+        });
+
         async function controlMeeting(action) {
+            if (audioControlBusy) return;
+            if (action === "start" && !audioCaptureConfig) {
+                document.getElementById("browserAudioMessage").textContent = "Loading audio configuration. Try again shortly.";
+                return;
+            }
+            if (action === "start" && audioCaptureConfig.browserRequired && embedded) {
+                const url = new URL("/v1/meeting/dashboard", location.origin);
+                url.searchParams.set("calendarEvent", document.getElementById("calendarEventSelect").value);
+                url.searchParams.set("title", document.getElementById("meetingTitle").value);
+                const recordingWindow = window.open(url.href, "eb-web-recording");
+                document.getElementById("browserAudioMessage").textContent = recordingWindow
+                    ? "In the recording window, choose the audio source and press Start recording."
+                    : "Allow the recording window in your browser, then press Start again.";
+                return;
+            }
+            audioControlBusy = true;
             const language = document.getElementById("langSelect").value;
             const mode = document.getElementById("modeSelect").value || "conversation";
             const meetingTitle = document.getElementById("meetingTitle").value.trim();
             const translationEnabled = document.getElementById("translationToggle").checked;
             const translationLang = document.getElementById("translationLangSelect").value;
-            // Clearing BEFORE the round-trip: the old code cleared after
-            // applyStatus(), so any failure there left the previous meeting's
-            // transcript on screen.
-            if (action === "reset" || action === "start") clearLocalTranscript();
+            // Keep existing content if permissions are denied or a session is resumed.
             try {
+                let browserCaptureId;
+                if (action === "start" && audioCaptureConfig.browserRequired) {
+                    document.getElementById("browserAudioMessage").textContent = "Choose audio access in the browser…";
+                    browserCaptureId = await browserCapture.prepare({
+                        mode: document.getElementById("browserAudioMode").value,
+                        microphone: document.getElementById("browserMicrophone").value,
+                        loopback: document.getElementById("browserLoopback").value,
+                    });
+                }
+                if (["pause", "stop", "reset"].includes(action)) browserCapture.active = false;
                 const calendarEvent = action === "start" ? selectedCalendarEvent() : null;
                 const res = await fetch("/v1/meeting/control", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action, language, mode, meetingTitle, translationEnabled, translationLang, calendarEvent }),
+                    body: JSON.stringify({ action, language, mode, meetingTitle, translationEnabled, translationLang, calendarEvent, browserCaptureId }),
                 });
-                applyStatus(await res.json());
+                const status = await res.json();
+                if (!res.ok) throw new Error(status.error || "Could not control the meeting.");
+                if (action === "reset" || (action === "start" && !latestStatus.startedAt)) clearLocalTranscript();
+                applyStatus(status);
+                if (action !== "start") await browserCapture.stop();
+                document.getElementById("browserAudioMessage").textContent = action === "start" && audioCaptureConfig.browserRequired
+                    ? "Audio connected. Keep this window open. Closing it or ending sharing pauses the meeting." : "";
             } catch (e) {
+                await browserCapture.stop();
+                document.getElementById("browserAudioMessage").textContent = e.message;
                 console.error("Control error:", e);
-            }
+            } finally { audioControlBusy = false; }
         }
 
         function onTitleChange() {
@@ -1159,6 +1255,10 @@
                     sel.appendChild(opt);
                 });
                 if (current && [...sel.options].some(o => o.value === current)) sel.value = current;
+                if (!current && !latestStatus.startedAt) {
+                    const requested = new URLSearchParams(location.search).get("calendarEvent");
+                    if (requested && [...sel.options].some(o => o.value === requested)) { sel.value = requested; onCalendarEventChange(); }
+                }
                 const syncedAt = data.sync && data.sync.last_success_at
                     ? new Date(data.sync.last_success_at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : null;
                 info.textContent = `${calendarEvents.length} meetings (7d)` + (syncedAt ? ` · sync ${syncedAt}` : "");
@@ -2056,6 +2156,9 @@
                 document.getElementById("btnStart").innerText = "▶ Start recording";
             }
             document.getElementById("btnStop").style.display = state === "idle" ? "none" : "";
+            document.getElementById("btnStart").disabled = !audioCaptureConfig || audioControlBusy;
+            if (embedded && audioCaptureConfig?.browserRequired && state !== "live") document.getElementById("btnStart").innerText = "↗ Open recording window";
+            for (const id of ["browserAudioMode", "browserMicrophone", "browserLoopback"]) document.getElementById(id).disabled = !!recording || audioControlBusy;
 
             if (!status) { tickDuration(); return; } // recordingOverride-only path stops here
 
@@ -2473,6 +2576,9 @@
         applyTranscriptSettingsToUI();
         renderTranscript(true);
         connectWebSocket();
+        const requestedTitle = new URLSearchParams(location.search).get("title");
+        if (requestedTitle) document.getElementById("meetingTitle").value = requestedTitle.slice(0, 200);
+        loadAudioCaptureConfig();
         pollStatus();
         refreshModes();
         loadAnswerAction();

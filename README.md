@@ -12,7 +12,7 @@ vault original, conversas pessoais, gravações, credenciais ou o histórico Git
 do vault.
 
 [Agenda](#agenda) · [Reuniões](#reuniões) · [Três modos](#os-três-modos) ·
-[Funcionalidades](#catálogo-de-funcionalidades) · [Instalação](#começar-no-windows) ·
+[Funcionalidades](#catálogo-de-funcionalidades) · [Windows](#começar-no-windows) · [Mac](#começar-no-mac) ·
 [Óculos opcionais](#eb-glasses-e-eb-mobile-opcionais)
 
 ![Cockpit com agenda e atalhos](docs/screenshots/cockpit.png)
@@ -57,6 +57,9 @@ convites, utiliza a tua aplicação de calendário.
 
 - Captura do **microfone e áudio do computador** no Windows, incluindo ambos
   os lados de uma chamada, através do auxiliar Python.
+- No **Mac**, captura pelo navegador: microfone + áudio da aba da chamada,
+  só microfone para conversas presenciais, ou microfone + entrada virtual
+  para chamadas em aplicações desktop. Não precisa de Python para este caminho.
 - Transcrição com identificação de falantes quando o provedor fornece essa
   informação, deteção de idioma e tradução opcional.
 - Visualização do original, da tradução ou dos dois em conjunto.
@@ -118,7 +121,7 @@ botão ou conector disponível não significa que o serviço já esteja ligado.
 | --- | --- | --- |
 | **Cockpit** | Agenda de hoje, próximos dias, atalhos e notas rápidas | Aplicação local; calendário configurado para obter eventos |
 | **Agenda** | Google/Outlook, horários, participantes, origem e ligação à gravação | Google OAuth ou Outlook ICS |
-| **Reuniões** | Preparação, anexos, três modos, captura, transcrição, tradução e Copilot | Auxiliar de áudio no Windows; provedores próprios de transcrição/IA |
+| **Reuniões** | Preparação, anexos, três modos, captura, transcrição, tradução e Copilot | Auxiliar no Windows ou captura pelo navegador no Mac; provedores próprios de transcrição/IA |
 | **Histórico** | Sessões, pesquisa por título, TXT/PDF, resumo, tradução e diagnósticos | Vault; IA para gerar resumos |
 | **Ações** | Tarefas locais, estado, prioridade, filtros e acompanhamento de sincronização | Vault; Todoist opcional |
 | **Pesquisa / Iris Chat Copilot** | Perguntas sobre conhecimento, pesquisa no vault, opção de consulta só local e escopo de projeto | Índice local; IA para respostas assistidas; NotebookLM opcional |
@@ -134,6 +137,41 @@ botão ou conector disponível não significa que o serviço já esteja ligado.
 | **Manutenção** | Doctor, estado dos serviços, diagnósticos, importação/exportação de configuração e migração/rollback | Ferramentas locais; exportação de configuração não inclui valores secretos |
 | **EB-Glasses** | HUD, controles e simulador G2 | Óculos compatíveis e ativação explícita em Devices |
 | **EB-Mobile** | Companion para ligação aos óculos e fluxos móveis | G2 e companion ativados, app, emparelhamento e conexão próprios |
+
+## Começar no Mac
+
+Instala **Node.js 24 ou superior** e abre o Terminal na pasta deste repositório:
+
+```bash
+npm install
+npm start
+```
+
+O launcher reconhece o macOS e seleciona automaticamente **Browser audio**.
+Abre o endereço local mostrado no Terminal em **Chrome ou Edge** e configura
+o teu vault e as tuas chaves em **System**.
+
+Para uma chamada no navegador:
+
+1. Abre a chamada numa aba do Chrome/Edge.
+2. No EB-Web, abre **Meetings** ou escolhe **Gravar** na agenda.
+3. Na janela de gravação, escolhe **Microphone + shared meeting tab**.
+4. Clica em **Start recording**, escolhe a aba da chamada e ativa
+   **Share tab audio**. Autoriza também o microfone.
+5. Mantém a janela de gravação aberta. Usa **Pause** ou **Save & finish**.
+
+Os três modos do Copilot usam a mesma transcrição, independentemente da
+origem do áudio. Só o áudio é enviado para o EB-Web; o vídeo da partilha
+não é enviado nem guardado. A disponibilidade do áudio partilhado varia
+consoante o navegador e a superfície escolhida; por isso a aplicação verifica
+se recebeu uma faixa de áudio antes de iniciar. [Documentação do Chrome](https://developer.chrome.com/docs/web-platform/screen-sharing-controls).
+
+**Zoom/Teams desktop:** usa a opção de entrada virtual, depois de configurar
+o encaminhamento de áudio no Mac. **Conversa presencial:** escolhe explicitamente
+microfone apenas. Safari/Firefox não são o caminho recomendado para áudio de aba.
+
+Vê o [guia completo do Mac](docs/MACOS.md), com configuração de chamadas desktop,
+permissões, limitações e resolução de problemas.
 
 ## Começar no Windows
 
@@ -168,11 +206,10 @@ py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-audio.txt
 ```
 
-A pasta `.venv` é local e excluída do Git. A captura usa **Windows WASAPI**,
-não o microfone do navegador. Outros sistemas podem executar a interface web,
-mas não têm este caminho integrado de captura. Transcrição, tradução e IA
-exigem serviços próprios configurados e podem ter custos cobrados pelos
-provedores.
+A pasta `.venv` é local e excluída do Git. O caminho Windows usa **WASAPI**;
+o caminho Mac usa a captura pelo navegador descrita acima. Transcrição,
+tradução e IA exigem serviços próprios configurados e podem ter custos
+cobrados pelos provedores.
 
 ### Captura opcional de conversas
 
@@ -211,7 +248,9 @@ automaticamente esses serviços.
 - **Código partilhado; vault individual.** Notas, transcrições, conversas,
   diagnósticos e preferências ficam fora deste repositório.
 - Credenciais ficam no armazenamento local de segredos; no Windows, o backend
-  utiliza DPAPI. Nunca coloques valores secretos em ficheiros versionados.
+  utiliza DPAPI. No Mac, esta versão utiliza um ficheiro local com permissões
+  restritas, ainda sem integração com o Keychain. Nunca coloques valores
+  secretos em ficheiros versionados.
 - A interface corre localmente, mas IA, transcrição e integrações enviam os
   dados necessários aos serviços configurados. Vault local não significa
   processamento de todos os pedidos offline.

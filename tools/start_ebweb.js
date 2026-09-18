@@ -8,8 +8,9 @@ const path = require("path");
 const { spawn } = require("child_process");
 const { ConfigService } = require("./config/config_service");
 const { optionalDevices } = require("./optional_devices");
+const { audioCapturePlatform } = require("./meeting_audio_platform");
 
-function prepareEnvironment(env = process.env, projectRoot = path.join(__dirname, "..")) {
+function prepareEnvironment(env = process.env, projectRoot = path.join(__dirname, ".."), platform = process.platform) {
   const runtimeEnv = { ...env, EVEN_BRAIN_NO_AUTO_MIGRATE: "1", EVEN_BRAIN_NO_LEGACY: "1" };
   const service = new ConfigService({ projectRoot, env: runtimeEnv });
   service.loadSync({ autoMigrate: false });
@@ -29,7 +30,9 @@ function prepareEnvironment(env = process.env, projectRoot = path.join(__dirname
   runtimeEnv.G2_STATIC_PORT = String(service.get("server.port", 4011));
   runtimeEnv.G2_STATIC_LOG_FILE = path.join(service.dataDirectory, "logs", "eb-web.log");
   // The Windows desktop capture mixes the microphone and system output.
-  runtimeEnv.G2_MEETING_SPAWN_CAPTURE = env.G2_MEETING_SPAWN_CAPTURE || (process.platform === "win32" ? "1" : "0");
+  const audio = audioCapturePlatform(env, platform);
+  runtimeEnv.G2_MEETING_AUDIO_BACKEND = audio.backend;
+  runtimeEnv.G2_MEETING_SPAWN_CAPTURE = audio.browserRequired ? "0" : (env.G2_MEETING_SPAWN_CAPTURE || "1");
   runtimeEnv.EVEN_BRAIN_DATA_DIR = service.dataDirectory;
   return { env: runtimeEnv, service, vault };
 }
