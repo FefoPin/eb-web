@@ -1,73 +1,200 @@
 # EB-Web
 
-EB-Web is the browser interface for a local knowledge workspace, meetings,
-search, actions, calendar and optional integrations. It runs without smart
-glasses. Each installation uses its own external vault and local settings.
+**Agenda, reuniões e conhecimento pessoal numa interface local no navegador.**
 
-This repository contains application code, synthetic tests and configuration
-examples. It contains no personal vault, meeting recordings, imported
-conversations, credentials or history from the original repository.
+O EB-Web reúne preparação de reuniões, transcrição, tradução, assistência de IA,
+histórico, pesquisa e ações. Funciona sem óculos: **EB-Glasses e EB-Mobile são
+opcionais**, para quem tem os dispositivos compatíveis.
 
-## Start on Windows
+Cada pessoa utiliza **o seu próprio vault**, as suas configurações e contas.
+Este repositório contém código, testes sintéticos e exemplos. Não contém o
+vault original, conversas pessoais, gravações, credenciais ou o histórico Git
+do vault.
 
-Install Node.js 24 or newer, then open PowerShell in this repository:
+[Agenda](#agenda) · [Reuniões](#reuniões) · [Três modos](#os-três-modos) ·
+[Funcionalidades](#catálogo-de-funcionalidades) · [Instalação](#começar-no-windows) ·
+[Óculos opcionais](#eb-glasses-e-eb-mobile-opcionais)
+
+![Cockpit com agenda e atalhos](docs/screenshots/cockpit.png)
+
+> Capturas da aplicação real com **dados fictícios de demonstração**. Não são
+> reuniões pessoais, gravações reais nem respostas geradas por um provedor de
+> IA. A interface está em inglês; há opções de inglês, português e francês,
+> embora alguns rótulos ainda se misturem.
+
+## Agenda
+
+A agenda serve de ponto de partida para a reunião:
+
+- Consultar os próximos compromissos, agrupados por dia, com início, fim,
+  calendário de origem e participantes quando disponíveis.
+- Ver os eventos de hoje e os próximos sete dias no **Cockpit**.
+- Sincronizar **Google Calendar** por OAuth e **Outlook** por um endereço
+  privado de calendário ICS, depois de configurar cada integração.
+- Iniciar uma gravação a partir do evento com **Gravar**.
+- Associar uma sessão em **Meeting setup → Calendar link**, ou fazer uma
+  gravação independente.
+- Atualizar os eventos pelo botão **Agenda**. Os eventos sincronizados ficam
+  disponíveis no cache local.
+
+![Agenda com compromissos fictícios](docs/screenshots/agenda.png)
+
+O EB-Web consulta os calendários configurados. Para criar eventos ou enviar
+convites, utiliza a tua aplicação de calendário.
+
+## Reuniões
+
+### Antes: preparar
+
+1. Abrir **Meetings**, definir o título e escolher um dos três modos.
+2. Associar o evento da agenda, se existir.
+3. Escolher deteção automática de idioma, português, inglês ou francês.
+4. Ativar a tradução se necessária e escolher o idioma de destino.
+5. Guardar notas e anexar até cinco documentos de contexto (TXT, PDF ou Word).
+   Para entrevistas, incluir CV, descrição da vaga e objetivos.
+
+### Durante: acompanhar e participar
+
+- Captura do **microfone e áudio do computador** no Windows, incluindo ambos
+  os lados de uma chamada, através do auxiliar Python.
+- Transcrição com identificação de falantes quando o provedor fornece essa
+  informação, deteção de idioma e tradução opcional.
+- Visualização do original, da tradução ou dos dois em conjunto.
+- Copilot contextual para o modo escolhido. No modo normal, **Answer**
+  permite pedir uma resposta a uma pergunta da conversa.
+- Ajustes de tamanho de texto, largura de leitura, disposição dos painéis,
+  foco na transcrição ou no Copilot e deslocamento automático.
+- Início, pausa e finalização; diagnóstico de captura, áudio, transcrição,
+  tradução, filas e estado dos provedores.
+- Recuperação de interrupções e alternância entre provedores configurados,
+  conforme a disponibilidade. Falhas de rede, limites ou falta de créditos
+  ainda podem impedir o funcionamento.
+
+![Reunião com transcrição fictícia de demonstração](docs/screenshots/meeting-transcript.png)
+
+### Depois: guardar e encontrar
+
+- Guardar a sessão e a transcrição em Markdown no vault pessoal.
+- Pós-processamento com IA para resumo, decisões e ações, quando o provedor
+  estiver configurado e houver transcrição suficiente.
+- Pesquisar sessões pelo título em **History**.
+- Descarregar a reunião completa em texto ou PDF, o resumo ou a tradução,
+  quando esses conteúdos existirem.
+- Consultar, copiar ou descarregar o diagnóstico da conversa.
+- Encontrar o conteúdo guardado através da pesquisa do conhecimento local.
+
+## Os três modos
+
+O modo altera o objetivo do Copilot. Agenda, transcrição e controles da
+reunião continuam a fazer parte do mesmo fluxo.
+
+| Modo na interface | Quando usar | Papel do Copilot | Contexto útil |
+| --- | --- | --- | --- |
+| **Normal Conversation** | Reuniões, alinhamentos e conversas | Respostas, perguntas de seguimento, explicações e observações pertinentes | Pauta, projeto, documentos e decisões anteriores |
+| **Interview — Candidate** | Quando tu és o candidato | Sugerir respostas naturais na primeira pessoa, orientadas pela tua preparação | O teu CV, experiência, exemplos e descrição da vaga |
+| **Interview — Interviewer** | Quando tu conduzes a entrevista | Sugerir a próxima pergunta e aprofundamentos a partir das respostas do candidato | CV do candidato, vaga e critérios da entrevista |
+
+Os resultados de IA devem ser revistos. O contexto orienta as sugestões,
+mas não constitui garantia de exatidão.
+
+### 1. Conversa normal
+
+![Modo normal com pauta fictícia](docs/screenshots/mode-conversation.png)
+
+### 2. Entrevista como candidato
+
+![Modo candidato com preparação fictícia](docs/screenshots/mode-candidate.png)
+
+### 3. Entrevista como entrevistador
+
+![Modo entrevistador com contexto fictício](docs/screenshots/mode-interviewer.png)
+
+## Catálogo de funcionalidades
+
+As integrações opcionais precisam de ser ativadas e configuradas. Ter um
+botão ou conector disponível não significa que o serviço já esteja ligado.
+
+| Área | O que inclui | Dependências / ativação |
+| --- | --- | --- |
+| **Cockpit** | Agenda de hoje, próximos dias, atalhos e notas rápidas | Aplicação local; calendário configurado para obter eventos |
+| **Agenda** | Google/Outlook, horários, participantes, origem e ligação à gravação | Google OAuth ou Outlook ICS |
+| **Reuniões** | Preparação, anexos, três modos, captura, transcrição, tradução e Copilot | Auxiliar de áudio no Windows; provedores próprios de transcrição/IA |
+| **Histórico** | Sessões, pesquisa por título, TXT/PDF, resumo, tradução e diagnósticos | Vault; IA para gerar resumos |
+| **Ações** | Tarefas locais, estado, prioridade, filtros e acompanhamento de sincronização | Vault; Todoist opcional |
+| **Pesquisa / Iris Chat Copilot** | Perguntas sobre conhecimento, pesquisa no vault, opção de consulta só local e escopo de projeto | Índice local; IA para respostas assistidas; NotebookLM opcional |
+| **Notas e conhecimento** | Notas rápidas, Markdown, organização de pastas e vault compatível com Obsidian | Pasta pessoal externa ao código |
+| **Conversas** | Ingestão de conversas ChatGPT/Claude e integração no conhecimento | Ingestão ativada, serviço de captura e userscript |
+| **NotebookLM** | Consulta por bridge, seleção de contexto e verificação de estado | Bridge e sessão próprios; configuração separada |
+| **Business** | Consulta de trabalho e conectores Jira/Confluence | Business Workspace ativado e contas autorizadas |
+| **Treino** | Rotinas e acompanhamento de sessões de treino | Módulo opcional, inicialmente desativado |
+| **Idiomas e leitura** | Inglês, português e francês; transcrição/tradução e ajustes dos painéis | Configuração da interface e da sessão |
+| **Configuração de IA** | Presets Fast, Balanced, Best Quality e Advanced; prioridade de provedores e funções dos modelos | Contas nos provedores escolhidos |
+| **Transcrição** | Soniox, Deepgram, OpenAI Realtime e alternativas por lotes Groq/OpenAI | Chaves, disponibilidade e créditos |
+| **System** | Guided Setup, configuração, segredos, integrações, armazenamento e dispositivos | Configuração local por instalação |
+| **Manutenção** | Doctor, estado dos serviços, diagnósticos, importação/exportação de configuração e migração/rollback | Ferramentas locais; exportação de configuração não inclui valores secretos |
+| **EB-Glasses** | HUD, controles e simulador G2 | Óculos compatíveis e ativação explícita em Devices |
+| **EB-Mobile** | Companion para ligação aos óculos e fluxos móveis | G2 e companion ativados, app, emparelhamento e conexão próprios |
+
+## Começar no Windows
+
+Instala **Node.js 24 ou superior** e abre o PowerShell nesta pasta:
 
 ```powershell
 npm install
 npm start
 ```
 
-Open the local address printed by the launcher (normally
-http://127.0.0.1:4011). Use **System / Guided Setup** to choose your vault and
-configure the providers you want. Add provider credentials through **System /
-Secrets**; they belong in local storage, never in this repository. Features
-that use transcription or an AI provider require your own provider account.
+Abre o endereço mostrado pelo launcher, normalmente
+<http://127.0.0.1:4011/v1/dashboard>.
 
-The launcher creates a personal vault outside the code checkout. To choose a
-different folder before the first launch:
+1. Em **System → Guided Setup**, escolhe o vault e os serviços.
+2. Em **System → Secrets**, adiciona as credenciais dos teus provedores.
+3. Em **System → Integrations**, ativa as integrações que pretendes usar.
+4. Para transcrever reuniões, instala também o auxiliar de áudio abaixo.
+
+O launcher cria um vault pessoal fora do código. Para escolher outra pasta:
 
 ```powershell
 $env:G2_KNOWLEDGE_VAULT = Join-Path $env:USERPROFILE 'Documents\My-EB-Vault'
 npm start
 ```
 
-Keep the vault outside this repository. Runtime notes, imported conversations,
-meeting transcripts, diagnostics and preferences belong to that installation.
-The code can be shared while each person keeps their own data.
+### Áudio das reuniões
 
-## Optional conversation capture
-
-Enable conversation ingestion and the providers you use under **System /
-Integrations**, then run `npm run start:capture`. The local capture service
-stores imported conversations in your external vault. The browser userscript
-is `tools/conversation-capture/even-capture.user.js`; pair it with your own
-local capture service. This integration stays off until you enable it.
-
-## Meeting audio
-
-Meeting transcription uses a Python helper on Windows to capture both the
-microphone and system audio (including remote meeting participants). Install
-Python 3.11 or newer and its packages before starting a transcription:
+Instala **Python 3.11 ou superior** e as dependências:
 
 ```powershell
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-audio.txt
 ```
 
-The `.venv` folder is local and excluded from Git. Capture uses Windows WASAPI;
-EB-Web does not capture audio through the browser. The current audio helper
-is Windows-only. Other platforms can run the web interface, but do not have
-this built-in microphone/system-audio transcription path.
+A pasta `.venv` é local e excluída do Git. A captura usa **Windows WASAPI**,
+não o microfone do navegador. Outros sistemas podem executar a interface web,
+mas não têm este caminho integrado de captura. Transcrição, tradução e IA
+exigem serviços próprios configurados e podem ter custos cobrados pelos
+provedores.
 
-## Optional EB-Glasses and EB-Mobile
+### Captura opcional de conversas
 
-If you own compatible Even Realities G2 glasses, enable the G2 and mobile
-companion options under **System / Devices** and configure your own connection
-settings. Both are disabled on a new EB-Web installation. The browser app
-does not require the Even SDK, an iPhone, a relay or glasses.
+Ativa a ingestão e os provedores em **System → Integrations**:
 
-The optional companion source lives in `tools/meeting-hub-app`. Install its
-dependencies only when using the glasses:
+```powershell
+npm run start:capture
+```
+
+Instala e associa ao teu serviço local o userscript
+[`even-capture.user.js`](tools/conversation-capture/even-capture.user.js).
+As conversas importadas ficam no vault externo. Esta integração permanece
+desligada até ser ativada.
+
+## EB-Glasses e EB-Mobile opcionais
+
+Quem utiliza só o EB-Web não precisa de Even SDK, iPhone, relay nem óculos.
+Os dispositivos ficam desativados numa instalação nova.
+
+Se tens óculos **Even Realities G2** compatíveis, ativa G2 e companion em
+**System → Devices** e configura a tua ligação. O código do companion está
+em [`tools/meeting-hub-app`](tools/meeting-hub-app).
 
 ```powershell
 npm run app:install
@@ -75,10 +202,26 @@ npm run app:build
 npm run start:mobile
 ```
 
-For companion development, use `npm run app:dev`. External relays and device
-pairing need configuration for your own devices and accounts.
+Para desenvolvimento, usa `npm run app:dev`. Emparelhamento, relays e acesso
+remoto dependem dos teus dispositivos e contas. Ativar o módulo não configura
+automaticamente esses serviços.
 
-## Validation
+## Dados pessoais e partilha
+
+- **Código partilhado; vault individual.** Notas, transcrições, conversas,
+  diagnósticos e preferências ficam fora deste repositório.
+- Credenciais ficam no armazenamento local de segredos; no Windows, o backend
+  utiliza DPAPI. Nunca coloques valores secretos em ficheiros versionados.
+- A interface corre localmente, mas IA, transcrição e integrações enviam os
+  dados necessários aos serviços configurados. Vault local não significa
+  processamento de todos os pedidos offline.
+- Partilhar este repositório privado partilha o código e imagens fictícias,
+  não os dados de uma instalação. Cada pessoa configura o seu vault.
+- Para dar acesso à tua esposa: **Settings → Collaborators → Add people**,
+  mantendo a visibilidade **Private**. O convite dá acesso ao repositório;
+  não instala nem abre a aplicação no computador dela.
+
+## Desenvolvimento e validação
 
 ```powershell
 npm test
@@ -86,11 +229,14 @@ npm run gates
 npm run scan
 ```
 
-The release manifest records exactly which source files were exported. The
-builder accepts an explicit file allowlist, checks relative imports, scans
-for credentials and personal identifiers, installs dependencies and runs the
-exported tests and regression gates. A build made with `--skip-install` is
-marked as an unverified candidate.
+`npm run check` reúne essas verificações. Testes adicionais dos dispositivos:
+`npm run test:mobile`.
 
-Use a new private repository for this exported tree. Do not attach the Git
-history of a repository that also held a vault.
+Esta base foi exportada por uma allowlist explícita. O manifesto regista os
+ficheiros da exportação inicial; o processo verifica imports, procura
+credenciais e identificadores privados e executa testes e gates na cópia.
+Documentação e capturas posteriores são versionadas normalmente neste
+repositório independente.
+
+Não ligues a este repositório o histórico Git de uma pasta que contém um
+vault pessoal.
