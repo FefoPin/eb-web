@@ -1,46 +1,35 @@
 # EB-Web
 
-**Agenda, reuniões e conhecimento pessoal numa interface local no navegador.**
+**O teu assistente de reuniões: acompanha a conversa, traduz e ajuda-te a responder.**
 
-O EB-Web reúne preparação de reuniões, transcrição, tradução, assistência de IA,
-histórico, pesquisa e ações. Funciona sem óculos: **EB-Glasses e EB-Mobile são
-opcionais**, para quem tem os dispositivos compatíveis.
+O centro do EB-Web é o menu **Meetings (Reuniões)**. Prepara o contexto,
+acompanha a transcrição, lê a tradução e consulta as sugestões do Copilot
+na mesma interface. No fim, guarda a conversa e encontra os resumos,
+decisões e próximos passos no histórico.
 
-Cada pessoa utiliza **o seu próprio vault**, as suas configurações e contas.
-Este repositório contém código, testes sintéticos e exemplos. Não contém o
-vault original, conversas pessoais, gravações, credenciais ou o histórico Git
-do vault.
+Tem **três modos**: conversa normal, entrevista como candidato e entrevista
+como entrevistador. A agenda ajuda a preparar e iniciar as sessões; pesquisa,
+notas, tarefas e outras integrações complementam o assistente.
 
-[Agenda](#agenda) · [Reuniões](#reuniões) · [Três modos](#os-três-modos) ·
-[Funcionalidades](#catálogo-de-funcionalidades) · [Windows](#começar-no-windows) · [Mac](#começar-no-mac) ·
-[Óculos opcionais](#eb-glasses-e-eb-mobile-opcionais)
+A aplicação corre localmente no navegador, com caminhos de captura para
+**Windows e Mac**. Também tem **suporte opcional para óculos inteligentes
+Even Realities G2**, através dos módulos EB-Glasses e EB-Mobile.
 
-![Cockpit com agenda e atalhos](docs/screenshots/cockpit.png)
+[Reuniões](#reuniões) · [Três modos](#os-três-modos) · [O que é um vault?](#o-que-é-um-vault) ·
+[Adicionais](#funcionalidades-adicionais) · [Todas as funcionalidades](#catálogo-de-funcionalidades) ·
+[Windows](#começar-no-windows) · [Mac](#começar-no-mac)
 
-> Capturas da aplicação real com **dados fictícios de demonstração**. Não são
-> reuniões pessoais, gravações reais nem respostas geradas por um provedor de
-> IA. A interface está em inglês; há opções de inglês, português e francês,
-> embora alguns rótulos ainda se misturem.
+![Conversa em inglês, tradução para português e sugestão do Copilot](docs/screenshots/meeting-copilot-translation.png)
 
-## Agenda
+**Na imagem:** a equipa discute um problema no pagamento antes de uma entrega.
+O original em inglês aparece à esquerda, a tradução portuguesa à direita e,
+em baixo, o Copilot sugere uma prioridade e uma pergunta para definir o responsável.
 
-A agenda serve de ponto de partida para a reunião:
-
-- Consultar os próximos compromissos, agrupados por dia, com início, fim,
-  calendário de origem e participantes quando disponíveis.
-- Ver os eventos de hoje e os próximos sete dias no **Cockpit**.
-- Sincronizar **Google Calendar** por OAuth e **Outlook** por um endereço
-  privado de calendário ICS, depois de configurar cada integração.
-- Iniciar uma gravação a partir do evento com **Gravar**.
-- Associar uma sessão em **Meeting setup → Calendar link**, ou fazer uma
-  gravação independente.
-- Atualizar os eventos pelo botão **Agenda**. Os eventos sincronizados ficam
-  disponíveis no cache local.
-
-![Agenda com compromissos fictícios](docs/screenshots/agenda.png)
-
-O EB-Web consulta os calendários configurados. Para criar eventos ou enviar
-convites, utiliza a tua aplicação de calendário.
+> Capturas da interface real com **conteúdo fictício de demonstração**:
+> transcrições, traduções e sugestões foram preparadas para ilustrar o uso.
+> Não são reuniões pessoais nem respostas produzidas por um modelo nesta captura.
+> Os serviços de áudio/IA estão desligados nesta demonstração, por isso aparecem
+> avisos de ligação. Numa instalação real, é necessário configurar os provedores.
 
 ## Reuniões
 
@@ -73,7 +62,8 @@ convites, utiliza a tua aplicação de calendário.
   conforme a disponibilidade. Falhas de rede, limites ou falta de créditos
   ainda podem impedir o funcionamento.
 
-![Reunião com transcrição fictícia de demonstração](docs/screenshots/meeting-transcript.png)
+No exemplo acima, o Copilot ajuda a transformar a conversa numa decisão prática.
+Podes copiar a resposta, pedir outra sugestão ou criar uma ação a partir dela.
 
 ### Depois: guardar e encontrar
 
@@ -102,15 +92,69 @@ mas não constitui garantia de exatidão.
 
 ### 1. Conversa normal
 
-![Modo normal com pauta fictícia](docs/screenshots/mode-conversation.png)
+O exemplo de abertura mostra este modo: o Copilot acompanha um alinhamento,
+sugere uma resposta e identifica o que falta esclarecer.
 
 ### 2. Entrevista como candidato
 
-![Modo candidato com preparação fictícia](docs/screenshots/mode-candidate.png)
+A pergunta aparece ligada à sugestão de resposta, construída a partir da
+preparação. Este exemplo fictício mostra como explicar uma decisão sob um prazo curto.
+
+![Entrevista com transcrição, tradução e resposta sugerida ao candidato](docs/screenshots/mode-candidate.png)
 
 ### 3. Entrevista como entrevistador
 
-![Modo entrevistador com contexto fictício](docs/screenshots/mode-interviewer.png)
+O Copilot sugere a próxima pergunta e um aprofundamento com base na resposta
+do candidato. Aqui, ajuda a explorar como o resultado foi medido e que escolha foi feita.
+
+![Entrevista com a próxima pergunta e um aprofundamento sugeridos pelo Copilot](docs/screenshots/mode-interviewer.png)
+
+## O que é um vault?
+
+**Vault é o nome usado para a tua pasta pessoal de conhecimento.** É uma pasta
+no teu computador onde o EB-Web guarda notas, transcrições, resumos e outros
+conteúdos em ficheiros, sobretudo Markdown (texto que podes abrir e editar).
+Também pode ser utilizada com o Obsidian.
+
+Cada pessoa tem a sua própria pasta, configurações e contas. Partilhar ou
+instalar o EB-Web não dá acesso à pasta de outra pessoa. Este repositório
+contém o código e exemplos fictícios; os teus conteúdos ficam fora dele.
+A IA e a transcrição podem enviar o conteúdo necessário aos serviços que configurares.
+
+## Funcionalidades adicionais
+
+As reuniões são o fluxo principal. Os módulos abaixo ajudam a preparar as
+sessões, organizar o que ficou decidido e consultar o teu conhecimento.
+
+### Agenda
+
+A agenda serve de ponto de partida para a reunião:
+
+- Consultar os próximos compromissos, agrupados por dia, com início, fim,
+  calendário de origem e participantes quando disponíveis.
+- Ver os eventos de hoje e os próximos sete dias no **Cockpit**.
+- Sincronizar **Google Calendar** por OAuth e **Outlook** por um endereço
+  privado de calendário ICS, depois de configurar cada integração.
+- Iniciar uma gravação a partir do evento com **Gravar**.
+- Associar uma sessão em **Meeting setup → Calendar link**, ou fazer uma
+  gravação independente.
+- Atualizar os eventos pelo botão **Agenda**. Os eventos sincronizados ficam
+  disponíveis no cache local.
+
+![Agenda com compromissos fictícios](docs/screenshots/agenda.png)
+
+O EB-Web consulta os calendários configurados. Para criar eventos ou enviar
+convites, utiliza a tua aplicação de calendário.
+
+
+### Cockpit, pesquisa e organização
+
+O **Cockpit** reúne agenda e atalhos. **Ações** acompanha tarefas e próximos
+passos; **Pesquisa / Iris Chat Copilot** ajuda a consultar o conhecimento guardado.
+Notas, importação de conversas, integrações de trabalho e treino completam
+os módulos disponíveis, conforme a configuração de cada pessoa.
+
+![Cockpit com agenda e atalhos adicionais](docs/screenshots/cockpit.png)
 
 ## Catálogo de funcionalidades
 
@@ -224,10 +268,12 @@ Instala e associa ao teu serviço local o userscript
 As conversas importadas ficam no vault externo. Esta integração permanece
 desligada até ser ativada.
 
-## EB-Glasses e EB-Mobile opcionais
+## Suporte para óculos inteligentes
 
-Quem utiliza só o EB-Web não precisa de Even SDK, iPhone, relay nem óculos.
-Os dispositivos ficam desativados numa instalação nova.
+O EB-Web pode ser ligado aos **óculos inteligentes Even Realities G2** para
+aceder aos recursos de HUD e controles compatíveis. **EB-Glasses** e o
+companion **EB-Mobile** acrescentam essa integração à experiência de reuniões.
+Os módulos são opcionais e ficam desativados até serem configurados.
 
 Se tens óculos **Even Realities G2** compatíveis, ativa G2 e companion em
 **System → Devices** e configura a tua ligação. O código do companion está
