@@ -17,6 +17,7 @@ Even Realities G2**, através dos módulos EB-Glasses e EB-Mobile.
 
 [Reuniões](#reuniões) · [Três modos](#os-três-modos) · [O que é um vault?](#o-que-é-um-vault) ·
 [Adicionais](#funcionalidades-adicionais) · [Todas as funcionalidades](#catálogo-de-funcionalidades) ·
+[Chaves e teste gratuito](#chaves-para-que-servem-e-onde-conseguir) ·
 [Windows](#começar-no-windows) · [Mac](#começar-no-mac)
 
 ![Conversa em inglês, tradução para português e sugestão do Copilot](docs/screenshots/meeting-copilot-translation.png)
@@ -181,6 +182,117 @@ botão ou conector disponível não significa que o serviço já esteja ligado.
 | **Manutenção** | Doctor, estado dos serviços, diagnósticos, importação/exportação de configuração e migração/rollback | Ferramentas locais; exportação de configuração não inclui valores secretos |
 | **EB-Glasses** | HUD, controles e simulador G2 | Óculos compatíveis e ativação explícita em Devices |
 | **EB-Mobile** | Companion para ligação aos óculos e fluxos móveis | G2 e companion ativados, app, emparelhamento e conexão próprios |
+
+## Chaves: para que servem e onde conseguir
+
+Uma **chave de API** é uma credencial que permite ao EB-Web utilizar um serviço
+na tua conta. Cada pessoa cria as suas chaves e acompanha o próprio consumo.
+**Não precisas de preencher todas:** para uma reunião com IA, começa por um
+serviço de transcrição (áudio → texto) e um de IA (respostas, tradução e resumos).
+A mesma chave OpenAI pode cobrir ambas as funções, com faturação própria.
+
+1. Cria uma conta no serviço escolhido e gera uma chave no painel indicado abaixo.
+2. No EB-Web, abre **System → Secrets**, escolhe o serviço e guarda a chave.
+3. Configura o provedor/modelo em **System** e reinicia quando solicitado.
+4. Faz uma conversa curta de teste e confirma a transcrição, a tradução e o Copilot.
+
+Os nomes em código abaixo são as variáveis de ambiente equivalentes, para quem
+prefere configurar pelo terminal. Não coloques valores no README, GitHub ou imagens.
+Ter uma assinatura de um chat não garante créditos de API: confirma a faturação
+no painel de programadores do serviço.
+
+### IA e transcrição: as chaves para reuniões
+
+| Campo / variável | O que faz no EB-Web | Como conseguir |
+| --- | --- | --- |
+| **Gemini** — `GEMINI_API_KEY` | Copilot, tradução e geração de texto, conforme o modelo/roteamento configurado. Não é o capturador de áudio desta versão. | Cria uma chave no [Google AI Studio](https://aistudio.google.com/api-keys); segue o [guia de chaves](https://ai.google.dev/gemini-api/docs/api-key). Usa uma chave nova do projeto pessoal. |
+| **Groq** — `GROQ_API_KEY` | Transcreve blocos de áudio com Whisper. Nesta versão, Groq é usado para transcrição, não como provedor de respostas do Copilot. | Cria conta no [Groq Console](https://console.groq.com/keys), abre API Keys e cria uma chave. [Guia](https://console.groq.com/docs/quickstart). |
+| **Deepgram** — `DEEPGRAM_API_KEY` | Transcrição em streaming, para acompanhar a fala durante a reunião. | Cria uma conta/projeto na [Deepgram](https://console.deepgram.com/) e uma API key com acesso à transcrição. [Primeiro pedido](https://developers.deepgram.com/guides/fundamentals/make-your-first-api-request). |
+| **Soniox** — `SONIOX_API_KEY` | Outra opção de transcrição em streaming; idioma e falantes conforme a resposta do serviço. | Cria uma chave no [Soniox Console](https://console.soniox.com/), com [permissões de transcrição](https://soniox.com/docs/guides/api-key-permissions). |
+| **OpenAI** — `OPENAI_API_KEY` | Respostas, tradução e resumos; também transcrição Realtime ou por blocos, conforme a configuração. | Cria uma chave de projeto no [painel de API](https://platform.openai.com/api-keys) e verifica saldo, modelos e limites desse projeto. |
+| **Anthropic / Claude** — `ANTHROPIC_API_KEY` | Sugestões do Copilot e entrevistas, tradução e outras tarefas de texto. | No Claude Console, Settings → API keys → Create key. [Guia oficial](https://platform.claude.com/docs/en/manage-claude/authentication). |
+| **GLM / Z.AI** — `GLM_API_KEY` | Alternativa de IA para texto e Copilot, quando disponível no roteamento. | Cria uma chave na plataforma Z.AI seguindo o [guia oficial](https://docs.z.ai/guides/overview/quick-start). O endpoint padrão do EB-Web é o de API geral; um Coding Plan pode exigir outro endpoint e não equivale automaticamente a créditos desta API. |
+
+### Experimentar com APIs gratuitas
+
+**Sugestão: Groq para transcrição + Gemini para IA**, com contas pessoais no
+nível gratuito e um teste curto. É uma opção de experimentação, não uma promessa
+de reuniões ilimitadas. Condições consultadas em **20/09/2026**:
+
+| Opção | O que permite experimentar | Limite importante |
+| --- | --- | --- |
+| **Groq Free** | Transcrição com os modelos Whisper disponíveis na conta. | Limites de pedidos e de áudio; o EB-Web envia blocos, com mais espera entre atualizações que o streaming. Consulta os [limites atuais](https://console.groq.com/docs/rate-limits) e a [documentação de áudio](https://console.groq.com/docs/speech-to-text). |
+| **Gemini Free Tier** | Respostas e tradução com modelos que tenham faixa gratuita. | Nem todos os modelos são gratuitos; disponibilidade e quotas variam. Confirma o modelo na [tabela de preços](https://ai.google.dev/gemini-api/docs/pricing) e no teu projeto. |
+| **Deepgram: créditos iniciais** | Experimentar transcrição em streaming, combinada com Gemini para o Copilot. | A documentação anuncia US$ 200 de crédito inicial. É um crédito promocional finito, sujeito à elegibilidade e às condições da conta, não um plano gratuito permanente. [Fonte](https://developers.deepgram.com/guides/fundamentals/make-your-first-api-request). |
+
+**Configuração nesta versão:** ainda não existe um botão “Modo gratuito”.
+Os presets incluem modelos Gemini antigos em algumas funções; só colar a chave
+pode resultar em erro de modelo. Para experimentar:
+
+1. Numa instalação nova, guarda apenas **Groq + Gemini**, ou **Deepgram + Gemini**
+   para testar streaming. Não adiciones provedores pagos como fallback neste teste.
+2. Seleciona o perfil **Advanced** em System → Configuration.
+3. Em **Advanced model overrides**, escolhe um modelo Gemini disponível e gratuito
+   na tua conta para **General routing** (Fast/Strong Gemini) e **Meeting Q&A**
+   (Fast/Strong Gemini). Para entrevistas, define **Primary provider** como
+   `gemini` e **Primary model** como esse modelo.
+4. Guarda e reinicia o EB-Web. Usa uma conversa fictícia de 2–5 minutos, primeiro
+   no modo normal. Confirma separadamente transcrição, **Answer** e tradução EN → PT.
+5. Se surgir limite de quota, aguarda a reposição indicada pelo serviço. Não é
+   necessário ativar faturação para continuar este teste dentro das quotas gratuitas.
+
+Este caminho depende de compatibilidade e quota do modelo escolhido e **não foi
+validado de ponta a ponta com contas gratuitas novas**. Tradução contínua e Copilot
+partilham a quota de IA e podem esgotá-la rapidamente. Começa com tradução desligada,
+usa **Answer** pontualmente e depois testa a tradução.
+
+Usa conteúdo fictício na primeira experiência. O tratamento dos dados do Gemini
+varia entre serviços gratuitos/pagos e por região; lê os [termos de dados](https://ai.google.dev/gemini-api/terms)
+antes de enviar reuniões pessoais. Cada pessoa usa a sua chave: o projeto não
+inclui uma chave partilhada nem créditos oferecidos pelo autor.
+
+### Agenda, tarefas e conhecimento: opcionais
+
+| Campo / variável | Para que serve | Como conseguir |
+| --- | --- | --- |
+| **Todoist** — `TODOIST_API_TOKEN` | Sincronizar tarefas com a tua conta. | Todoist → Settings → Integrations → Developer → API token. [Documentação](https://developer.todoist.com/). |
+| **Jira** — `JIRA_API_TOKEN` | Consultar o Jira configurado no Business Workspace. | Cria um [token Atlassian](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account). Configura também URL e email. O tipo de token/endpoint deve ser compatível com o conector. |
+| **Confluence** — `CONFLUENCE_API_TOKEN` | Consultar páginas do Confluence no Business Workspace. | Cria um token na mesma página Atlassian e configura URL/email do Confluence. Permissões da conta continuam a aplicar-se. |
+| **Google client secret** — `GOOGLE_CLIENT_SECRET` | Identifica o cliente OAuth que pede acesso à agenda; usado com o Client ID. | Cria um projeto, ativa Calendar API e configura consentimento/cliente OAuth no Google Cloud. [Guia Google](https://developers.google.com/workspace/calendar/api/quickstart/nodejs). Configura Client ID em Integrations e o secret em Secrets. |
+| **Google access token** — `GOOGLE_CALENDAR_ACCESS_TOKEN` | Credencial temporária para ler o calendário autorizado. | Obtido pelo fluxo OAuth após iniciares sessão e autorizares a agenda; não é uma chave Gemini. |
+| **Google refresh token** — `GOOGLE_REFRESH_TOKEN` | Renova o acesso à agenda sem repetir o login em cada sincronização. | Obtido pelo mesmo fluxo OAuth com acesso offline. O auxiliar `node tools/google_oauth_setup.js start` guarda os tokens localmente; configura antes o cliente OAuth e o redirect URI usado pelo auxiliar. |
+| **Outlook private calendar URL** — `OUTLOOK_CALENDAR_URL` | Lê um calendário publicado como ICS. | Nas opções de partilha/publicação do Outlook, obtém o endereço **ICS**, não HTML. [Guia Microsoft](https://support.microsoft.com/en-us/outlook/sharing/share-an-outlook-calendar-as-view-only-with-others). Quem tiver esse link pode ler o calendário publicado; mantém-no privado. A organização pode impedir a publicação. |
+| **NotebookLM session** — `G2_NOTEBOOKLM_SESSION` | Credencial de sessão da integração/bridge NotebookLM opcional. | Configura o teu bridge e autentica a tua própria sessão segundo as instruções dele. Não é uma API key de IA nem uma chave criada no AI Studio; deixa em branco se não usares esse bridge. |
+
+<details>
+<summary>Chaves avançadas: captura, agentes, óculos e publicação</summary>
+
+Estas credenciais não são necessárias para experimentar o menu de reuniões local.
+Os nomes constam do catálogo de configuração; a presença do campo não significa
+que o respetivo serviço esteja instalado ou ativo.
+
+| Campo / variável | Para que serve | Como conseguir |
+| --- | --- | --- |
+| **Conversation capture** — `EVEN_CAPTURE_TOKEN` | Autentica o envio de conversas importadas ao serviço local. | Define um segredo aleatório teu na configuração do serviço e associa o mesmo valor ao cliente/userscript. |
+| **Even Brain agent** — `EVEN_BRAIN_AGENT_TOKEN` (alias `G2_AGENT_TOKEN`) | Autentica a integração com o agente Even Brain. | Obtém/define o token na instalação do teu agente e configura o cliente correspondente. |
+| **G2 bridge** — `G2_BRIDGE_TOKEN` | Autentica o bridge dos dispositivos. | Define na instalação do teu bridge e usa o valor correspondente no cliente autorizado. |
+| **HTTP relay client** — `VITE_HTTP_RELAY_TOKEN` | Credencial do cliente do relay HTTP. | Cria/configura no teu relay e no companion; usa um token de cliente separado do segredo do agente. |
+| **HTTP relay agent** — `EVEN_TERMINAL_RELAY_AGENT_SECRET` | Autentica o agente que se liga ao relay HTTP. | Define um segredo próprio no relay e no agente; não o coloques no companion. |
+| **Meeting relay client** — `VITE_MEETING_RELAY_TOKEN` | Autoriza o cliente do relay de reuniões. | Configura no teu relay de reuniões e no companion. |
+| **Meeting relay agent** — `G2_MEETING_RELAY_AGENT_SECRET` | Autoriza o agente do relay de reuniões. | Define no relay e no agente, separado do token do cliente. |
+| **OcuClaw relay** — `OCUCLAW_RELAY_TOKEN` | Credencial do cliente da integração OcuClaw. | Obtém/configura na tua instalação OcuClaw e no cliente correspondente. |
+| **OcuClaw relay agent** — `OCUCLAW_RELAY_AGENT_SECRET` | Credencial do agente dessa integração. | Define no teu relay OcuClaw e no agente correspondente. |
+| **OpenClaw gateway** — `OPENCLAW_GATEWAY_TOKEN` | Autentica acesso ao teu gateway OpenClaw. | Obtém na configuração do gateway que instalaste; não é uma chave de um modelo de IA. |
+| **ngrok** — `NGROK_AUTHTOKEN` | Autentica túneis ngrok para acesso remoto opcional. | Obtém o authtoken no [painel ngrok](https://dashboard.ngrok.com/get-started/your-authtoken). Não é necessário para localhost. |
+| **Cloudflare** — `CLOUDFLARE_API_TOKEN` | Ferramentas de publicação/administração Cloudflare. | Cria um [API token](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) apenas com as permissões dos recursos que pretendes gerir. |
+| **GitHub** — `GITHUB_TOKEN` / `GH_TOKEN` | Ferramentas GitHub e publicação do código. Não alimenta o Copilot das reuniões. | Usa login do GitHub CLI ou cria um [personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) restrito aos repositórios necessários. |
+
+Para serviços que tu próprio administras, podes gerar um segredo aleatório local
+com `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+Guarda-o no serviço e no cliente correspondente, nunca no Git. Um valor aleatório
+local não substitui uma API key emitida por Google, Groq ou outro provedor.
+
+</details>
 
 ## Começar no Mac
 
