@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Even Brain Conversation Capture
 // @namespace    even-brain.local
-// @version      0.9.0
+// @version      0.9.1
 // @description  Local-first capture of ChatGPT and Claude web conversations into the Even Brain Vault (live capture + configurable quick/full sweep + daily auto-sweep + health reporting). Sends only to http://127.0.0.1. No data leaves your machine.
 // @author       Even Brain
 // @match        https://chatgpt.com/*
@@ -667,7 +667,21 @@
         // quick window: a catch-up exists precisely because one or more nights
         // were missed, so a fixed 36h look-back would leave a hole.
         ? Math.max(fullSince, Math.min(quickSince, (cfg.lastSweepAt || 0) - 6 * 3600 * 1000))
-        : (manual ? fullSince : Math.max(fullSince, (cfg.lastSweepAt || 0) - 6 * 3600 * 1000));
+        // The nightly run reaches back at least the quick window too, for the
+        // same reason a catch-up does.
+        //
+        // With only `lastSweepAt - 6h`, the look-back is six hours from whenever
+        // the last sweep happened to run — and a sweep runs whenever a tab is
+        // open, not at a fixed hour. It advances lastSweepAt even when it finds
+        // nothing, so a conversation updated earlier that day, before a sweep
+        // that then reported zero, is never looked at again: every later window
+        // starts after it. Found 2026-09-21 — one Claude conversation from the
+        // 18th had been invisible for three days while every sweep reported a
+        // healthy "scanned 0", which is indistinguishable from "nothing to do".
+        //
+        // Re-scanning ~36h nightly costs a handful of conversations the server
+        // already dedups by source_hash.
+        : (manual ? fullSince : Math.max(fullSince, Math.min(quickSince, (cfg.lastSweepAt || 0) - 6 * 3600 * 1000)));
     const onProgress = (i, n) => setStatus("busy", `Sync ${i}/${n}`);
     const modeLabel = mode === "quick" ? "quick" : mode === "catchup" ? "catchup" : (manual ? "full" : "scheduled");
     // Only the 22:30 run consumes the once-a-day guard; a catch-up must not stop
