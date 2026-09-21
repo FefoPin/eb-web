@@ -19,11 +19,16 @@ const B = "9Zq2WvN7kRm4XbTgH5sLpJ8dFcYoAuEi";
 // The identity fixtures are assembled for the same reason: written as literals
 // they would be personal data sitting in a published repository, which is the
 // exact thing the release-mode rules exist to stop.
+// Wholly invented. These used to be the real handle and username, split across
+// concatenations so a grep would not find them — but a human reading
+// `"lipe" + "replay"` reads it as easily as a literal, and this file is
+// published. The rules they exercise are generic (any *.workers.dev, any
+// C:\Users\<name>), so synthetic values test them exactly as well.
 const IDENT = {
-  host: "even-g2-meeting-relay." + "lipe" + "replay" + ".workers.dev",
+  host: "demo-relay.synthetic-account" + ".workers.dev",
   email: "some" + "one@" + "gmail" + ".com",
-  userPath: "C:\\Users\\" + "pint" + "ol" + "\\vault",
-  account: "lipe" + "replay",
+  userPath: "C:\\Users\\" + "synthetic-user" + "\\vault",
+  account: "synthetic-account",
 };
 const REAL = {
   openai: "sk-" + "proj-" + A,
@@ -42,6 +47,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { scanFile, isPlaceholder } = require("./scan_secrets.js");
+const scanner = require("./scan_secrets.js");
 
 function scan(contents, { name = "sample.js", releaseMode = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "even-scan-"));
@@ -141,13 +147,91 @@ test("a personal email and a user profile path only fail a release", () => {
   }
 });
 
+test("the documentation placeholder hosts are not findings", () => {
+  // The release pipeline rewrites a real worker host to example.workers.dev.
+  // A rule that then flags its own sanitised output refuses to publish a tree
+  // that is in fact clean — which is how this was found: 17 such findings.
+  for (const host of ["example.workers.dev", "demo.workers.dev", "your-account.workers.dev"]) {
+    assert.equal(scan(`const url = "https://${host}/v1";`, { releaseMode: true }).length, 0, host);
+  }
+});
+
+test("a real-looking worker host is still a finding", () => {
+  // Assembled, like every other fixture here: written as a literal it would be
+  // a real-shaped worker host sitting in a published file, and this suite would
+  // fail the very release scan it exists to protect.
+  const host = "eb-relay." + "some-account" + ".workers.dev";
+  const findings = scan(`const url = "https://${host}/v1";`, { releaseMode: true });
+  assert.ok(findings.some((f) => f.rule === "personal-worker-host"));
+});
+
 test("an identifier is not excused by sitting next to the word example", () => {
   // Placeholder detection must not apply to identity rules: an account name is
   // still that account however it is labelled, and "example" next to it is not
-  // a disguise. (The name itself is assembled in IDENT above so that this file
-  // does not become the leak it is testing for.)
+  // a disguise.
   const findings = scan(`// example: ${IDENT.account}.workers.dev`, { releaseMode: true });
   assert.ok(findings.length > 0);
+});
+
+// --- the identifier list lives outside the code ------------------------------
+
+test("no configured identifier appears in the scanner's own published source", (t) => {
+  // The exact regression. The denylist used to sit in scan_secrets.js as a
+  // literal, so the file published every name it existed to protect — and
+  // scanFile() skips itself, so the scanner could never have caught it. This
+  // test is the only thing standing in that gap.
+  //
+  // On a checkout with no list configured there is nothing to assert, which is
+  // the honest outcome rather than a false pass.
+  const terms = scanner.loadIdentifierTerms();
+  if (!terms.length) return t.skip("no identifier list configured in this checkout");
+  for (const file of ["scan_secrets.js", "scan_secrets.test.js"]) {
+    const source = fs.readFileSync(path.join(__dirname, file), "utf8");
+    for (const term of terms) {
+      assert.ok(
+        !new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").test(source),
+        `${file} contains the protected term "${term}" — it must live only in .scan-identifiers.local`,
+      );
+    }
+  }
+});
+
+test("a configured term is caught in a release and ignored in the working tree", () => {
+  const rules = scanner.rulesFor({ identifiers: ["Northwind", "acme-corp"] });
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "even-scan-ident-")), "s.js");
+  fs.writeFileSync(file, "// owner: Northwind\n");
+  assert.equal(scanner.scanFile(file, path.dirname(file), { releaseMode: false, rules }).length, 0);
+  const release = scanner.scanFile(file, path.dirname(file), { releaseMode: true, rules });
+  assert.ok(release.some((f) => f.rule === "personal-identifier"), "release must block a configured term");
+});
+
+test("with no list configured the rule is absent rather than silently empty", () => {
+  assert.equal(scanner.identifierRule([]), null);
+  assert.ok(!scanner.rulesFor({ identifiers: [] }).some((r) => r.id === "personal-identifier"));
+});
+
+test("terms are read from the file and from the environment, comments stripped", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "even-scan-terms-"));
+  const file = path.join(dir, "terms");
+  fs.writeFileSync(file, "# a comment\nNorthwind\n\n  acme-corp  # trailing\n");
+  assert.deepEqual(scanner.loadIdentifierTerms({ file, env: {} }), ["Northwind", "acme-corp"]);
+  assert.deepEqual(
+    scanner.loadIdentifierTerms({ file, env: { EVEN_SCAN_IDENTIFIERS: "one, two" } }),
+    ["one", "two"],
+    "the environment wins over the file",
+  );
+  assert.deepEqual(scanner.loadIdentifierTerms({ file: path.join(dir, "absent"), env: {} }), []);
+});
+
+test("a term containing regex metacharacters is matched literally", () => {
+  const rules = scanner.rulesFor({ identifiers: ["a.b-corp"] });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "even-scan-meta-"));
+  const hit = path.join(dir, "hit.js");
+  const miss = path.join(dir, "miss.js");
+  fs.writeFileSync(hit, "// a.b-corp\n");
+  fs.writeFileSync(miss, "// axb-corp\n");
+  assert.ok(scanner.scanFile(hit, dir, { releaseMode: true, rules }).length > 0);
+  assert.equal(scanner.scanFile(miss, dir, { releaseMode: true, rules }).length, 0, ". must not match any char");
 });
 
 // --- the entropy heuristic ---------------------------------------------------

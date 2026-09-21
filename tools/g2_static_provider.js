@@ -313,14 +313,76 @@ function logEvent(event) {
   logRotation.appendLine(LOG_FILE, JSON.stringify({ time: new Date().toISOString(), ...event }));
 }
 
+// Who is allowed to read this API from a browser.
+//
+// Every JSON response used to carry `access-control-allow-origin: *`. Combined
+// with an API that has no authentication, that meant ANY page the user happened
+// to visit could read the whole vault — meetings, transcripts, search, notes —
+// with a plain fetch, and the browser would hand it the body. Binding to
+// 127.0.0.1 does not help: the request comes from the user's own browser.
+//
+// The allowlist is deliberately wide enough to keep every real client working,
+// because a policy that breaks the phone would just get reverted:
+//   - localhost / 127.0.0.1 / ::1 on ANY port (the Hub app, a dev server)
+//   - private LAN ranges (the phone reaching the provider over Wi-Fi)
+//   - anything in server.trustedOrigins
+// and nothing else. A remote site gets no ACAO header at all, so the browser
+// refuses to let it read the response.
+const PRIVATE_HOST_RE = /^(?:localhost|127\.0\.0\.1|::1|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)$/i;
+
+function trustedOriginList(service) {
+  try {
+    const value = (service || configService).get("server.trustedOrigins", []);
+    return Array.isArray(value) ? value.filter(Boolean).map(String) : [];
+  } catch { return []; }
+}
+
+/** The origin to echo back, or null when the caller may not read the response. */
+function allowedOrigin(originHeader, service) {
+  const raw = String(originHeader || "").trim();
+  if (!raw || raw === "null") return null;
+  let parsed;
+  try { parsed = new URL(raw); } catch { return null; }
+  if (PRIVATE_HOST_RE.test(parsed.hostname)) return raw;
+  return trustedOriginList(service).includes(raw) ? raw : null;
+}
+
+/**
+ * Reject a DNS-rebinding attempt.
+ *
+ * An attacker points a domain they control at 127.0.0.1; the browser then
+ * treats their page as same-origin with this server and CORS stops applying.
+ * The defence is the Host header: a real local client asks for an IP or
+ * localhost, never for someone else's domain name.
+ */
+function hostHeaderAllowed(hostHeader) {
+  const host = String(hostHeader || "").trim();
+  if (!host) return true;
+  const name = host.replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+  if (!name) return true;
+  if (PRIVATE_HOST_RE.test(name) || PRIVATE_HOST_RE.test(`[${name}]`)) return true;
+  // A bare IPv4/IPv6 literal is fine: rebinding needs a NAME.
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(name) || /^[0-9a-f:]+$/i.test(name)) return true;
+  return false;
+}
+
+function corsHeadersFor(res) {
+  const origin = res && res.__allowOrigin;
+  if (!origin) return { vary: "Origin" };
+  return {
+    "access-control-allow-origin": origin,
+    "access-control-allow-methods": "GET,POST,PATCH,OPTIONS",
+    "access-control-allow-headers": "content-type,authorization",
+    vary: "Origin",
+  };
+}
+
 function sendJson(res, status, body) {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "content-length": Buffer.byteLength(payload),
-    "access-control-allow-origin": "*",
-    "access-control-allow-methods": "GET,POST,PATCH,OPTIONS",
-    "access-control-allow-headers": "content-type,authorization",
+    ...corsHeadersFor(res),
   });
   res.end(payload);
 }
@@ -1872,6 +1934,16 @@ function createServer(options = {}) {
   const activeConfigService = options.configService || configService;
   return http.createServer(async (req, res) => {
   try {
+    // Decide who may read this response before anything else answers it, and
+    // refuse a Host header that names a domain (see hostHeaderAllowed).
+    res.__allowOrigin = allowedOrigin(req.headers.origin, activeConfigService);
+    if (!hostHeaderAllowed(req.headers.host)) {
+      res.writeHead(403, { "content-type": "application/json; charset=utf-8", vary: "Origin" });
+      res.end(JSON.stringify({ ok: false, error: { type: "forbidden_host",
+        message: "This provider only answers on localhost or an IP address." } }));
+      return;
+    }
+
     const url = new URL(req.url, `http://${req.headers.host || `${HOST}:${PORT}`}`);
 
     if (await handleConfigurationRoute({ req, res, url, configService: activeConfigService })) return;
@@ -1883,11 +1955,9 @@ function createServer(options = {}) {
     }
 
     if (req.method === "OPTIONS") {
-      res.writeHead(204, {
-        "access-control-allow-origin": "*",
-        "access-control-allow-methods": "GET,POST,PATCH,OPTIONS",
-        "access-control-allow-headers": "content-type,authorization",
-      });
+      // A preflight that answers "*" tells the browser to go ahead with the
+      // real request, so it has to apply the same policy as the response will.
+      res.writeHead(204, corsHeadersFor(res));
       res.end();
       return;
     }
@@ -10368,6 +10438,8 @@ module.exports = {
   noteSttProviderFailure,
   sttCooldownRemainingMs,
   createServer,
+  allowedOrigin,
+  hostHeaderAllowed,
   isToolResultContinuation,
   latestUserPrompt,
   wantsDetailedSurface,

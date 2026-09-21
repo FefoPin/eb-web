@@ -111,6 +111,13 @@ function save(store, file = HISTORY_FILE) {
  * be worse than useless.
  */
 function record(input = {}, options = {}) {
+  // Sibling of G2_TEST_DISABLE_INTERACTION_LOG in g2_static_provider.js. A test
+  // that spawns a real provider has to READ the real vault to get a real answer,
+  // so it cannot simply be pointed at an empty one — but its question must not
+  // be filed as one the wearer asked. Without this, repeated runs inflated a
+  // single entry's askedCount to 39, which is the signal the "you asked this
+  // before" link is built from. Only ever set by tests; unset in production.
+  if (process.env.G2_TEST_DISABLE_SEARCH_HISTORY === "1" && !options.file) return null;
   const question = clip(input.question, MAX_QUESTION);
   if (!question) return null;
   if (input.ok === false) return null;

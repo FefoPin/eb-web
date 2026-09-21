@@ -11,6 +11,20 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+// The SESSION_HAS_A_CEILING tests end a meeting for real, and the stop path
+// appends a row to the vault's _sessions.json. This suite already refuses to
+// depend on the developer's real accounts (synthetic keys below); it must not
+// write into their real vault either. See the note in
+// meeting_abandon_watchdog.test.js.
+const TEST_VAULT = fs.mkdtempSync(path.join(os.tmpdir(), "even-ladder-vault-"));
+process.env.G2_KNOWLEDGE_VAULT = TEST_VAULT;
+process.on("exit", () => {
+  try { fs.rmSync(TEST_VAULT, { recursive: true, force: true }); } catch {}
+});
 
 process.env.G2_STREAMING_STT = process.env.G2_STREAMING_STT || "1";
 process.env.G2_MEETING_SPAWN_CAPTURE = "0";

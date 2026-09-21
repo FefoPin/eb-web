@@ -107,20 +107,28 @@ const RULES = [
     id: "personal-worker-host",
     severity: "high",
     releaseOnly: true,
-    description: "personal Cloudflare Worker hostname",
-    pattern: /\b[a-z0-9-]+\.lipereplay\.workers\.dev\b/g,
-  },
-  {
-    id: "personal-identifier",
-    severity: "medium",
-    releaseOnly: true,
-    description: "personal, employer or counterparty identifier",
-    // Includes the names of companies the author has interviewed with. Those
-    // reach the code as query-expansion tuning ("founder Alex <Company>") and as
-    // prep-note fixtures, and publishing them would disclose a live job search.
-    // A plain grep found one the rules had missed. Add a name here BEFORE it is
-    // used in a routing rule or a test fixture.
-    pattern: /\b(?:lipereplay|pintol|Outpayce|Grapple)\b/gi,
+    description: "Cloudflare Worker hostname",
+    // Deliberately generic. Naming one account here would publish that account
+    // to every reader of this file, and matching the whole of workers.dev
+    // catches more, not less.
+    //
+    // The documentation subdomains have to be excluded explicitly: releaseOnly
+    // rules skip isPlaceholder() on purpose (a real account is not excused by
+    // the word "example" next to it), so without this the rule fires on the
+    // very placeholders the release pipeline writes in place of a real host —
+    // 17 findings across the published tree, all of them "example.workers.dev".
+    //
+    // The lookbehind matters as much as the lookahead: with a plain \b the
+    // engine simply restarts inside the label, so "your-account.workers.dev"
+    // was excluded at "your-" and then matched again at "-account.workers.dev".
+    // Matched from the true start of the hostname, and across every label, so
+    // that "worker.account.workers.dev" is one match rather than a second bite
+    // at ".account.workers.dev".
+    // A worker host is <worker>.<account>.workers.dev and only the ACCOUNT is
+    // sensitive — the release rewrites that label and keeps the worker name, so
+    // the exclusion sits immediately before .workers.dev rather than at the
+    // start of the hostname.
+    pattern: /(?<![a-z0-9.-])(?:[a-z0-9-]+\.)*(?!(?:example|examples|demo|sample|test|placeholder|your-[a-z0-9-]+|my-[a-z0-9-]+)\.workers\.dev\b)[a-z0-9-]+\.workers\.dev\b/g,
   },
   {
     id: "windows-user-path",
@@ -140,6 +148,65 @@ const RULES = [
     pattern: /\b[A-Za-z0-9._%+-]+@(?:gmail|outlook|hotmail|yahoo|icloud)\.com\b/gi,
   },
 ];
+
+// The names to keep out of a release -- a handle, a username, an employer, a
+// counterparty -- are specific to whoever owns the tree, so they are NOT stored
+// here.
+//
+// They used to be, as a literal `/\b(?:name|name|name)\b/` in this file. That
+// made the one file guaranteed to contain every sensitive identifier a file
+// this scanner publishes, and the self-exemption below meant it was also the
+// one file never checked. A denylist that discloses its own contents is not a
+// denylist; a reader of the published source got the roster for free, and a
+// comment explaining WHY each name mattered gave them the context too.
+//
+// So the terms live outside the code, in a file that is never committed:
+//
+//   .scan-identifiers.local   one term per line, # for comments
+//   EVEN_SCAN_IDENTIFIERS     comma-separated, wins over the file
+//
+// With no terms configured the rule is simply absent. That is correct for
+// anyone else's checkout, which has no reason to care about these names -- but
+// it is NOT correct when building a release from a tree that does, so release
+// mode says out loud that the rule is missing rather than reporting a quiet
+// clean.
+const IDENTIFIERS_FILE = path.join(ROOT, ".scan-identifiers.local");
+
+function loadIdentifierTerms(options = {}) {
+  const env = options.env || process.env;
+  const fromEnv = String(env.EVEN_SCAN_IDENTIFIERS || "").trim();
+  const raw = fromEnv
+    ? fromEnv.split(",")
+    : (() => {
+        try { return fs.readFileSync(options.file || IDENTIFIERS_FILE, "utf8").split(/\r?\n/); }
+        catch { return []; }
+      })();
+  return raw
+    .map((line) => line.replace(/#.*$/, "").trim())
+    .filter(Boolean);
+}
+
+function escapeForRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** The identifier rule for a given term list, or null when there are none. */
+function identifierRule(terms) {
+  if (!terms.length) return null;
+  return {
+    id: "personal-identifier",
+    severity: "medium",
+    releaseOnly: true,
+    description: "personal, employer or counterparty identifier",
+    pattern: new RegExp(`\\b(?:${terms.map(escapeForRegex).join("|")})\\b`, "gi"),
+  };
+}
+
+/** RULES plus the identifier rule, when one is configured. */
+function rulesFor(options = {}) {
+  const rule = identifierRule(options.identifiers || loadIdentifierTerms(options));
+  return rule ? [...RULES, rule] : RULES;
+}
 
 // Values that look like secrets and are not.
 //
@@ -207,7 +274,8 @@ function walk(dir, files = [], base = dir) {
   return files;
 }
 
-function scanFile(file, base, { releaseMode }) {
+function scanFile(file, base, { releaseMode, rules }) {
+  const activeRules = rules || rulesFor();
   let text;
   try { text = fs.readFileSync(file, "utf8"); } catch { return []; }
   // A file that is mostly not text is a binary we failed to filter by extension.
@@ -216,7 +284,7 @@ function scanFile(file, base, { releaseMode }) {
   const findings = [];
   const lines = text.split(/\r?\n/);
 
-  for (const rule of RULES) {
+  for (const rule of activeRules) {
     if (rule.releaseOnly && !releaseMode) continue;
     // This file defines the patterns; matching itself is not a finding.
     if (relative.endsWith("tools/scan_secrets.js") || relative.endsWith("scan_secrets.js")) continue;
@@ -226,7 +294,7 @@ function scanFile(file, base, { releaseMode }) {
       while ((match = rule.pattern.exec(line)) !== null) {
         const captured = match[1] !== undefined ? match[1] : match[0];
         // Placeholder detection applies to every rule. Identifier rules are
-        // exempt: "lipereplay" is not made safe by sitting next to the word
+        // exempt: an account name is not made safe by sitting next to the word
         // "example".
         if (!rule.releaseOnly && isPlaceholder(captured)) continue;
         if (rule.id === "assigned-secret") {
@@ -275,7 +343,19 @@ function main() {
     console.error(`scan_secrets: ${target} matched no scannable files — refusing to report clean`);
     process.exit(2);
   }
-  const findings = files.flatMap((file) => scanFile(file, base, { releaseMode }));
+  const terms = loadIdentifierTerms();
+  const rules = rulesFor({ identifiers: terms });
+  const findings = files.flatMap((file) => scanFile(file, base, { releaseMode, rules }));
+
+  // A release built from a tree that HAS names to protect, with no list loaded,
+  // is the one case where "clean" is misleading rather than reassuring.
+  if (releaseMode && !terms.length) {
+    console.warn(
+      "scan_secrets: WARNING — no identifier list loaded, so the personal-identifier rule did not run.\n" +
+      "             Create .scan-identifiers.local (one term per line) or set EVEN_SCAN_IDENTIFIERS\n" +
+      "             before publishing a tree that contains names you do not want released.",
+    );
+  }
 
   if (json) {
     console.log(JSON.stringify({ target, releaseMode, files: files.length, findings }, null, 2));
@@ -303,4 +383,7 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { RULES, scanFile, walk, isPlaceholder };
+module.exports = {
+  RULES, scanFile, walk, isPlaceholder,
+  loadIdentifierTerms, identifierRule, rulesFor, IDENTIFIERS_FILE,
+};
