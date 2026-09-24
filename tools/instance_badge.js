@@ -41,7 +41,8 @@
       : { pt: "Seu Even Brain pessoal.", en: "Your personal Even Brain.", fr: "Votre Even Brain personnel." }[lang];
     Object.assign(badge.style, {
       position: "fixed", zIndex: "2147483000", pointerEvents: "auto",
-      top: kind === "test" ? "4px" : "auto", bottom: kind === "test" ? "auto" : "10px",
+      // Bottom, not top: at the top it covered the cockpit's menu.
+      top: "auto", bottom: "10px",
       left: kind === "test" ? "50%" : "12px", transform: kind === "test" ? "translateX(-50%)" : "none",
       background: kind === "test" ? color : "rgba(39,224,138,0.12)",
       color: kind === "test" ? "#1a0d00" : color,
