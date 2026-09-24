@@ -235,43 +235,31 @@ no painel de programadores do serviço.
 | **Anthropic / Claude** — `ANTHROPIC_API_KEY` | Sugestões do Copilot e entrevistas, tradução e outras tarefas de texto. | No Claude Console, Settings → API keys → Create key. [Guia oficial](https://platform.claude.com/docs/en/manage-claude/authentication). |
 | **GLM / Z.AI** — `GLM_API_KEY` | Alternativa de IA para texto e Copilot, quando disponível no roteamento. | Cria uma chave na plataforma Z.AI seguindo o [guia oficial](https://docs.z.ai/guides/overview/quick-start). O endpoint padrão do EB-Web é o de API geral; um Coding Plan pode exigir outro endpoint e não equivale automaticamente a créditos desta API. |
 
-### Experimentar com APIs gratuitas
+### Começar sem pagar
 
-**Sugestão: Groq para transcrição + Gemini para IA**, com contas pessoais no
-nível gratuito e um teste curto. É uma opção de experimentação, não uma promessa
-de reuniões ilimitadas. Condições consultadas em **20/09/2026**:
+Dá para usar o EB-Web **sem cartão de crédito** no primeiro teste. Em
+**System → Secrets**, o cartão **“Começar sem pagar”** mostra estas três chaves,
+com o link para criar cada uma, e cada campo explica para que serve e quanto custa.
+Condições verificadas em **24/09/2026** — confirma no site de cada serviço.
 
-| Opção | O que permite experimentar | Limite importante |
+| Chave | Para que serve | Custo |
 | --- | --- | --- |
-| **Groq Free** | Transcrição com os modelos Whisper disponíveis na conta. | Limites de pedidos e de áudio; o EB-Web envia blocos, com mais espera entre atualizações que o streaming. Consulta os [limites atuais](https://console.groq.com/docs/rate-limits) e a [documentação de áudio](https://console.groq.com/docs/speech-to-text). |
-| **Gemini Free Tier** | Respostas e tradução com modelos que tenham faixa gratuita. | Nem todos os modelos são gratuitos; disponibilidade e quotas variam. Confirma o modelo na [tabela de preços](https://ai.google.dev/gemini-api/docs/pricing) e no teu projeto. |
-| **Deepgram: créditos iniciais** | Experimentar transcrição em streaming, combinada com Gemini para o Copilot. | A documentação anuncia US$ 200 de crédito inicial. É um crédito promocional finito, sujeito à elegibilidade e às condições da conta, não um plano gratuito permanente. [Fonte](https://developers.deepgram.com/guides/fundamentals/make-your-first-api-request). |
+| **Deepgram** | Transcrição ao vivo durante a reunião. | **US$ 200 de crédito inicial, sem cartão** (algumas centenas de horas). Depois, pago por uso. [Criar conta](https://console.deepgram.com/signup) |
+| **Gemini** | IA do Copilot, resumos, tradução e respostas da Pesquisa. | **Grátis, sem cartão**, na faixa gratuita do Google AI Studio (modelos Flash/Flash-Lite, com limites por minuto e por dia). No plano grátis o Google pode usar o conteúdo para melhorar produtos: testa primeiro com conversas fictícias. [Criar chave](https://aistudio.google.com/apikey) |
+| **Groq** *(opcional)* | Transcrição de reserva (em blocos) quando a transcrição ao vivo falha. | **Grátis, sem cartão**, com limites (várias horas de áudio por dia). Algumas redes de empresa bloqueiam o Groq. [Criar chave](https://console.groq.com/keys) |
 
-**Configuração nesta versão:** ainda não existe um botão “Modo gratuito”.
-Os presets incluem modelos Gemini antigos em algumas funções; só colar a chave
-pode resultar em erro de modelo. Para experimentar:
+Os modelos Gemini padrão já são os da faixa gratuita (`gemini-3.1-flash-lite` e
+`gemini-3.5-flash`): basta guardar a chave, não é preciso mudar modelos.
 
-1. Numa instalação nova, guarda apenas **Groq + Gemini**, ou **Deepgram + Gemini**
-   para testar streaming. Não adiciones provedores pagos como fallback neste teste.
-2. Seleciona o perfil **Advanced** em System → Configuration.
-3. Em **Advanced model overrides**, escolhe um modelo Gemini disponível e gratuito
-   na tua conta para **General routing** (Fast/Strong Gemini) e **Meeting Q&A**
-   (Fast/Strong Gemini). Para entrevistas, define **Primary provider** como
-   `gemini` e **Primary model** como esse modelo.
-4. Guarda e reinicia o EB-Web. Usa uma conversa fictícia de 2–5 minutos, primeiro
-   no modo normal. Confirma separadamente transcrição, **Answer** e tradução EN → PT.
-5. Se surgir limite de quota, aguarda a reposição indicada pelo serviço. Não é
-   necessário ativar faturação para continuar este teste dentro das quotas gratuitas.
+1. Cria as chaves acima e guarda-as em **System → Secrets**.
+2. Reinicia o EB-Web.
+3. Faz uma conversa fictícia de 2–5 minutos no modo normal e confirma a
+   transcrição, o **Answer** do Copilot e, depois, a tradução.
 
-Este caminho depende de compatibilidade e quota do modelo escolhido e **não foi
-validado de ponta a ponta com contas gratuitas novas**. Tradução contínua e Copilot
-partilham a quota de IA e podem esgotá-la rapidamente. Começa com tradução desligada,
-usa **Answer** pontualmente e depois testa a tradução.
-
-Usa conteúdo fictício na primeira experiência. O tratamento dos dados do Gemini
-varia entre serviços gratuitos/pagos e por região; lê os [termos de dados](https://ai.google.dev/gemini-api/terms)
-antes de enviar reuniões pessoais. Cada pessoa usa a sua chave: o projeto não
-inclui uma chave partilhada nem créditos oferecidos pelo autor.
+**Soniox** transcreve muito bem, mas **deixou de dar crédito grátis a contas novas**
+(desde outubro de 2025); é pago por uso e barato. **OpenAI** e **Anthropic** também
+são pagos (créditos pré-pagos; a assinatura do ChatGPT ou do Claude não inclui API).
+Cada pessoa usa as suas próprias chaves: o projeto não inclui chaves partilhadas.
 
 ### Agenda, tarefas e conhecimento: opcionais
 
@@ -403,6 +391,11 @@ As conversas importadas ficam no vault externo. Esta integração permanece
 desligada até ser ativada.
 
 ## Suporte para óculos inteligentes
+
+O separador **G2 Simulator** corre o mesmo motor de exibição que vai dentro da
+app dos óculos (EB-Glasses), com os dados reais do EB-Web: dá para navegar pelas
+cinco páginas, abrir o menu contextual, pesquisar por texto e ver uma reunião de
+demonstração nas vistas Focus e Wide, mesmo sem óculos.
 
 O EB-Web pode ser ligado aos **óculos inteligentes Even Realities G2** para
 aceder aos recursos de HUD e controles compatíveis. **EB-Glasses** e o

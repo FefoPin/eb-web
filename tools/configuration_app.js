@@ -145,6 +145,30 @@ function configuration() {
   <div class="section-title"><div><h2>Transcription</h2><p>Select allowed providers and languages. Their displayed order is the preference order.</p></div></div><section class="card"><div class="field"><label>Provider priority</label><div class="choice-grid">${providerChoices.map((provider) => `<label class="choice"><input type="checkbox" data-list="transcription.providerPriority" value="${provider}" ${draft.transcription.providerPriority.includes(provider) ? "checked" : ""}>${provider}</label>`).join("")}</div><span class="hint">Uncheck providers you never want Even Brain to use.</span></div><div class="field"><label>Supported languages</label><div class="choice-grid">${languages.map((language) => `<label class="choice"><input type="checkbox" data-list="transcription.supportedLanguages" value="${language}" ${draft.transcription.supportedLanguages.includes(language) ? "checked" : ""}>${language}</label>`).join("")}</div></div>${toggle("transcription.translation.enabled", "Translation", "A provider reconnect may be required.")}${selectField("transcription.translation.targetLanguage", "Translation target", ["en", "fr", "pt-BR"])}</section>`;
 }
 
+// The interface language picked in Configuration (pt / en / fr).
+function uiLang() { return ["pt", "en", "fr"].includes(draft?.profile?.language) ? draft.profile.language : "en"; }
+
+// "Start without paying": the free combination, shown above every credential.
+function startFreeCard() {
+  const G = window.EBSecretGuides;
+  if (!G) return "";
+  const s = G.startFree(uiLang());
+  const L = G.labels(uiLang());
+  const configured = (id) => payload.secrets.find((item) => item.id === id)?.configured;
+  return `<section class="card free-start"><h3>${esc(s.title)}</h3><p>${esc(s.intro)}</p><ol class="free-steps">${s.steps.map((step) => `<li class="${configured(step.id) ? "done" : ""}"><span>${configured(step.id) ? "✓ " : ""}${esc(step.label)}</span><span class="free-actions"><a class="btn" href="${esc(step.url)}" target="_blank" rel="noopener noreferrer">${esc(L.create)}</a><button class="btn" data-jump-secret="${esc(step.id)}">↓</button></span></li>`).join("")}</ol><p class="hint">${esc(s.after)} · ${esc(s.checked)}</p></section>`;
+}
+
+// Purpose, cost and how-to for one credential, in the interface language.
+function secretGuide(id) {
+  const G = window.EBSecretGuides;
+  if (!G) return `<span class="secret-use">${esc(secretPurpose(id))}</span>`;
+  const g = G.guideFor(id, uiLang());
+  const L = G.labels(uiLang());
+  if (g.advanced) return `<span class="secret-use">${esc(g.purpose)}</span>`;
+  return `<div class="secret-guide">${g.recommended ? `<span class="free-badge rec">${esc(L.recommended)}</span>` : ""}<span class="free-badge ${esc(g.free)}">${esc(g.badge)}</span>
+    <p><b>${esc(L.purpose)}:</b> ${esc(g.purpose)}</p>${g.freeText ? `<p><b>${esc(L.free)}:</b> ${esc(g.freeText)}</p>` : ""}${g.how ? `<p><b>${esc(L.how)}:</b> ${esc(g.how)}</p>` : ""}${g.url ? `<a class="btn" href="${esc(g.url)}" target="_blank" rel="noopener noreferrer">${esc(L.create)}</a>` : ""}</div>`;
+}
+
 function secretPurpose(id) {
   if (id.startsWith("ai.")) return "AI routing";
   if (id.startsWith("transcription.")) return "Live transcription";
@@ -157,8 +181,8 @@ function secrets() {
   const groups = {};
   const filtered = payload.secrets.filter((secret) => !secretFilter || `${secret.label} ${secret.id} ${secret.group}`.toLowerCase().includes(secretFilter.toLowerCase()));
   filtered.forEach((secret) => (groups[secret.group] ||= []).push(secret));
-  const content = Object.entries(groups).map(([group, items]) => `<div class="section-title"><div><h2>${esc(group)} <span class="hint">${items.filter((item) => item.configured).length}/${items.length} configured</span></h2><p>Full values are never returned after save.</p></div></div><section class="card">${items.map((secret) => `<div class="secret-card" id="secret-${esc(secret.id.replaceAll(".", "-"))}"><div class="secret-name"><b>${esc(secret.label)}</b><span>${secret.configured ? "CONFIGURED" : "NOT CONFIGURED"} · ${esc(secret.source || "none")}</span><span class="secret-use">${esc(secretPurpose(secret.id))}</span></div><input class="input secret-input" aria-label="${esc(secret.label)} credential" type="password" autocomplete="new-password" placeholder="${secret.configured ? "Enter a replacement value" : "Enter credential"}" data-secret="${esc(secret.id)}"><div class="actions"><button class="btn secret-test" data-secret="${esc(secret.id)}">Check saved</button>${secret.id === "ai.openai.api_key" && secret.configured ? `<button class="btn secret-online" data-secret="${esc(secret.id)}">Verify online</button>` : ""}<button class="btn primary secret-save" data-secret="${esc(secret.id)}">Save</button>${secret.configured ? `<button class="btn danger secret-delete" data-secret="${esc(secret.id)}">Remove</button>` : ""}</div></div>`).join("")}</section>`).join("");
-  return `<div class="secret-toolbar"><input id="secretSearch" class="input" type="search" placeholder="Filter credentials" value="${esc(secretFilter)}"><span class="hint">${filtered.length} of ${payload.secrets.length} shown</span></div>${content || '<div class="banner">No credentials match this filter.</div>'}<div id="secretNotice" class="notice"></div>`;
+  const content = Object.entries(groups).map(([group, items]) => `<div class="section-title"><div><h2>${esc(group)} <span class="hint">${items.filter((item) => item.configured).length}/${items.length} configured</span></h2><p>Full values are never returned after save.</p></div></div><section class="card">${items.map((secret) => `<div class="secret-card" id="secret-${esc(secret.id.replaceAll(".", "-"))}"><div class="secret-name"><b>${esc(secret.label)}</b><span>${secret.configured ? "CONFIGURED" : "NOT CONFIGURED"} · ${esc(secret.source || "none")}</span>${secretGuide(secret.id)}</div><input class="input secret-input" aria-label="${esc(secret.label)} credential" type="password" autocomplete="new-password" placeholder="${secret.configured ? "Enter a replacement value" : "Enter credential"}" data-secret="${esc(secret.id)}"><div class="actions"><button class="btn secret-test" data-secret="${esc(secret.id)}">Check saved</button>${secret.id === "ai.openai.api_key" && secret.configured ? `<button class="btn secret-online" data-secret="${esc(secret.id)}">Verify online</button>` : ""}<button class="btn primary secret-save" data-secret="${esc(secret.id)}">Save</button>${secret.configured ? `<button class="btn danger secret-delete" data-secret="${esc(secret.id)}">Remove</button>` : ""}</div></div>`).join("")}</section>`).join("");
+  return `${startFreeCard()}<div class="secret-toolbar"><input id="secretSearch" class="input" type="search" placeholder="Filter credentials" value="${esc(secretFilter)}"><span class="hint">${filtered.length} of ${payload.secrets.length} shown</span></div>${content || '<div class="banner">No credentials match this filter.</div>'}<div id="secretNotice" class="notice"></div>`;
 }
 
 function integrationStatus(id) { const check = doctorCheck(id); return check ? status(check.status) : status("CHECKING"); }
@@ -232,6 +256,7 @@ function bind() {
   document.querySelectorAll("[data-list]").forEach((element) => { element.onchange = () => { const path = element.dataset.list; const values = [...document.querySelectorAll(`[data-list="${CSS.escape(path)}"]:checked`)].map((input) => input.value); if (!values.length) { element.checked = true; showToast("Keep at least one option selected."); return; } set(draft, path, values); render(); }; });
   document.querySelectorAll("input[name=preset]").forEach((element) => { element.onchange = () => { set(draft, "ai.preset", element.value); render(); }; });
   document.querySelectorAll(".secret-save").forEach((button) => { button.onclick = () => saveSecret(button.dataset.secret); });
+  document.querySelectorAll("[data-jump-secret]").forEach((button) => { button.onclick = () => { const node = document.getElementById(`secret-${button.dataset.jumpSecret.replaceAll(".", "-")}`); if (node) { node.scrollIntoView({ behavior: "smooth", block: "center" }); node.querySelector("input")?.focus(); } }; });
   document.querySelectorAll(".secret-delete").forEach((button) => { button.onclick = () => deleteSecret(button.dataset.secret); });
   document.querySelectorAll(".secret-test").forEach((button) => { button.onclick = () => testSecret(button.dataset.secret, false); });
   document.querySelectorAll(".secret-online").forEach((button) => { button.onclick = () => testSecret(button.dataset.secret, true); });

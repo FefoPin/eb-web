@@ -13,8 +13,8 @@ const BALANCED_QA_MODELS = Object.freeze({
 });
 
 const BALANCED_ROLES = Object.freeze({
-  generalFast: { glm: "glm-5.2", anthropic: "claude-haiku-4-5-20251001", openai: "gpt-4o-mini", gemini: "gemini-1.5-flash" },
-  generalStrong: { anthropic: "claude-sonnet-5", openai: "gpt-4o", gemini: "gemini-1.5-pro" },
+  generalFast: { glm: "glm-5.2", anthropic: "claude-haiku-4-5-20251001", openai: "gpt-4o-mini", gemini: "gemini-3.1-flash-lite" },
+  generalStrong: { anthropic: "claude-sonnet-5", openai: "gpt-4o", gemini: "gemini-3.5-flash" },
   meetingQa: { tier: "adaptive", ...BALANCED_QA_MODELS },
   meetingSummary: { tier: "adaptive" },
   meetingTitle: { tier: "fast" },

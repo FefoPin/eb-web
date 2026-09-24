@@ -923,8 +923,8 @@ const EVEN_AI_DEFAULTS = Object.freeze({
   notebooklm_deep_timeout_ms: 28000,
   fast_llm_timeout_ms: 8000,
   complex_llm_timeout_ms: 20000,
-  fast_model: { glm: "glm-5.2", anthropic: "claude-haiku-4-5-20251001", openai: "gpt-4o-mini", gemini: "gemini-1.5-flash" },
-  complex_model: { anthropic: "claude-sonnet-5", openai: "gpt-4o", gemini: "gemini-1.5-pro" },
+  fast_model: { glm: "glm-5.2", anthropic: "claude-haiku-4-5-20251001", openai: "gpt-4o-mini", gemini: "gemini-3.1-flash-lite" },
+  complex_model: { anthropic: "claude-sonnet-5", openai: "gpt-4o", gemini: "gemini-3.5-flash" },
   deep_answer_triggers: "\\b(aprofund|analise profunda|análise profunda|resposta detalhada|em detalhes|deep dive|explique detalhadamente|raciocine)\\b",
   complex_question_min_chars: 220,
   allow_even_ai_fallback: true,
@@ -1100,7 +1100,7 @@ async function callLlm(query, context, manifestText, targetLang = "pt") {
     console.error("provider failed: openai, reason: missing_key");
   }
 
-  const geminiModel = process.env.G2_GEMINI_MODEL?.trim() || "gemini-1.5-flash";
+  const geminiModel = process.env.G2_GEMINI_MODEL?.trim() || "gemini-3.1-flash-lite";
   if (geminiKey) {
     const answer = await executeLlmCall("gemini", async () => {
       const res = await postRequest(`https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${geminiKey}`, {}, {
@@ -1199,7 +1199,7 @@ async function generateText(systemPrompt, userPrompt, options = {}) {
   const modelOverrides = options.modelOverrides || {};
   const anthropicModel = modelOverrides.anthropic || HAIKU_MODEL;
   const openaiModel = modelOverrides.openai || "gpt-4o-mini";
-  const geminiModel = modelOverrides.gemini || "gemini-1.5-flash";
+  const geminiModel = modelOverrides.gemini || "gemini-3.1-flash-lite";
   const glmModel = modelOverrides.glm || GLM_MODEL;
   const glmKey = getApiKey("glm");
   const anthropicKey = getApiKey("anthropic");

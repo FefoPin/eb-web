@@ -2100,7 +2100,7 @@ function createServer(options = {}) {
       return;
     }
 
-    if (req.method === "GET" && ["/v1/configuration", "/v1/configuration/app.css", "/v1/configuration/app.js", "/v1/configuration/guide.md"].includes(url.pathname)) {
+    if (req.method === "GET" && ["/v1/configuration", "/v1/configuration/app.css", "/v1/configuration/app.js", "/v1/configuration/guide.md", "/v1/configuration/secret-guides.js"].includes(url.pathname)) {
       if (!isLoopbackAddress(req.socket?.remoteAddress) || !sameOriginOrCli(req)) {
         return sendJson(res, 403, { ok: false, error: "Configuration is available only from the local Even Brain UI." });
       }
@@ -2112,6 +2112,12 @@ function createServer(options = {}) {
           "x-content-type-options": "nosniff",
         });
         res.end(fs.readFileSync(path.join(PROJECT_ROOT, "EVEN_BRAIN_NEW_VERSION_GUIDE.md")));
+        return;
+      }
+      // What each credential is for, whether it is free, and where to create it.
+      if (url.pathname.endsWith("/secret-guides.js")) {
+        res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+        res.end(fs.readFileSync(path.join(__dirname, "config", "secret_guides.js")));
         return;
       }
       if (url.pathname.endsWith("app.css") || url.pathname.endsWith("app.js")) {
@@ -2704,6 +2710,34 @@ function createServer(options = {}) {
           suggestion: strategy === "general_hints" ? interviewDetector.current(meetingSession.sessionId) : null,
         },
       }));
+    }
+    // EB-Glasses simulator. The browser runs the SAME display engine that is
+    // compiled into the glasses app (.ehpk): mobile_g2_display_core.cjs and its
+    // one dependency, read from disk on every request, so the simulator can
+    // never fall behind the glasses again (the old cockpit simulator stayed on
+    // the frozen four-page g2_display_core.cjs while the app moved to 0.12.x).
+    if (req.method === "GET" && url.pathname === "/v1/g2/glasses") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      return res.end(fs.readFileSync(path.join(__dirname, "g2_glasses_simulator.html"), "utf8"));
+    }
+    if (req.method === "GET" && url.pathname === "/v1/g2/glasses-core.js") {
+      const read = (name) => fs.readFileSync(path.join(__dirname, name), "utf8");
+      const stat = (name) => fs.statSync(path.join(__dirname, name)).mtime.toISOString();
+      let appVersion = null;
+      try { appVersion = JSON.parse(read(path.join("meeting-hub-app", "app.json"))).version || null; } catch {}
+      const wrap = (name, body) => `modules[${JSON.stringify(name)}] = function (module, exports, require) {\n${body}\n};\n`;
+      const bundle = [
+        "(function () {",
+        "const modules = {}; const cache = {};",
+        "function load(name) { const key = name.replace(/^\\.\\//, ''); if (cache[key]) return cache[key].exports; const module = { exports: {} }; cache[key] = module; modules[key](module, module.exports, load); return module.exports; }",
+        wrap("mobile_text_safety.cjs", read("mobile_text_safety.cjs")),
+        wrap("mobile_g2_display_core.cjs", read("mobile_g2_display_core.cjs")),
+        "window.EBGlassesCore = load('mobile_g2_display_core.cjs');",
+        `window.EBGlassesCoreInfo = ${JSON.stringify({ appVersion, coreModifiedAt: stat("mobile_g2_display_core.cjs") })};`,
+        "}());",
+      ].join("\n");
+      res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
+      return res.end(bundle);
     }
     // "How does this screen get its data?" — one flow per menu, with the live
     // state of every source that can break (expired logins, failed syncs).

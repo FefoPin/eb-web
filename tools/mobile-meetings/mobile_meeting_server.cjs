@@ -158,7 +158,7 @@ function logFactMismatch(question, title) {
 const FAST_MODELS = Object.freeze({
   anthropic: process.env.MOBILE_MEETING_FAST_ANTHROPIC_MODEL || "claude-haiku-4-5-20251001",
   openai: process.env.MOBILE_MEETING_FAST_OPENAI_MODEL || "gpt-4o-mini",
-  gemini: process.env.MOBILE_MEETING_FAST_GEMINI_MODEL || "gemini-1.5-flash",
+  gemini: process.env.MOBILE_MEETING_FAST_GEMINI_MODEL || "gemini-3.1-flash-lite",
 });
 const STRONG_MODELS = Object.freeze({
   anthropic: process.env.MOBILE_MEETING_STRONG_ANTHROPIC_MODEL || "claude-sonnet-4-5-20250929",

@@ -845,6 +845,13 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
 
 <!-- ══════════ G2 SIMULATOR ══════════ -->
 <sc-if value="{{ showG2Simulator }}" hint-placeholder-val="{{ false }}">
+<!-- The EB-Glasses simulator: the glasses app's own display engine
+     (mobile_g2_display_core.cjs, compiled into the .ehpk) with the phone's
+     data, so it shows what the glasses show today. The old four-page
+     simulator below stays available, folded, for the legacy contract. -->
+<div style="padding:8px 14px 10px;height:calc(100vh - 104px);box-sizing:border-box;display:flex;flex-direction:column;gap:8px">
+  <iframe title="EB-Glasses simulator" src="/v1/g2/glasses?embed=1" style="flex:1;width:100%;border:1px solid rgba(39,224,138,.28);border-radius:12px;background:#070a09"></iframe>
+  <details style="color:#7d8a83;font-size:12px"><summary style="cursor:pointer">Simulador antigo (4 páginas, contrato congelado)</summary>
 <div style="padding:16px 20px 90px;max-width:1180px;margin:0 auto">
   <div class="g2-simulator-shell">
     <div class="card" style="background:#0d1210;border:1px solid rgba(255,255,255,.07);border-radius:12px;padding:16px">
@@ -941,6 +948,8 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
       </div>
     </div>
   </div>
+</div>
+  </details>
 </div>
 </sc-if>
 

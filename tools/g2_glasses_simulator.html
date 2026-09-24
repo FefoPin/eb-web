@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulador EB-Glasses</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/v1/meeting/theme.css">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { background: var(--background); color: var(--foreground); font-family: var(--font-sans); padding: 14px 18px 24px; }
+  body.embed { padding: 12px 14px; }
+  header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+  header h1 { font-size: 17px; font-weight: 600; }
+  .meta { font-size: 12px; color: var(--subtle-foreground); font-family: var(--font-mono); }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
+  @media (max-width: 1000px) { .layout { grid-template-columns: 1fr; } }
+
+  /* The lens: 576 x 288 logical pixels, scaled to fit, monochrome green. */
+  .lens-wrap { background: #030504; border: 1px solid var(--border-strong); border-radius: 18px; padding: 18px; }
+  .lens-frame { position: relative; width: 100%; aspect-ratio: 2 / 1; }
+  .lens { position: absolute; left: 0; top: 0; width: 576px; height: 288px; transform-origin: 0 0; background: #000; border-radius: 6px; overflow: hidden;
+    font-family: "Segoe UI", system-ui, sans-serif; font-size: 21px; line-height: 31px; }
+  .box { position: absolute; white-space: pre-wrap; overflow: hidden; padding: 0 8px; }
+  .box.status { border-bottom: 1px solid rgba(60,255,120,.25); }
+  .box.footer { border-top: 1px solid rgba(60,255,120,.18); font-size: 17px; line-height: 26px; }
+  .box.timer { text-align: right; }
+  .menu { position: absolute; inset: 20px 90px; background: rgba(0,0,0,.94); border: 1px solid rgba(60,255,120,.7); border-radius: 8px; padding: 8px 12px; }
+  .menu div { padding: 0 8px; border-radius: 4px; }
+  .menu div.sel { background: rgba(60,255,120,.18); }
+
+  .controls { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+  .controls button, .side button { font: inherit; font-size: 13px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--panel); color: var(--foreground); cursor: pointer; }
+  .controls button:hover, .side button:hover { border-color: var(--primary-muted); }
+  .controls .hint, .note { font-size: 12px; color: var(--subtle-foreground); }
+  .side { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+  .side h2 { font-size: 14px; }
+  .side label { font-size: 12.5px; color: var(--muted-foreground); display: flex; gap: 6px; align-items: center; }
+  .side input[type=text], .side select { font: inherit; font-size: 13px; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--background); color: var(--foreground); width: 100%; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .toast { font-size: 12.5px; padding: 8px 10px; border-radius: 8px; background: rgba(136,164,230,0.08); border: 1px solid rgba(136,164,230,0.25); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  td { padding: 4px 0; border-bottom: 1px solid var(--border); }
+  td:last-child { text-align: right; font-family: var(--font-mono); overflow-wrap: anywhere; padding-left: 8px; }
+  td:first-child { color: var(--muted-foreground); }
+</style>
+</head>
+<body>
+<!-- EB-Glasses simulator: the glasses app's own display engine
+     (mobile_g2_display_core.cjs, the file compiled into the .ehpk) running in
+     the browser against the same endpoints the phone uses. Anything the
+     glasses show, this shows; when the engine changes, this changes with it. -->
+<header>
+  <h1 id="title">Simulador EB-Glasses</h1>
+  <span class="meta" id="version"></span>
+</header>
+
+<div class="layout">
+  <div>
+    <div class="lens-wrap">
+      <div class="lens-frame" id="frame"><div class="lens" id="lens" role="img" aria-live="polite"></div></div>
+    </div>
+    <div class="controls">
+      <button data-g="scroll_up" title="↑">↑ <span data-t="up"></span></button>
+      <button data-g="scroll_down" title="↓">↓ <span data-t="down"></span></button>
+      <button data-g="tap" title="Enter">● <span data-t="tap"></span></button>
+      <button data-g="double" title="Esc / Backspace">●● <span data-t="double"></span></button>
+      <button id="holdBtn" title="M">⏺ <span data-t="hold"></span></button>
+      <span class="hint" data-t="keys"></span>
+    </div>
+  </div>
+
+  <aside class="side">
+    <div class="toast" id="toast" hidden></div>
+    <h2 data-t="searchTitle"></h2>
+    <p class="note" data-t="searchNote"></p>
+    <div class="row">
+      <input type="text" id="question" autocomplete="off">
+      <button id="ask" data-t="ask"></button>
+    </div>
+
+    <h2 data-t="meetingTitle"></h2>
+    <p class="note" data-t="meetingNote"></p>
+    <div class="row">
+      <button id="demoStart" data-t="demoStart"></button>
+      <button id="demoHint" data-t="demoHint"></button>
+      <button id="demoStop" data-t="demoStop"></button>
+    </div>
+    <label><span data-t="demoMode"></span>
+      <select id="demoMode"><option value="conversation">Conversation</option><option value="interview">Interview — Candidate</option><option value="interviewer">Interview — Interviewer</option></select>
+    </label>
+
+    <h2 data-t="stateTitle"></h2>
+    <table id="stateTable"></table>
+    <p class="note" data-t="dataNote"></p>
+    <button id="reload" data-t="reload"></button>
+  </aside>
+</div>
+
+<script src="/v1/g2/glasses-core.js"></script>
+<script src="/v1/instance-badge.js" defer></script>
+<script>
+(() => {
+  "use strict";
+  const core = window.EBGlassesCore;
+  const info = window.EBGlassesCoreInfo || {};
+  if (new URLSearchParams(location.search).get("embed") === "1") document.body.classList.add("embed");
+
+  const TEXT = {
+    pt: { title: "Simulador EB-Glasses", up: "Deslizar p/ cima", down: "Deslizar p/ baixo", tap: "Toque", double: "Toque duplo (voltar)", hold: "Segurar (menu)",
+      keys: "Teclado: ↑ ↓ Enter Esc M", searchTitle: "Pesquisar (no lugar da voz)", searchNote: "Nos óculos você fala; aqui você digita. A resposta vem do mesmo servidor e aparece na lente.",
+      ask: "Perguntar", meetingTitle: "Reunião nos óculos (demonstração)", meetingNote: "O microfone dos óculos não existe aqui: isto só simula a reunião para você ver as telas Focus/Wide, o menu e as respostas.",
+      demoStart: "Simular reunião", demoHint: "Simular resposta do Copilot", demoStop: "Encerrar", demoMode: "Modo",
+      stateTitle: "O que o óculos está mostrando", dataNote: "Dados reais: /v1/today, /v1/mobile/sumexamples, /v1/brain/workout e /v1/system/health — os mesmos do celular. Atualiza a cada minuto.",
+      reload: "Atualizar dados agora", page: "Página", route: "Tela", layout: "Layout", data: "Dados", version: "versão do app", core: "motor atualizado em",
+      notSimulated: "Isto abre algo no celular — no simulador não há celular.", exit: "Nos óculos isto fecha o app. Aqui voltamos ao início.", searching: "Pesquisando…" },
+    en: { title: "EB-Glasses simulator", up: "Swipe up", down: "Swipe down", tap: "Tap", double: "Double tap (back)", hold: "Hold (menu)",
+      keys: "Keyboard: ↑ ↓ Enter Esc M", searchTitle: "Search (instead of voice)", searchNote: "On the glasses you speak; here you type. The answer comes from the same server and shows on the lens.",
+      ask: "Ask", meetingTitle: "Meeting on the glasses (demo)", meetingNote: "There is no glasses microphone here: this only simulates a meeting so you can see the Focus/Wide screens, the menu and answers.",
+      demoStart: "Simulate meeting", demoHint: "Simulate Copilot answer", demoStop: "Finish", demoMode: "Mode",
+      stateTitle: "What the glasses show", dataNote: "Real data: /v1/today, /v1/mobile/sumexamples, /v1/brain/workout and /v1/system/health — the phone's own. Refreshes every minute.",
+      reload: "Refresh data now", page: "Page", route: "Screen", layout: "Layout", data: "Data", version: "app version", core: "engine updated",
+      notSimulated: "This opens something on the phone — there is no phone in the simulator.", exit: "On the glasses this closes the app. Here we go back to the start.", searching: "Searching…" },
+    fr: { title: "Simulateur EB-Glasses", up: "Glisser vers le haut", down: "Glisser vers le bas", tap: "Toucher", double: "Double toucher (retour)", hold: "Maintenir (menu)",
+      keys: "Clavier : ↑ ↓ Entrée Échap M", searchTitle: "Recherche (au lieu de la voix)", searchNote: "Sur les lunettes vous parlez ; ici vous tapez. La réponse vient du même serveur.",
+      ask: "Demander", meetingTitle: "Réunion sur les lunettes (démo)", meetingNote: "Pas de micro des lunettes ici : cela simule une réunion pour voir les écrans Focus/Wide, le menu et les réponses.",
+      demoStart: "Simuler une réunion", demoHint: "Simuler une réponse du Copilot", demoStop: "Terminer", demoMode: "Mode",
+      stateTitle: "Ce que montrent les lunettes", dataNote: "Données réelles : /v1/today, /v1/mobile/sumexamples, /v1/brain/workout et /v1/system/health — celles du téléphone. Mise à jour chaque minute.",
+      reload: "Actualiser maintenant", page: "Page", route: "Écran", layout: "Disposition", data: "Données", version: "version de l’app", core: "moteur mis à jour",
+      notSimulated: "Ceci ouvre quelque chose sur le téléphone — pas de téléphone dans le simulateur.", exit: "Sur les lunettes cela ferme l’app. Ici on revient au début.", searching: "Recherche…" },
+  };
+  let lang = "pt";
+  const T = (key) => (TEXT[lang] || TEXT.pt)[key] || key;
+
+  let state = core.defaultState();
+  let data = { today: null, sumexamples: null, workouts: null, system: null, loadedAt: null };
+  let menu = null; // { items, index }
+  let demo = null;  // simulated mobile meeting
+  let displayMode = "focus";
+  let transcriptVisible = false;
+
+  function context() {
+    const today = data.today || { nextMeeting: null, meetingsToday: { items: [] } };
+    const items = Array.isArray(today.meetingsToday?.items) ? today.meetingsToday.items : [];
+    const next = today.nextMeeting;
+    const key = (m) => [m?.id, m?.date, m?.startTime || m?.start_time, m?.title].filter(Boolean).join("|");
+    const calendar = next && !items.some((m) => key(m) === key(next)) ? [next, ...items] : items;
+    return {
+      today, dateKey: today.dateKey || "", calendarEvents: calendar,
+      meetingListLabel: next?.date === today.dateKey ? "Today" : "Upcoming",
+      conversationsSummary: data.sumexamples || { day: { total: 0, projects: [] }, week: { total: 0, projects: [] } },
+      summaryHealth: data.sumexamples ? "ok" : "no_data",
+      summaryStatusLine: "",
+      workoutPlan: data.workouts || { workouts: [] },
+      todayWorkout: today.workoutPreview || null,
+      systemHealth: data.system || { status: "unknown", services: [] },
+      connectionPresence: "connected",
+      recording: Boolean(demo),
+      mobileMeeting: demo ? { ...demo, elapsedMs: demo.status === "paused" ? demo.elapsedMs : demo.elapsedMs + (Date.now() - demo.tickAt) } : null,
+      mobileMeetingRecent: [], mobileMeetingConnection: "online",
+      mobileMeetingMicRequested: Boolean(demo), mobileMeetingMicConfirmed: Boolean(demo), mobileMeetingAudioUnsent: 0,
+      mobileMeetingDisplayMode: displayMode, mobileMeetingTranscriptVisible: transcriptVisible,
+      transientStatus: null, mobileMeetingStarting: false, mobileMeetingStartingMode: "conversation", mobileMeetingError: "",
+      nowMs: Date.now(),
+    };
+  }
+
+  // Monochrome 16-level green, as on the lens.
+  const shade = (index) => `rgba(60, 255, 120, ${Math.max(0.25, Math.min(1, (Number(index) || 13) / 15))})`;
+
+  function paint() {
+    const r = core.renderG2Display(state, context());
+    const lens = document.getElementById("lens");
+    lens.replaceChildren();
+    const L = r.layout || {};
+    const roles = r.colorRoles || { text: 13, accent: 15, muted: 7 };
+    const place = (cls, box, text, color) => {
+      if (!box || !text) return;
+      const div = document.createElement("div");
+      div.className = `box ${cls}`;
+      Object.assign(div.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.width}px`, height: `${box.height}px`, color });
+      div.textContent = text;
+      lens.appendChild(div);
+    };
+    const c = r.containers || {};
+    if (L.showStatus !== false) place("status", L.status, c[3] || r.header, shade(roles.accent));
+    place("body", L.body, c[1] || r.body, shade(roles.text));
+    if (L.showFooter !== false) place("footer", L.footer || { x: 0, y: 250, width: 576, height: 38 }, c[2] || r.footer, shade(roles.muted));
+    if (L.timer && r.timer) place("timer", L.timer, r.timer, shade(roles.accent));
+    if (menu) {
+      const box = document.createElement("div");
+      box.className = "menu";
+      menu.items.forEach((item, index) => {
+        const row = document.createElement("div");
+        row.textContent = item.name;
+        row.style.color = shade(roles.text);
+        if (index === menu.index) row.className = "sel";
+        box.appendChild(row);
+      });
+      lens.appendChild(box);
+    }
+    fit();
+    renderState(r);
+  }
+
+  function fit() {
+    const frame = document.getElementById("frame");
+    const lens = document.getElementById("lens");
+    lens.style.transform = `scale(${frame.clientWidth / 576})`;
+  }
+
+  function renderState(r) {
+    const table = document.getElementById("stateTable");
+    table.replaceChildren();
+    const rows = [
+      [T("page"), `${(r.page?.index ?? 0) + 1}/5 · ${r.page?.title || ""}`],
+      [T("route"), r.page?.route || state.route],
+      [T("layout"), r.presentationMode || r.layout?.mode || "—"],
+      [T("data"), data.loadedAt ? new Date(data.loadedAt).toLocaleTimeString() : "…"],
+    ];
+    for (const [k, v] of rows) {
+      const tr = document.createElement("tr");
+      const a = document.createElement("td"); a.textContent = k;
+      const b = document.createElement("td"); b.textContent = v;
+      tr.append(a, b); table.appendChild(tr);
+    }
+  }
+
+  function toast(text) {
+    const el = document.getElementById("toast");
+    el.textContent = text; el.hidden = !text;
+    clearTimeout(toast.timer);
+    if (text) toast.timer = setTimeout(() => { el.hidden = true; }, 6000);
+  }
+
+  async function effect(e) {
+    if (!e) return;
+    switch (e.type) {
+      case "voice_start": document.getElementById("question").focus(); toast(T("searchNote")); break;
+      case "voice_send": ask(); break;
+      case "voice_cancel": case "search_reset": state = core.normalizeState({ ...state, searchStatus: "idle", lastSearchAnswer: "", lastSearchQuestion: "" }); break;
+      case "mobile_meeting_start": startDemo(e.mode); break;
+      case "mobile_meeting_start_cancel": demo = null; break;
+      case "mobile_meeting_display_mode": displayMode = e.mode === "wide" ? "wide" : "focus"; break;
+      case "mobile_meeting_transcript_display": transcriptVisible = e.visible === true; break;
+      case "mobile_meeting_command": meetingCommand(e); break;
+      case "open_phone_answer": case "open_phone_service": toast(T("notSimulated")); break;
+      case "exit_app": state = core.defaultState(); toast(T("exit")); break;
+      default: break;
+    }
+  }
+
+  function gesture(name) {
+    if (menu) {
+      if (name === "scroll_up") menu.index = Math.max(0, menu.index - 1);
+      else if (name === "scroll_down") menu.index = Math.min(menu.items.length - 1, menu.index + 1);
+      else if (name === "double") menu = null;
+      else if (name === "tap") {
+        const item = menu.items[menu.index];
+        menu = null;
+        const result = core.reduceMenuSelection(state, item.id, context());
+        if (result.handled) { state = result.state; effect(result.effect); }
+      }
+      paint();
+      return;
+    }
+    const reduced = core.reduceGesture(state, name, context());
+    state = reduced.state;
+    effect(reduced.effect);
+    paint();
+  }
+
+  function hold() {
+    const items = (core.contextualMenu(state, context()).items || []);
+    menu = items.length ? { items, index: 0 } : null;
+    paint();
+  }
+
+  async function ask() {
+    const question = document.getElementById("question").value.trim();
+    if (!question) return;
+    state = core.normalizeState({ ...state, route: "search", activePage: core.PAGE_INDEX.search, searchStatus: "stopping" });
+    toast(T("searching"));
+    paint();
+    try {
+      const response = await fetch("/v1/brain/search", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }) });
+      const result = await response.json();
+      const requestId = (state.searchRequestId || 0) + 1;
+      state = core.applySearchResult({ ...state, searchRequestId: requestId }, { ...result, question, answer: result.response }, requestId);
+      state = core.normalizeState({ ...state, lastSearchAnswer: result.response || result.answer || "", lastSearchQuestion: question, lastSearchShortAnswer: result.shortAnswer || "", lastSearchSources: result.sources || [], lastSearchRelated: result.relatedAsks || [] });
+      toast("");
+    } catch (error) {
+      toast(String(error.message || error));
+    }
+    paint();
+  }
+
+  function startDemo(mode) {
+    const chosen = ["conversation", "interview", "interviewer"].includes(mode) ? mode : document.getElementById("demoMode").value;
+    demo = {
+      id: "simulator_demo", title: "Demo", status: "live", mode: chosen, language: "auto", detectedLanguage: lang === "fr" ? "fr" : lang === "en" ? "en" : "pt",
+      elapsedMs: 0, tickAt: Date.now(), prepNotes: "", audio: { source: "g2-glasses" },
+      transcript: [
+        { text: ({ pt: "Vamos revisar o cronograma da entrega.", en: "Let’s review the delivery schedule.", fr: "Revoyons le calendrier de livraison." })[lang], elapsedMs: 4000 },
+        { text: ({ pt: "Qual é o maior risco para o prazo?", en: "What is the biggest risk to the deadline?", fr: "Quel est le plus grand risque pour l’échéance ?" })[lang], elapsedMs: 9000 },
+      ],
+      activePartial: "",
+    };
+    state = core.normalizeState({ ...state, route: "mobile_meetings", activePage: core.PAGE_INDEX.mobile_meetings, history: [] });
+  }
+
+  function demoHint() {
+    if (!demo) startDemo();
+    const interviewer = demo.mode === "interviewer";
+    demo.currentHint = {
+      answer: interviewer
+        ? ({ pt: "O que você fez pessoalmente para reduzir esse risco?", en: "What did you personally do to reduce that risk?", fr: "Qu’avez-vous fait personnellement pour réduire ce risque ?" })[lang]
+        : ({ pt: "O maior risco é a integração de pagamentos; propus testar em paralelo.", en: "The biggest risk is the payments integration; I proposed testing in parallel.", fr: "Le plus grand risque est l’intégration des paiements ; j’ai proposé de tester en parallèle." })[lang],
+      keyPoints: [({ pt: "Dependência externa", en: "External dependency", fr: "Dépendance externe" })[lang], ({ pt: "Teste em paralelo", en: "Parallel testing", fr: "Tests en parallèle" })[lang]],
+      kind: interviewer ? "interviewer_question" : demo.mode === "interview" ? "candidate_answer" : undefined,
+      expiresAt: new Date(Date.now() + 120000).toISOString(),
+    };
+    state = core.normalizeState({ ...state, route: "mobile_meetings", activePage: core.PAGE_INDEX.mobile_meetings, history: [] });
+    paint();
+  }
+
+  function meetingCommand(e) {
+    if (!demo) return;
+    const action = String(e.action || "");
+    if (action === "finish") demo = null;
+    else if (action === "pause") { demo.elapsedMs += Date.now() - demo.tickAt; demo.status = "paused"; }
+    else if (action === "resume") { demo.tickAt = Date.now(); demo.status = "live"; }
+    else if (action === "mode" && e.mode) demo.mode = e.mode;
+    else if (action === "language" && e.language) demo.language = e.language;
+    else if (action === "answer" || action === "interview_hint" || action === "interviewer_hint") demoHint();
+  }
+
+  async function load() {
+    const profile = state.workoutProfileSelected === "secondary" ? "secondary" : "primary";
+    const get = (url) => fetch(url, { cache: "no-store" }).then((r) => r.json()).catch(() => null);
+    const [today, sumexamples, workouts, system, ui] = await Promise.all([
+      get(`/v1/today?profile=${profile}`), get("/v1/mobile/sumexamples"), get(`/v1/brain/workout?profile=${profile}`), get("/v1/system/health"), get("/v1/settings/ui"),
+    ]);
+    if (today && today.meetingsToday) data.today = today;
+    if (sumexamples && sumexamples.day && sumexamples.week) data.sumexamples = sumexamples;
+    const plan = workouts && (workouts.plan || workouts);
+    if (plan && Array.isArray(plan.workouts)) data.workouts = plan;
+    if (system && Array.isArray(system.services)) data.system = system;
+    data.loadedAt = Date.now();
+    if (ui && ui.language && TEXT[ui.language]) { lang = ui.language; applyText(); }
+    paint();
+  }
+
+  function applyText() {
+    document.documentElement.lang = { pt: "pt-BR", en: "en", fr: "fr" }[lang];
+    document.getElementById("title").textContent = T("title");
+    document.title = T("title");
+    document.querySelectorAll("[data-t]").forEach((el) => { el.textContent = T(el.dataset.t); });
+    document.getElementById("question").placeholder = T("searchTitle");
+    document.getElementById("version").textContent = [info.appVersion ? `${T("version")} ${info.appVersion}` : "", info.coreModifiedAt ? `${T("core")} ${new Date(info.coreModifiedAt).toLocaleString()}` : ""].filter(Boolean).join(" · ");
+  }
+
+  document.querySelectorAll("[data-g]").forEach((b) => b.addEventListener("click", () => gesture(b.dataset.g)));
+  document.getElementById("holdBtn").addEventListener("click", hold);
+  document.getElementById("ask").addEventListener("click", ask);
+  document.getElementById("question").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); ask(); } });
+  document.getElementById("demoStart").addEventListener("click", () => { startDemo(); paint(); });
+  document.getElementById("demoHint").addEventListener("click", demoHint);
+  document.getElementById("demoStop").addEventListener("click", () => { demo = null; paint(); });
+  document.getElementById("reload").addEventListener("click", load);
+  document.addEventListener("keydown", (e) => {
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return;
+    const map = { ArrowUp: "scroll_up", ArrowDown: "scroll_down", Enter: "tap", " ": "tap", Escape: "double", Backspace: "double" };
+    if (map[e.key]) { e.preventDefault(); gesture(map[e.key]); }
+    else if (e.key === "m" || e.key === "M") hold();
+  });
+  window.addEventListener("resize", fit);
+  window.addEventListener("message", (event) => {
+    if (event.origin === location.origin && event.data && event.data.type === "eb-ui-language") load();
+  });
+
+  applyText();
+  paint();
+  load();
+  setInterval(() => { if (document.visibilityState === "visible") load(); }, 60000);
+  // The meeting timer on the lens ticks like the real one.
+  setInterval(() => { if (demo && demo.status === "live" && document.visibilityState === "visible") paint(); }, 1000);
+})();
+</script>
+</body>
+</html>
