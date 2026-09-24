@@ -18,8 +18,9 @@ const path = require("node:path");
 // The SESSION_HAS_A_CEILING tests end a meeting for real, and the stop path
 // appends a row to the vault's _sessions.json. This suite already refuses to
 // depend on the developer's real accounts (synthetic keys below); it must not
-// write into their real vault either. See the note in
-// meeting_abandon_watchdog.test.js.
+// depend on — or write into — their real vault either. See the note in
+// meeting_abandon_watchdog.test.js: the checkout IS the vault, so without this
+// override a local `npm test` files empty meetings into the user's history.
 const TEST_VAULT = fs.mkdtempSync(path.join(os.tmpdir(), "even-ladder-vault-"));
 process.env.G2_KNOWLEDGE_VAULT = TEST_VAULT;
 process.on("exit", () => {

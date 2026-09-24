@@ -8,6 +8,20 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { searchPack } = require("./interview_prep_pack");
 
+// Used when the interviewer wrote no criteria for the role, so the model still
+// has a map of what an interview is supposed to cover.
+const DEFAULT_CRITERIA = [
+  "personal ownership vs team credit",
+  "measurable outcomes",
+  "requirements elicitation with stakeholders",
+  "turning requirements into specs, business rules, user stories, acceptance criteria",
+  "prioritisation and conflicting stakeholders",
+  "working in Agile delivery with developers and QA",
+  "technical fluency the role needs (data, SQL, APIs, tools)",
+  "a mistake or failure and what changed afterwards",
+  "motivation for this role and company",
+].join("; ");
+
 const DEFAULT_CONFIG = Object.freeze({
   enabled: true,
   language: "auto",
@@ -15,6 +29,7 @@ const DEFAULT_CONFIG = Object.freeze({
   target_role: "",
   company: "",
   evaluation_criteria: "",
+  planned_minutes: 45,
   self_speaker_id: null,
   hint_frequency: "balanced",
   g2: { text_width: "narrow" },
@@ -187,6 +202,10 @@ class InterviewerHints {
     this.pendingTimer = null;
     this.generation = 0;
     this.coveredSections = new Set();
+    this.sessionStartedAt = Date.now();
+    // Every question heard from the interviewer this session, so the model sees
+    // what is already covered instead of only the previous question.
+    this.askedQuestions = [];
   }
 
   profile() {
@@ -213,6 +232,9 @@ class InterviewerHints {
   enqueueFinal(text, sessionId, meta = {}) {
     if (!this.config.enabled || !String(text || "").trim()) return { queued: false };
     if (this.sessionId !== sessionId) { this.reset(); this.sessionId = sessionId; }
+    // A mode switch mid-meeting must not restart the interview clock.
+    const meetingStartedAt = Date.parse(meta.meetingStartedAt || "");
+    if (Number.isFinite(meetingStartedAt) && meetingStartedAt < this.sessionStartedAt) this.sessionStartedAt = meetingStartedAt;
     this.metrics.segmentsReceived += 1;
     const segment = {
       text: compact(text), speakerId: meta.speakerId ?? null,
@@ -225,6 +247,7 @@ class InterviewerHints {
     // treated as the interviewer's speech and statements as candidate answers.
     if (this.isSelfSpeech(segment.speakerId) || (!this.config.self_speaker_id && looksLikeQuestion(segment.text))) {
       this.lastQuestion = segment.text;
+      this.askedQuestions = [...this.askedQuestions, compact(segment.text, 200)].slice(-30);
       this.metrics.interviewerQuestionsObserved += 1;
       return { queued: false, reason: "interviewer_turn" };
     }
@@ -271,8 +294,32 @@ class InterviewerHints {
     };
   }
 
+  // Where in the interview we are, from elapsed time. The model cannot see the
+  // clock, and without it kept probing details while the interviewer was
+  // already wrapping up.
+  interviewPhase(now = Date.now()) {
+    const minutes = Math.max(0, (now - this.sessionStartedAt) / 60000);
+    const planned = Number(this.config.planned_minutes) > 0 ? Number(this.config.planned_minutes) : 45;
+    if (minutes < 4) return { minutes, phase: "opening" };
+    if (minutes >= planned - 8) return { minutes, phase: "closing" };
+    if (minutes >= planned * 0.55) return { minutes, phase: "scenario_and_role_fit" };
+    return { minutes, phase: "experience_deep_dive" };
+  }
+
+  // The last stretch of the conversation. Streaming STT delivers an answer in
+  // fragments; judging only the latest fragment produced questions about a
+  // half-sentence.
+  recentConversation(max = 1800) {
+    return this.segments.slice(-40).map((segment) => segment.text).join(" ").slice(-max);
+  }
+
   buildPrompt(answer, language, matches) {
     const langName = { pt: "Brazilian Portuguese", en: "English", fr: "French" }[language] || "English";
+    const { minutes, phase } = this.interviewPhase();
+    const alreadyAsked = [
+      ...this.askedQuestions.slice(-12),
+      ...this.hints.filter((hint) => hint.sessionId === this.sessionId).slice(0, 8).map((hint) => hint.primaryQuestion),
+    ].filter(Boolean);
     const evidence = matches.map((match) => match.excerpt || match.answer || match.question || "").filter(Boolean).join("\n").slice(0, 1800);
     return {
       system:
@@ -280,7 +327,14 @@ class InterviewerHints {
         `Suggest the single best next question after the candidate's latest answer. Write in ${langName}. ` +
         `Use candidateContext only as evidence; never invent employment, skills, dates, metrics, protected traits, or conclusions. ` +
         `Do not suggest discriminatory questions about age, health, family, religion, ethnicity, disability, pregnancy, nationality or other protected status. ` +
-        `Prefer a concrete follow-up that tests ownership, evidence, decisions, depth or role fit. Avoid repeating previousQuestion. ` +
+        `Prefer a concrete follow-up that tests ownership, evidence, decisions, depth or role fit. ` +
+        `How to choose: read recentConversation (the transcript is live and may be fragmented or missing words; never quiz the candidate on a garbled phrase, ask them to clarify instead). ` +
+        `If the answer was vague or said "we", ask what THEY personally did. If it had no outcome, ask for the result or a metric. ` +
+        `If it was solid, move on to an uncovered criterion from evaluationCriteria (or evaluationCriteriaFallback) instead of drilling further. ` +
+        `Never repeat or paraphrase anything in alreadyAsked. ` +
+        `Match interviewPhase: opening = warm and broad; experience_deep_dive = one concrete past situation (STAR); ` +
+        `scenario_and_role_fit = a short hypothetical tied to the role; closing = motivation, open doubts, or invite their questions. ` +
+        `The question must be speakable in one breath: one question, at most 25 words, open-ended, no preamble. ` +
         `Return strict JSON only: {"keyPoints":["beat 1","beat 2","beat 3"],"primaryQuestion":"complete question","optionalFollowUp":"optional second question or empty","reason":"short interviewer-only rationale","hintKind":"follow_up|experience_probe|technical|behavioral|clarification|evidence_probe|role_fit|closing"}. ` +
         `keyPoints must be exactly 3 short cue phrases (2-6 words each) naming what this question is probing, so the interviewer can grasp it at a glance without reading the whole hint.`,
       user: JSON.stringify({
@@ -288,7 +342,12 @@ class InterviewerHints {
         targetRole: this.config.target_role || "",
         company: this.config.company || "",
         evaluationCriteria: this.config.evaluation_criteria || "",
+        evaluationCriteriaFallback: this.config.evaluation_criteria ? "" : DEFAULT_CRITERIA,
+        interviewPhase: phase,
+        elapsedMinutes: Math.round(minutes),
         previousQuestion: this.lastQuestion,
+        alreadyAsked,
+        recentConversation: this.recentConversation(),
         candidateAnswer: answer,
         candidateContext: evidence || contextExcerpt(this.pack),
       }),

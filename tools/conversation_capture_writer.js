@@ -25,6 +25,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
+const { buildTranscript: budgetedTranscript } = require("./transcript_budget");
 
 const VAULT_ROOT = require("./runtime_paths").vaultRoot();
 
@@ -205,22 +206,16 @@ function buildTranscript(messages, providerLabel, limit = MAX_TRANSCRIPT_CHARS) 
     }
   }
   const roleLabel = { user: "Usuario", assistant: providerLabel, system: "Sistema", tool: "Tool" };
-  const lines = [];
-  let total = 0;
-  for (const message of messages) {
-    const text = (message.text || "").replace(/\s+/g, " ").trim();
-    if (!text) continue;
-    const line = `**${roleLabel[message.role] || message.role}:** ${text}`;
-    if (total + line.length > limit) {
-      const remaining = Math.max(0, limit - total);
-      if (remaining > 80) lines.push(`${line.slice(0, remaining)}...`);
-      lines.push("");
-      lines.push("> _Transcricao truncada. A captura completa permanece no historico local._");
-      break;
-    }
-    lines.push(line);
-    lines.push("");
-    total += line.length;
+  // Budget shared across the messages rather than spent first-come. Walking them
+  // in order against one pool and breaking at the first overflow meant a single
+  // pasted page in the question consumed everything and the answer never
+  // reached the file — see tools/transcript_budget.js.
+  const { lines, truncated } = budgetedTranscript(messages, {
+    limit,
+    label: (role) => roleLabel[role] || role,
+  });
+  if (truncated) {
+    lines.push("> _Transcricao encurtada. A captura completa permanece no historico local._");
   }
   return lines.join("\n").trim();
 }

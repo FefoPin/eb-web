@@ -59,6 +59,14 @@ em baixo, o Copilot sugere uma prioridade e uma pergunta para definir o respons�
   foco na transcrição ou no Copilot e deslocamento automático.
 - Início, pausa e finalização; diagnóstico de captura, áudio, transcrição,
   tradução, filas e estado dos provedores.
+- **Pipeline** ao vivo: um painel que sobe da parte de baixo e mostra cada
+  etapa — captura, filtro de voz, transcrição, filtros de texto, transcrição
+  guardada e Copilot — com cor por estado, fluxo animado, níveis do microfone
+  e do áudio remoto, mini-gráficos dos últimos 5 minutos, a linha do tempo
+  dos últimos 10 minutos com o provedor ativo, e os eventos de cada etapa.
+  Serve para perceber *onde* a transcrição travou enquanto a reunião decorre.
+- A interface da reunião segue o idioma escolhido no topo (português,
+  inglês ou francês), incluindo o Diagnóstico, o Histórico e o Pipeline.
 - Recuperação de interrupções e alternância entre provedores configurados,
   conforme a disponibilidade. Falhas de rede, limites ou falta de créditos
   ainda podem impedir o funcionamento.
@@ -90,6 +98,10 @@ reunião continuam a fazer parte do mesmo fluxo.
 
 Os resultados de IA devem ser revistos. O contexto orienta as sugestões,
 mas não constitui garantia de exatidão.
+
+Se uma **Conversa normal** se revelar uma entrevista, o Copilot propõe mudar
+de modo ("Sou o entrevistador" / "Sou o candidato"). É apenas uma sugestão: a
+mudança só acontece com o teu clique.
 
 ### 1. Conversa normal
 

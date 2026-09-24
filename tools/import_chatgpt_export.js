@@ -2,6 +2,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
+const { buildTranscript: budgetedTranscript } = require("./transcript_budget");
 
 const VAULT_ROOT = require("./runtime_paths").vaultRoot();
 const DEFAULT_SOURCE_DIR = path.join(VAULT_ROOT, "raw", "chat gpt export 2026");
@@ -143,22 +144,15 @@ function candidateLines(messages, expression, max = 8) {
 
 function buildTranscript(messages, limit = MAX_TRANSCRIPT_CHARS) {
   const roleLabel = { user: "Usuario", assistant: "ChatGPT", system: "Sistema", tool: "Tool" };
-  const lines = [];
-  let total = 0;
-  for (const message of messages) {
-    const text = message.text.replace(/\s+/g, " ").trim();
-    if (!text) continue;
-    const line = `**${roleLabel[message.role] || message.role}:** ${text}`;
-    if (total + line.length > limit) {
-      const remaining = Math.max(0, limit - total);
-      if (remaining > 80) lines.push(`${line.slice(0, remaining)}...`);
-      lines.push("");
-      lines.push("> _Transcricao truncada. A fonte completa permanece preservada no export bruto._");
-      break;
-    }
-    lines.push(line);
-    lines.push("");
-    total += line.length;
+  // Shared budget rather than first-come: see tools/transcript_budget.js. A
+  // pasted page in the question used to consume the whole limit and break the
+  // loop, leaving the answer out of the note entirely.
+  const { lines, truncated } = budgetedTranscript(messages, {
+    limit,
+    label: (role) => roleLabel[role] || role,
+  });
+  if (truncated) {
+    lines.push("> _Transcricao encurtada. A fonte completa permanece preservada no export bruto._");
   }
   return lines.join("\n").trim();
 }

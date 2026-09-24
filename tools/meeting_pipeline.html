@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pipeline</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/v1/meeting/theme.css">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { background: var(--background); color: var(--foreground); font-family: var(--font-sans); min-height: 100vh; padding: 14px 18px 24px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+  header h1 { font-size: 16px; font-weight: 600; }
+  header a { color: var(--muted-foreground); text-decoration: none; font-size: 13px; }
+  header a:hover { color: var(--foreground); }
+</style>
+</head>
+<body>
+<!-- Standalone copy of the Meeting Assistant's Pipeline sheet, for a second
+     monitor. Same renderer, same endpoint. -->
+<header>
+  <a href="/v1/meeting/dashboard" id="back">← Meeting Assistant</a>
+  <h1>Pipeline</h1>
+</header>
+<div id="pipeline"></div>
+<script src="/v1/meeting/pipeline/view.js"></script>
+<script>
+  const view = window.EBPipeline.mount(document.getElementById("pipeline"), {
+    onUpdate: (data) => {
+      document.documentElement.lang = { pt: "pt-BR", en: "en", fr: "fr" }[data.language] || "pt-BR";
+      document.getElementById("back").textContent = { pt: "← Assistente de reunião", en: "← Meeting Assistant", fr: "← Assistant de réunion" }[data.language] || "← Meeting Assistant";
+    },
+  });
+  view.start();
+</script>
+</body>
+</html>

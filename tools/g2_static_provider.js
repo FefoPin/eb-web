@@ -72,6 +72,13 @@ const { answerPersonQuestion } = require("./person_lookup");
 const { SpeakerRegistry, SpeakerTurnStabilizer, appendSpeakerSegment, formatSpeakerSegments, groupTokensBySpeaker, localizedSpeakerLabel, speakerLabelSet } = require("./speaker_diarization");
 const interviewPrepPack = require("./interview_prep_pack");
 const InterviewerHints = require("./interviewer_hints");
+const { InterviewDetector } = require("./interview_detector");
+const { PipelineMonitor } = require("./meeting_pipeline");
+const vaultAutosave = require("./vault_autosave");
+
+// In-memory, per-stage view of the meeting pipeline (see meeting_pipeline.js).
+// Declared before logEvent: every logged event also feeds it.
+const pipelineMonitor = new PipelineMonitor();
 
 const HOST = (process.env.G2_STATIC_HOST || "127.0.0.1").trim();
 const PORT = Number(process.env.G2_STATIC_PORT || "4010");
@@ -310,7 +317,9 @@ function logEvent(event) {
   // since 17 June and reached 10 MB; a log that size is one nobody greps, and
   // every diagnosis in this project so far has come from grepping it.
   // appendLine never throws — logging must not break the local provider.
-  logRotation.appendLine(LOG_FILE, JSON.stringify({ time: new Date().toISOString(), ...event }));
+  const entry = { time: new Date().toISOString(), ...event };
+  logRotation.appendLine(LOG_FILE, JSON.stringify(entry));
+  pipelineMonitor.record(entry);
 }
 
 // Who is allowed to read this API from a browser.
@@ -2673,7 +2682,44 @@ function createServer(options = {}) {
       return sendJson(res, 200, getMeetingStatus());
     }
 
+    // Pipeline view: which stage of the meeting is healthy, right now.
+    if (req.method === "GET" && url.pathname === "/v1/meeting/pipeline") {
+      const strategy = getMode(meetingSession.mode).assistanceStrategy;
+      return sendJson(res, 200, pipelineMonitor.snapshot({
+        language: readUiSettings().language,
+        recording: meetingSession.recording,
+        sessionId: meetingSession.sessionId,
+        startedAt: meetingSession.startedAt,
+        mode: meetingSession.mode || "conversation",
+        modeLabel: getMode(meetingSession.mode).label,
+        health: safeRun(() => computeMeetingHealth(), {}),
+        routing: safeRun(() => getSttRoutingStatus(), {}),
+        vad: safeRun(() => meetingVad.snapshot(), {}),
+        copilot: {
+          strategy,
+          outputs: pipelineMonitor.count("copilot_output"),
+          lastOutputAt: pipelineMonitor.lastAt("copilot_output"),
+          suggestion: strategy === "general_hints" ? interviewDetector.current(meetingSession.sessionId) : null,
+        },
+      }));
+    }
+    // Browser scripts for the Meeting Assistant: the Pipeline renderer and the
+    // page translator. Plain files next to this one, served as-is.
+    const meetingScripts = { "/v1/meeting/pipeline/view.js": "meeting_pipeline_view.js", "/v1/meeting/i18n.js": "meeting_i18n.js" };
+    if (req.method === "GET" && meetingScripts[url.pathname]) {
+      res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
+      return res.end(fs.readFileSync(path.join(__dirname, meetingScripts[url.pathname]), "utf8"));
+    }
+    if (req.method === "GET" && url.pathname === "/v1/meeting/pipeline/view") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      return res.end(fs.readFileSync(path.join(__dirname, "meeting_pipeline.html"), "utf8"));
+    }
     // IRIS modes: list available modes, or switch the active mode mid-session.
+    if (req.method === "POST" && url.pathname === "/v1/meeting/mode-suggestion/dismiss") {
+      interviewDetector.dismiss();
+      broadcastStatus();
+      return sendJson(res, 200, { ok: true });
+    }
     if (req.method === "GET" && url.pathname === "/v1/meeting/modes") {
       return sendJson(res, 200, { modes: listModes(), active: meetingSession.mode });
     }
@@ -2682,6 +2728,7 @@ function createServer(options = {}) {
       const resolved = meetingModeSettings.normalizeMode(body.mode);
       meetingSession.mode = resolved;
       meetingModeSettings.writeSettings(runtimePaths.vaultRoot(), { mode: resolved });
+      interviewDetector.dismiss();
       qaEngine.setMode(resolved);
       interviewState.lastHint = null;
       interviewState.lastHintAt = 0;
@@ -4439,12 +4486,23 @@ Retorne a resposta estruturada em seções markdown exatamente assim:` +
     //
     // Additive and read-only. New route, no existing response shape touched.
     if (req.method === "GET" && url.pathname === "/v1/diagnostics/runtime") {
+      // Anything this process require()s and would keep stale in memory. The
+      // list being short is not a safety margin: on 2026-09-21 this route
+      // reported "current" while the glasses displayed "Groq rejected the API
+      // key", a verdict provider_health.js had stopped producing hours earlier.
+      // A module missing from here is a module whose staleness nobody sees.
       const watched = [
         "g2_static_provider.js",
         "conversation_capture_summary.js",
         "knowledge_vault.js",
         "interview_copilot.js",
         "meeting_qa_engine.js",
+        "provider_health.js",
+        "calendar_manager.js",
+        "workout_manager.js",
+        "search_history.js",
+        "conversation_capture_writer.js",
+        "transcript_budget.js",
         "g2_display_core.cjs",
         "g2_transcript_state.cjs",
       ];
@@ -4793,7 +4851,11 @@ if (typeof languageRecheckTimer.unref === "function") languageRecheckTimer.unref
 // now OWNS the capture: spawns it, pipes all its output to a persistent log,
 // and auto-restarts it. Gated by G2_MEETING_SPAWN_CAPTURE so the GCP VM (which
 // has no audio) never tries this.
-const CAPTURE_LOG = path.join(os.homedir(), ".openclaw", "logs", "meeting-audio-capture.log");
+// Beside the provider log when an installation names its own log file, so a
+// second installation (a test copy of EB-Web) never writes into this one.
+const CAPTURE_LOG = process.env.G2_CAPTURE_LOG_FILE
+  || (process.env.G2_STATIC_LOG_FILE ? path.join(path.dirname(process.env.G2_STATIC_LOG_FILE), "meeting-audio-capture.log") : null)
+  || path.join(os.homedir(), ".openclaw", "logs", "meeting-audio-capture.log");
 const AUDIO_CAPTURE_SETTINGS_FILE = runtimePaths.vaultPath("99_Config", "even-brain-audio-capture.json");
 const captureState = {
   running: false,
@@ -5197,6 +5259,7 @@ function rememberPcmChunk(chunk, source = AUDIO_SOURCE_PC, meta = {}) {
     }
     if (gate.opened) logEvent({ event: "vad_speech_start", streamMs: Math.round(gate.streamMs), noiseFloor: Math.round(gate.noiseFloor || 0) });
     if (gate.closed) logEvent({ event: "vad_speech_end", streamMs: Math.round(gate.streamMs) });
+    if (gate.resumed) logEvent({ event: "vad_speech_resumed", streamMs: Math.round(gate.streamMs) });
   }
   lastAudioChunkAt = now;
   const packets = Math.max(1, Math.round(Number(meta.packets) || 1));
@@ -5670,6 +5733,7 @@ function getMeetingStatus() {
     meetingDisplay: meetingDisplayState(),
     mode: meetingSession.mode || "conversation",
     assistanceStrategy: getMode(meetingSession.mode).assistanceStrategy,
+    modeSuggestion: getMode(meetingSession.mode).assistanceStrategy === "general_hints" ? interviewDetector.current(meetingSession.sessionId) : null,
     meetingTitle: meetingSession.meetingTitle,
     calendarEvent: meetingSession.calendarEvent,
     attachments: meetingSession.attachments.map((att) => ({ name: att.name, chars: att.chars })),
@@ -5777,6 +5841,7 @@ function broadcastStatus() {
     language: meetingLanguageState.mode === "manual" ? meetingLanguageState.selectedLanguage : "auto",
     mode: meetingSession.mode || "conversation",
     assistanceStrategy: getMode(meetingSession.mode).assistanceStrategy,
+    modeSuggestion: getMode(meetingSession.mode).assistanceStrategy === "general_hints" ? interviewDetector.current(meetingSession.sessionId) : null,
     audioConnected: health.pcm === "receiving" || health.socketUp,
     audioSource: health.audioSource,
     audioLevel: meetingSession.lastAudioLevel || 0,
@@ -6465,6 +6530,9 @@ function commitMeetingTranscriptText(text, meta = {}) {
       provider,
     });
   }
+  // Not written to the log file (one line per segment would drown it); the
+  // pipeline view only needs the rate and the latest text.
+  pipelineMonitor.record({ event: "transcript_committed", text: cleanText, provider });
   // Fire-and-forget copilot path. enqueueFinal only appends to a bounded
   // in-memory queue and schedules background work; transcript commit/display/
   // persistence never await retrieval or a model call.
@@ -6488,11 +6556,21 @@ function commitMeetingTranscriptText(text, meta = {}) {
       interviewerHints.enqueueFinal(cleanText, activeSessionId, {
         speakerId: person.id,
         language: meetingSession.detectedLanguage || meetingSession.language || null,
+        meetingStartedAt: meetingSession.startedAt,
       });
     } catch (e) {
       console.error("[Interviewer Hints] enqueueFinal:", e.message);
     }
   } else {
+    try {
+      const suggestion = interviewDetector.push(cleanText, activeSessionId);
+      if (suggestion) {
+        logEvent({ event: "mode_suggestion", guess: suggestion.guess, score: suggestion.score });
+        broadcast({ type: "mode_suggestion", suggestion });
+      }
+    } catch (e) {
+      console.error("[Interview detector]", e.message);
+    }
     try {
       qaEngine.enqueueFinal(cleanText, activeSessionId, {
         meetingId: meetingSession.calendarEvent?.google_calendar_event_id
@@ -6627,6 +6705,7 @@ async function runMeetingActionUnlocked(action, opts = {}) {
       // what happened during THIS meeting. Set beside startedAt so a Resume
       // (which does not re-enter this branch) keeps the original baseline.
       meetingSession.captureRestartsAtStart = captureState.restarts;
+      pipelineMonitor.startSession(meetingSession.sessionId);
     }
     if (transcriptStore.meetingSessionId !== meetingSession.sessionId) {
       transcriptStore.reset(meetingSession.sessionId);
@@ -6776,7 +6855,12 @@ async function runMeetingActionUnlocked(action, opts = {}) {
         console.log(`[Meeting] Even Brain processado: ${result.actions.length} acoes.`);
       }).catch((error) => {
         console.error("[Meeting] Falha no pos-processamento Even Brain:", error.message);
+      }).finally(() => {
+        // The note, its rename and its action notes are all written by now.
+        vaultAutosaver.schedule("meeting");
       });
+    } else if (savedPath) {
+      vaultAutosaver.schedule("meeting");
     }
     resetMeetingSession();
     broadcastStatus();
@@ -7547,7 +7631,13 @@ function recordPipelineError(scope, message) {
   pipelineErrors.length = Math.min(pipelineErrors.length, 25);
 }
 
+// What the pipeline view counts as the Copilot producing something.
+const COPILOT_OUTPUT_TYPES = new Set(["qa", "live_hint", "cue"]);
+
 function broadcast(message) {
+  if (COPILOT_OUTPUT_TYPES.has(message?.type) && !message.reset && (message.text || message.hint || message.cue)) {
+    pipelineMonitor.record({ event: "copilot_output", type: message.type, strategy: message.strategy || undefined });
+  }
   const payload = JSON.stringify(message);
   for (const client of meetingClients) {
     if (client.readyState === 1 /* OPEN */) {
@@ -7586,6 +7676,17 @@ const interviewCopilot = new InterviewCopilot({
 });
 const interviewState = { lastHint: null, lastHintAt: 0 };
 interviewCopilot.loadPackFromDisk();
+
+// Meetings, actions and captured conversations are committed to the vault's
+// git history on their own (content folders only, never source code).
+const vaultAutosaver = vaultAutosave.createScheduler({
+  root: runtimePaths.vaultRoot(),
+  log: logEvent,
+  isRecording: () => meetingSession.recording,
+});
+
+// Spots an interview being run in Normal Conversation and proposes a mode.
+const interviewDetector = new InterviewDetector();
 
 const interviewerHints = new InterviewerHints({
   root: runtimePaths.vaultRoot(),
@@ -9697,7 +9798,10 @@ function adoptStreamingSocket(handle) {
       if (provider === "deepgram") ws.send(JSON.stringify({ type: "KeepAlive" }));
       else ws.ping();
     } catch {}
-  }, 8000);
+  // Deepgram hangs up after 10 s without audio or a KeepAlive (NET-0001) and
+  // asks for one every 3-5 s. At 8 s one delayed tick of a busy event loop was
+  // enough to lose the socket mid-interview on 2026-09-23.
+  }, provider === "deepgram" ? 4000 : 8000);
   if (typeof streamingSttState.keepAliveTimer.unref === "function") streamingSttState.keepAliveTimer.unref();
 
   clearSttProviderCooldown(provider);

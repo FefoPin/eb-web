@@ -23,18 +23,18 @@ const os = require("node:os");
 const path = require("node:path");
 
 // Two tests below end a meeting for real, and the stop path appends a row to
-// <vault>/20_Trabalho/Reunioes/_sessions.json. That index is capped at 100 rows.
+// 20_Trabalho/Reunioes/_sessions.json. That index is capped at 100 rows.
 //
-// Whatever vault is configured is a REAL one — on a combined checkout/vault it
-// is the repository itself, and on a fresh install it is the user's notes
-// folder. Either way every `npm test` filed 4 empty meetings (chunks 0,
-// transcriptChars 0, sttProvider "none") into somebody's real history. On the
-// tree where this was found, 96 of the 100 rows were these, having evicted all
-// but 4 of 118 genuine meetings.
+// This checkout IS the vault (it has 10_Pessoal and 99_Config), so
+// resolveVaultRoot() returns the project root long before it consults any
+// pointer file — meaning every local `npm test` appended empty sessions to the
+// user's real meeting history. By 2026-09-19 that had left 96 phantom rows
+// (chunks 0, transcriptChars 0, sttProvider "none") and evicted all but 4 of
+// 118 genuine meetings, which then had to be re-synthesised from their notes
+// with their duration, chunk counts and STT provider lost.
 //
-// G2_KNOWLEDGE_VAULT is the only override that beats the combined
-// checkout/vault branch in resolveVaultRoot(), and it must be set before the
-// provider resolves any path.
+// G2_KNOWLEDGE_VAULT is the ONLY override that beats the combined
+// checkout/vault branch, and it must be set before the provider resolves a path.
 const TEST_VAULT = fs.mkdtempSync(path.join(os.tmpdir(), "even-abandon-vault-"));
 process.env.G2_KNOWLEDGE_VAULT = TEST_VAULT;
 process.on("exit", () => {

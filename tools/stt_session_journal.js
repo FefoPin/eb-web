@@ -277,7 +277,9 @@ const CAUSE_MATCHERS = Object.freeze([
   ["dns_failure", /ENOTFOUND|EAI_AGAIN|getaddrinfo/i],
   ["connect_timeout", /connect timeout|ETIMEDOUT|connection timed out|timeout after \d+ms/i],
   // Soniox says exactly "Request timeout." when it hangs up an idle stream.
-  ["provider_idle_timeout", /request timeout/i],
+  // Deepgram closes 1011 NET-0001 "did not receive audio data or a text message
+  // within the timeout window" (2026-09-23: read as `unknown` and cost a 30 s park).
+  ["provider_idle_timeout", /request timeout|did not receive audio data|net0001/i],
   ["network_drop", /ECONNRESET|ECONNREFUSED|EPIPE|socket hang up|websocket was closed|closed 100[16]|network|abnormal closure/i],
 ]);
 

@@ -302,7 +302,45 @@ async function sync(options = {}) {
   fs.writeFileSync(targetFile, JSON.stringify(output, null, 2) + "\n", "utf8");
   console.log(`Successfully wrote ${filtered.length} meetings to ${targetFile} (${sources.length} calendar${sources.length > 1 ? "s" : ""}).`);
 
-  return { synced: true, meetings: filtered, sources: sourceResults, cache_file: targetFile };
+  // The write above is wholesale, and this task runs every four hours. Without
+  // the step below it would reset every meeting to the "Busy" the availability
+  // feed carries, four times a day, undoing the real subjects each time. The
+  // enrichment therefore belongs HERE rather than on a schedule of its own,
+  // where it could only ever race this one.
+  //
+  // Best-effort by design: no Outlook (a release install, a machine without it)
+  // must still leave a synced calendar behind, just an anonymous one.
+  const enriched = enrichFromOutlook(targetFile);
+
+  return { synced: true, meetings: filtered, sources: sourceResults, cache_file: targetFile, enriched };
+}
+
+function enrichFromOutlook(targetFile) {
+  if (String(process.env.G2_SKIP_OUTLOOK_ENRICH || "").trim() === "1") {
+    return { ran: false, reason: "disabled" };
+  }
+  try {
+    const { spawnSync } = require("child_process");
+    const script = path.join(__dirname, "enrich_meetings_from_outlook.js");
+    if (!fs.existsSync(script)) return { ran: false, reason: "tool_absent" };
+    const result = spawnSync(process.execPath, [script], {
+      cwd: path.join(__dirname, ".."),
+      encoding: "utf8",
+      timeout: 300000,
+    });
+    if (result.status !== 0) {
+      const detail = (result.stderr || result.stdout || "").trim().split("\n").pop() || "unknown";
+      console.warn(`Calendar enrichment skipped: ${detail}`);
+      return { ran: false, reason: "failed", detail };
+    }
+    const titled = /titles filled\s*:\s*(\d+)/.exec(result.stdout || "");
+    const added = /meetings added\s*:\s*(\d+)/.exec(result.stdout || "");
+    console.log(`Enriched from Outlook: ${titled ? titled[1] : "?"} title(s) named, ${added ? added[1] : "?"} meeting(s) added.`);
+    return { ran: true, titled: titled ? Number(titled[1]) : null, added: added ? Number(added[1]) : null };
+  } catch (error) {
+    console.warn(`Calendar enrichment skipped: ${error.message}`);
+    return { ran: false, reason: "error", detail: error.message };
+  }
 }
 
 async function runCli() {

@@ -7,6 +7,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { verdictForStatus, summarize, probeProvider, clearCache } = require("./provider_health.js");
+const health = require("./provider_health.js");
 
 test("a rejected key is told apart from a throttled one and from an outage", () => {
   assert.equal(verdictForStatus(200).state, "live");
@@ -86,4 +87,49 @@ test("no probe result ever carries the key", async () => {
   } finally {
     delete process.env.GROQ_API_KEY;
   }
+});
+
+// --- an interceptor is not the provider ---------------------------------------
+
+test("an HTML 403 is a blocked network, not a rejected key", () => {
+  // api.groq.com answered with a page titled "Website Not Permitted under
+  // ExampleCompany AI Acceptable Use Policy". Reported as "the key is wrong or
+  // revoked", it cost two freshly generated keys before anyone read the body.
+  const verdict = health.verdictForStatus(403, "text/html; charset=utf-8");
+  assert.equal(verdict.state, "blocked");
+  assert.match(verdict.detail, /network, not the provider/i);
+});
+
+test("a JSON 403 is still a rejected key", () => {
+  const verdict = health.verdictForStatus(403, "application/json");
+  assert.equal(verdict.state, "rejected");
+});
+
+test("a 401 with no content-type is still a rejected key", () => {
+  assert.equal(health.verdictForStatus(401).state, "rejected");
+  assert.equal(health.verdictForStatus(401, "").state, "rejected");
+});
+
+test("an HTML body on a success or a 429 changes nothing", () => {
+  // Only the auth statuses are ambiguous; a 200 is a 200 and a 429 is throttling.
+  assert.equal(health.verdictForStatus(200, "text/html").state, "live");
+  assert.equal(health.verdictForStatus(429, "text/html").state, "live");
+});
+
+test("summarize reports a blocked provider as blocked, not as a bad key", () => {
+  const summary = health.summarize([
+    { provider: "groq", label: "Groq", role: "transcription", configured: true, state: "blocked" },
+    { provider: "openai", label: "OpenAI", role: "primary", configured: true, state: "live" },
+  ]);
+  assert.deepEqual(summary.blocked, ["groq"]);
+  assert.deepEqual(summary.rejected, []);
+  assert.match(summary.headline, /blocked by this network/i);
+});
+
+test("a real rejection still outranks a blocked one in the headline", () => {
+  const summary = health.summarize([
+    { provider: "groq", label: "Groq", role: "transcription", configured: true, state: "blocked" },
+    { provider: "openai", label: "OpenAI", role: "primary", configured: true, state: "rejected" },
+  ]);
+  assert.match(summary.headline, /rejected the API key/i);
 });

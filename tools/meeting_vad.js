@@ -62,6 +62,16 @@ const DEFAULTS = Object.freeze({
   // endpoints the utterance. Without it the provider receives one unbroken
   // stream of concatenated speech and may hold tokens non-final indefinitely.
   closeSilenceMs: 400,
+  // How long the gate must STAY closed before that silence block is sent.
+  // Without it a quiet stretch inside a sentence (a far-end speaker through
+  // loopback, a hesitation) expired the hangover, the gate injected 400 ms of
+  // zeros mid-sentence and reopened 50 ms later. The provider endpointed on the
+  // zeros every time: on 2026-09-23 a 48-minute interview had 304 gate closes,
+  // 237 of them followed by speech within 1 s, and Soniox turned the candidate's
+  // answers into "In my. Career. I started at." fragments. A close that speech
+  // interrupts inside this window is undone: the real audio held back is
+  // replayed and the provider hears one continuous utterance.
+  closeConfirmMs: 1000,
   // Bound on retained timeline runs. Evidence lookups only ever touch the
   // recent past; this keeps a 2-hour meeting from growing without limit.
   maxRuns: 20000,
@@ -82,6 +92,11 @@ class MeetingVad {
     this.open = false;
     this.candidateSpeechMs = 0;
     this.hangoverRemainingMs = 0;
+    // Tentative close: the hangover expired but the utterance boundary has not
+    // been confirmed yet (see `closeConfirmMs`).
+    this.closing = false;
+    this.closingMs = 0;
+    this.closingFrames = [];
     this.noiseFloor = null;
     // Provider stream clock: milliseconds of audio actually forwarded.
     this.streamMs = 0;
@@ -95,6 +110,8 @@ class MeetingVad {
       speechMs: 0,
       gatedMs: 0,
       openings: 0,
+      // Closes undone because speech resumed inside `closeConfirmMs`.
+      resumes: 0,
       keepAliveFrames: 0,
     };
   }
@@ -184,6 +201,24 @@ class MeetingVad {
     return Buffer.alloc(msToBytes(ms, this.sampleRate));
   }
 
+  clearClosing() {
+    this.closing = false;
+    this.closingMs = 0;
+    this.closingFrames = [];
+  }
+
+  /** Immediate close (closeConfirmMs = 0): the trailing frame is still
+   *  forwarded, then a block of true digital silence gives the provider the
+   *  pause it needs to endpoint the utterance. */
+  closeNow(out, frame, amplitude, result) {
+    this.emit(out, frame, false, amplitude);
+    this.stats.framesForwarded += 1;
+    const closeSilence = this.silenceBuffer(this.config.closeSilenceMs);
+    if (closeSilence.length) this.emit(out, closeSilence, false, 0);
+    result.closed = true;
+    this.msSinceKeepAlive = 0;
+  }
+
   /**
    * Feed captured PCM. Returns what should be sent to the provider, plus the
    * gate state for observability.
@@ -200,6 +235,7 @@ class MeetingVad {
       speech: this.open,
       opened: false,
       closed: false,
+      resumed: false,
       amplitude: 0,
       noiseFloor: this.noiseFloor,
       streamMs: this.streamMs,
@@ -235,7 +271,6 @@ class MeetingVad {
       amplitudeSum += amplitude;
       this.stats.framesIn += 1;
 
-      const wasOpen = this.open;
       if (!this.open) {
         // Adapt the noise floor only while closed — otherwise loud speech would
         // drag the floor up and gate the speaker out mid-sentence.
@@ -248,7 +283,21 @@ class MeetingVad {
           this.candidateSpeechMs = 0;
         }
 
-        if (this.candidateSpeechMs >= this.config.minSpeechMs) {
+        if (this.candidateSpeechMs >= this.config.minSpeechMs && this.closing) {
+          // Speech resumed before the close was confirmed: it was a pause
+          // inside the utterance, not its end. Replay the held-back audio so
+          // the provider hears it continuously, and send no boundary.
+          this.open = true;
+          this.hangoverRemainingMs = this.config.hangoverMs;
+          this.candidateSpeechMs = 0;
+          this.stats.resumes += 1;
+          result.resumed = true;
+          const held = Buffer.concat(this.closingFrames);
+          this.clearClosing();
+          if (held.length) this.emit(out, held, false, meanAmplitude(held));
+          this.stats.framesForwarded += Math.round(bytesToMs(held.length, this.sampleRate) / frameMs);
+          this.msSinceKeepAlive = 0;
+        } else if (this.candidateSpeechMs >= this.config.minSpeechMs) {
           this.open = true;
           this.hangoverRemainingMs = this.config.hangoverMs;
           this.candidateSpeechMs = 0;
@@ -270,7 +319,14 @@ class MeetingVad {
         this.hangoverRemainingMs -= frameMs;
         if (this.hangoverRemainingMs <= 0) {
           this.open = false;
-          result.closed = true;
+          if (this.config.closeConfirmMs > 0) {
+            this.closing = true;
+            this.closingMs = 0;
+            this.closingFrames = [];
+          } else {
+            this.closeNow(out, frame, amplitude, result);
+            continue;
+          }
         }
       }
 
@@ -283,15 +339,29 @@ class MeetingVad {
         // there would look fully corroborated.
         this.emit(out, frame, amplitude >= this.closeThreshold(), amplitude);
         this.stats.framesForwarded += 1;
-      } else if (wasOpen) {
-        // Trailing frame of the closing turn is still forwarded (it is inside
-        // the hangover we just spent), then a block of true digital silence
-        // gives the provider the pause it needs to endpoint the utterance.
-        this.emit(out, frame, false, amplitude);
-        this.stats.framesForwarded += 1;
-        const closeSilence = this.silenceBuffer(this.config.closeSilenceMs);
-        if (closeSilence.length) this.emit(out, closeSilence, false, 0);
-        this.msSinceKeepAlive = 0;
+      } else if (this.closing) {
+        // Held back, not forwarded: if speech resumes these frames are
+        // replayed; if it does not, they were the silence after the turn.
+        this.closingFrames.push(Buffer.from(frame));
+        this.closingMs += frameMs;
+        // An onset already under way at the deadline is allowed to finish
+        // proving itself (at most minSpeechMs more) before the boundary is sent.
+        if (this.closingMs >= this.config.closeConfirmMs && this.candidateSpeechMs === 0) {
+          const held = this.closingFrames;
+          this.clearClosing();
+          const closeSilence = this.silenceBuffer(this.config.closeSilenceMs);
+          if (closeSilence.length) this.emit(out, closeSilence, false, 0);
+          result.closed = true;
+          this.msSinceKeepAlive = 0;
+          // The tail of the held audio is the pre-roll for the next onset.
+          for (const heldFrame of held) {
+            this.preroll.push(heldFrame);
+            this.prerollBytes += heldFrame.length;
+          }
+          while (this.prerollBytes > this.prerollBytesTarget && this.preroll.length > 1) {
+            this.prerollBytes -= this.preroll.shift().length;
+          }
+        }
       } else {
         this.stats.framesGated += 1;
         this.stats.gatedMs += frameMs;

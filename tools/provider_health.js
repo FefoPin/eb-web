@@ -76,8 +76,19 @@ function readKey(name) {
  * error is "we could not tell". Reporting all three as "unhealthy" is what makes
  * a status screen worth ignoring.
  */
-function verdictForStatus(status) {
+function verdictForStatus(status, contentType) {
   if (status >= 200 && status < 300) return { state: "live", detail: "Key accepted" };
+  // A provider answers JSON. An HTML body on a 401/403 was not written by the
+  // provider at all — it is a corporate proxy or captive portal answering in its
+  // place, and the key was never seen.
+  //
+  // Found 2026-09-21: api.groq.com returns an HTML page titled "Website Not
+  // Permitted under ExampleCompany AI Acceptable Use Policy". Reported as "the key is
+  // wrong or revoked", it cost two freshly generated keys before anyone looked
+  // at the body. Rotating a key can never fix a blocked domain.
+  if (/^text\/html/i.test(String(contentType || "")) && (status === 401 || status === 403)) {
+    return { state: "blocked", detail: `Blocked by the network, not the provider (HTTP ${status}, HTML response)` };
+  }
   if (status === 401 || status === 403) return { state: "rejected", detail: `Key rejected (HTTP ${status})` };
   if (status === 429) return { state: "live", detail: "Key accepted (rate limited)" };
   if (status >= 500) return { state: "unknown", detail: `Provider unavailable (HTTP ${status})` };
@@ -106,9 +117,9 @@ async function probeProvider(name, options = {}) {
       headers: spec.headers(key),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    // Deliberately not reading the body: it can echo account details, and the
-    // status alone answers the question.
-    const verdict = verdictForStatus(response.status);
+    // Still not reading the body — it can echo account details — but the
+    // content-type is enough to tell a provider's answer from an interceptor's.
+    const verdict = verdictForStatus(response.status, response.headers.get("content-type"));
     return { provider: name, label: spec.label, role: spec.role, configured: true, ...verdict, httpStatus: response.status, checkedAt: new Date().toISOString() };
   } catch (error) {
     const reason = error?.name === "TimeoutError" || /abort/i.test(String(error?.message))
@@ -149,6 +160,7 @@ async function probeAll(options = {}) {
 function summarize(results) {
   const list = Array.isArray(results) ? results : [];
   const rejected = list.filter((item) => item.state === "rejected");
+  const blocked = list.filter((item) => item.state === "blocked");
   const live = list.filter((item) => item.state === "live");
   const priexamplesLive = live.filter((item) => item.role === "primary");
   const unknown = list.filter((item) => item.state === "unknown" && item.configured);
@@ -158,6 +170,11 @@ function summarize(results) {
   if (rejected.length) {
     status = "degraded";
     headline = `${rejected.map((item) => item.label || item.provider).join(", ")} rejected the API key`;
+  } else if (blocked.length) {
+    // Named separately from "rejected" so the advice is "you are on a network
+    // that forbids this host", not "rotate your key".
+    status = "degraded";
+    headline = `${blocked.map((item) => item.label || item.provider).join(", ")} blocked by this network`;
   } else if (!priexamplesLive.length && !unknown.length) {
     status = "degraded";
     headline = "No AI provider is configured";
@@ -170,6 +187,7 @@ function summarize(results) {
     status,
     headline,
     rejected: rejected.map((item) => item.provider),
+    blocked: blocked.map((item) => item.provider),
     live: live.map((item) => item.provider),
     checkedAt: list.map((item) => item.checkedAt).filter(Boolean).sort().at(-1) || null,
   };

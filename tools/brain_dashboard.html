@@ -1334,6 +1334,10 @@ class Component extends DCLogic {
       const data = await response.json();
       if (!response.ok || data.ok === false) throw new Error(this.apiError(data));
       this.scheduleUiLocalization();
+      // Embedded pages (Meeting Assistant, ...) follow the same language.
+      document.querySelectorAll('iframe').forEach((frame) => {
+        try { frame.contentWindow.postMessage({ type: 'eb-ui-language', language }, window.location.origin); } catch {}
+      });
     } catch (error) {
       this.showToast(`Language: ${error.message}`);
     }
