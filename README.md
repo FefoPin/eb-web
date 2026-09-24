@@ -65,6 +65,9 @@ em baixo, o Copilot sugere uma prioridade e uma pergunta para definir o respons�
   e do áudio remoto, mini-gráficos dos últimos 5 minutos, a linha do tempo
   dos últimos 10 minutos com o provedor ativo, e os eventos de cada etapa.
   Serve para perceber *onde* a transcrição travou enquanto a reunião decorre.
+  Cada etapa explica, em linguagem simples, o que é e o que fazer quando não
+  está verde. Na etapa de transcrição podes **trocar o provedor à mão**
+  (Soniox, Deepgram, OpenAI) ou reconectar, sem perder o que já foi transcrito.
 - A interface da reunião segue o idioma escolhido no topo (português,
   inglês ou francês), incluindo o Diagnóstico, o Histórico e o Pipeline.
 - Recuperação de interrupções e alternância entre provedores configurados,
@@ -159,6 +162,13 @@ A agenda serve de ponto de partida para a reunião:
 O EB-Web consulta os calendários configurados. Para criar eventos ou enviar
 convites, utiliza a tua aplicação de calendário.
 
+
+### Como funciona
+
+O botão **🧭 Como funciona**, no topo, mostra para cada menu de onde vem cada
+informação e o caminho até ao ecrã — agenda, ações, pesquisa, conversas,
+treino, sistema — e marca a vermelho a fonte que está a falhar (por exemplo,
+um login do Google expirado), com o que fazer para resolver.
 
 ### Cockpit, pesquisa e organização
 

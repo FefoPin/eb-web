@@ -75,6 +75,7 @@ const InterviewerHints = require("./interviewer_hints");
 const { InterviewDetector } = require("./interview_detector");
 const { PipelineMonitor } = require("./meeting_pipeline");
 const vaultAutosave = require("./vault_autosave");
+const uiFlows = require("./ui_flows");
 
 // In-memory, per-stage view of the meeting pipeline (see meeting_pipeline.js).
 // Declared before logEvent: every logged event also feeds it.
@@ -2695,6 +2696,7 @@ function createServer(options = {}) {
         health: safeRun(() => computeMeetingHealth(), {}),
         routing: safeRun(() => getSttRoutingStatus(), {}),
         vad: safeRun(() => meetingVad.snapshot(), {}),
+        manualPin: streamingSttState.manualPin || null,
         copilot: {
           strategy,
           outputs: pipelineMonitor.count("copilot_output"),
@@ -2703,9 +2705,51 @@ function createServer(options = {}) {
         },
       }));
     }
+    // "How does this screen get its data?" — one flow per menu, with the live
+    // state of every source that can break (expired logins, failed syncs).
+    if (req.method === "GET" && url.pathname === "/v1/flows") {
+      const brain = safeRun(() => brainStatus({ fast: true, includeInlineTasks: false }), {});
+      const brainState = brain.state || brain || {};
+      const [notebooklm, captureUp] = await Promise.all([
+        Promise.race([notebookLmStatus({ timeoutMs: 1200 }).catch(() => null), new Promise((r) => setTimeout(() => r(null), 1500))]),
+        new Promise((resolve) => {
+          const probe = http.get({ host: "127.0.0.1", port: 4025, path: "/", timeout: 800 }, (response) => { response.resume(); resolve(true); });
+          probe.on("timeout", () => { probe.destroy(); resolve(false); });
+          probe.on("error", () => resolve(false));
+        }),
+      ]);
+      return sendJson(res, 200, uiFlows.buildFlows({
+        language: readUiSettings().language,
+        live: {
+          calendar: calendarSyncState,
+          brainGoogle: brainState.runs && brainState.runs[0] ? brainState.runs[0].google_calendar : null,
+          todoist: safeRun(() => (readTodoistCache() || {}), {}),
+          brain: brainState,
+          notebooklm,
+          captureUp,
+          recording: meetingSession.recording,
+        },
+      }));
+    }
+    if (req.method === "GET" && url.pathname === "/v1/flows/view") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      return res.end(fs.readFileSync(path.join(__dirname, "ui_flows.html"), "utf8"));
+    }
+    // Which installation this is (the owner runs his own Even Brain and a test
+    // copy of the published EB-Web side by side). Set by each launcher; unset on
+    // a normal installation, which then shows no badge at all.
+    if (req.method === "GET" && url.pathname === "/v1/instance") {
+      const kind = ["personal", "test"].includes(process.env.EB_INSTANCE_KIND) ? process.env.EB_INSTANCE_KIND : null;
+      return sendJson(res, 200, {
+        kind,
+        label: kind ? String(process.env.EB_INSTANCE_LABEL || "").slice(0, 60) || null : null,
+        color: kind && /^#[0-9a-f]{6}$/i.test(process.env.EB_INSTANCE_COLOR || "") ? process.env.EB_INSTANCE_COLOR : null,
+        port: PORT,
+      });
+    }
     // Browser scripts for the Meeting Assistant: the Pipeline renderer and the
     // page translator. Plain files next to this one, served as-is.
-    const meetingScripts = { "/v1/meeting/pipeline/view.js": "meeting_pipeline_view.js", "/v1/meeting/i18n.js": "meeting_i18n.js" };
+    const meetingScripts = { "/v1/meeting/pipeline/view.js": "meeting_pipeline_view.js", "/v1/meeting/i18n.js": "meeting_i18n.js", "/v1/instance-badge.js": "instance_badge.js", "/v1/flows/view.js": "ui_flows_view.js" };
     if (req.method === "GET" && meetingScripts[url.pathname]) {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
       return res.end(fs.readFileSync(path.join(__dirname, meetingScripts[url.pathname]), "utf8"));
@@ -2715,6 +2759,13 @@ function createServer(options = {}) {
       return res.end(fs.readFileSync(path.join(__dirname, "meeting_pipeline.html"), "utf8"));
     }
     // IRIS modes: list available modes, or switch the active mode mid-session.
+    // Manual control of the live transcription provider (Pipeline sheet).
+    if (req.method === "POST" && url.pathname === "/v1/meeting/stt/switch") {
+      const body = JSON.parse((await readBody(req)) || "{}");
+      const target = String(body.provider || "").trim().toLowerCase();
+      const result = await manualSwitchStreamingProvider(target);
+      return sendJson(res, result.ok ? 200 : 409, result);
+    }
     if (req.method === "POST" && url.pathname === "/v1/meeting/mode-suggestion/dismiss") {
       interviewDetector.dismiss();
       broadcastStatus();
@@ -8396,6 +8447,9 @@ const STREAMING_STT_STALL_MIN_AUDIO_BYTES = Number(process.env.G2_STREAMING_STT_
 // "stay on Soniox longer" means in code — the other tunables above just stop it
 // being dropped for the wrong reasons.
 const STREAMING_STT_PREFERRED_STALL_FACTOR = Number(process.env.G2_STREAMING_STT_PREFERRED_STALL_FACTOR || 2);
+// Measured speech after which a provider that has never returned any text at all
+// is declared dead (see streamingSttStaleReason).
+const STREAMING_STT_FIRST_TEXT_MIN_SPEECH_BYTES = Number(process.env.G2_STREAMING_STT_FIRST_TEXT_MIN_SPEECH_BYTES || 16000 * 2 * 15);
 const STREAMING_STT_RECOVERY_MS = Number(process.env.G2_STREAMING_STT_RECOVERY_MS || 60000);
 // The first retry when NOTHING is transcribing. See scheduleStreamingSttRecovery:
 // a probe that might disturb a working stream deserves patience, dead air does
@@ -9032,6 +9086,8 @@ function scheduleStreamingSttRecovery(reason = "fallback", delayMs = null) {
 async function probeForPreferredStreamingProvider() {
   if (!STREAMING_STT_ENABLED || !meetingSession.recording) return false;
   if (streamingSttState.probing) return false;
+  // The user chose this provider by hand: do not "upgrade" away from it.
+  if (streamingSttState.manualPin && streamingSttState.manualPin === streamingSttState.provider) return false;
   if (streamingSttState.status !== "live") return false;
 
   // Snapshot which "live connection" this probe is trying to improve on. If a
@@ -9270,6 +9326,20 @@ function streamingSttStaleReason(now = Date.now()) {
   const lastSpeechSentAt = timestampMs(streamingSttState.lastSpeechSentAt);
   if (!lastSpeechSentAt || now - lastSpeechSentAt > AUDIO_RECENT_MS) return null;
   const lastResultAt = streamingSttLastResultAtMs();
+  // A provider that has not returned a single word, not even a partial, since
+  // it connected, while it has been sent this much real speech, is not slow: its
+  // session is dead. Soniox streams partials within a second of speech. On
+  // 2026-09-23 and again on 2026-09-24 a Soniox session connected, accepted
+  // 45-50 s of speech and answered nothing; the 40 s patience owed to a
+  // preferred provider that is merely slow is the wrong rule for that.
+  // OpenAI Realtime is exempt: it only emits text once an utterance is
+  // committed, so one long uninterrupted answer looks exactly like this.
+  const everText = timestampMs(streamingSttState.lastTranscriptAt) || timestampMs(streamingSttState.lastPartialAt);
+  if (!everText && streamingSttState.provider !== "openai-realtime"
+    && streamingSttState.speechBytesSent >= STREAMING_STT_FIRST_TEXT_MIN_SPEECH_BYTES) {
+    const speechSec = Math.round(streamingSttState.speechBytesSent / (16000 * 2));
+    return `${streamingSttState.provider} sem texto novo (nenhum desde a conexão) após ${speechSec}s de fala; usando fallback chunked`;
+  }
   // The provider we actually want to be on gets a longer rope: giving up on it
   // costs a reconnect gap AND drops us onto a weaker engine.
   const stallWindowMs = isPreferredStreamingProvider(streamingSttState.provider)
@@ -9853,6 +9923,70 @@ function sendOpenAiRealtimeCommit(ws = streamingSttState.ws) {
   }
 }
 
+/**
+ * Switch the live transcription to `provider` by hand (or back to automatic).
+ *
+ * The new socket is opened BEFORE the old one is closed, exactly like the
+ * upgrade probe, so a switch costs no transcript gap; the old provider's
+ * already-finalised text is flushed on the way out. A manual choice is pinned:
+ * the automatic upgrade probe will not move away from it until the user picks
+ * "auto" or the meeting ends. The stall watchdog stays on — a pinned provider
+ * that goes mute still falls back rather than losing speech.
+ */
+async function manualSwitchStreamingProvider(provider) {
+  if (!STREAMING_STT_ENABLED) return { ok: false, error: "streaming_disabled" };
+  if (!meetingSession.recording) return { ok: false, error: "not_recording" };
+  if (provider === "auto") {
+    streamingSttState.manualPin = null;
+    logEvent({ event: "streaming_stt_manual_auto" });
+    scheduleStreamingSttRecovery("manual-auto", 500);
+    broadcastStatus();
+    return { ok: true, mode: "auto" };
+  }
+  if (!streamingSttProviderOrder().includes(provider)) return { ok: false, error: "unknown_provider" };
+  if (!getSttApiKey(sttProviderApiKeyName(provider))) return { ok: false, error: "key_not_configured" };
+  if (streamingSttState.probing) return { ok: false, error: "busy_probing" };
+  sttProviderCooldowns.delete(provider); // the user overrides an automatic park
+  const from = streamingSttState.provider;
+  const epochAtStart = streamingSttState.epoch;
+  streamingSttState.probing = provider;
+  sttJournal.record("provider_connect_attempt", { provider, reason: "manual" });
+  try {
+    const handle = await openStreamingSocket(provider, meetingSession.sessionId, { probe: true });
+    if (!meetingSession.recording || meetingSession.sessionId !== handle.sessionId) {
+      try { handle.ws.close(1000, "manual-stale"); } catch {}
+      return { ok: false, error: "meeting_changed" };
+    }
+    // Recovery may have moved to this very provider while we were dialling:
+    // keep that connection, drop ours, and just pin the choice.
+    if (streamingSttState.epoch !== epochAtStart && streamingSttState.status === "live" && streamingSttState.provider === provider) {
+      try { handle.ws.close(1000, "manual-duplicate"); } catch {}
+      streamingSttState.manualPin = provider;
+      broadcastStatus();
+      return { ok: true, provider, model: streamingSttState.model };
+    }
+    if (streamingSttState.status === "live") {
+      sttJournal.record("provider_closed", { provider: streamingSttState.provider, reason: `manual switch to ${provider}` });
+      closeStreamingSocket("manual");
+    }
+    adoptStreamingSocket(handle);
+    clearStreamingSttRecovery();
+    streamingSttState.recoveryAttempts = 0;
+    streamingSttState.manualPin = provider;
+    logEvent({ event: "streaming_stt_manual_switch", from, to: provider, model: handle.model });
+    broadcastStatus();
+    return { ok: true, provider, model: handle.model };
+  } catch (error) {
+    const message = safeError(error);
+    noteSttProviderFailure(provider, message);
+    sttJournal.record("provider_connect_failed", { provider, message, reason: "manual" });
+    logEvent({ event: "streaming_stt_manual_switch_failed", provider, message });
+    return { ok: false, error: message };
+  } finally {
+    streamingSttState.probing = null;
+  }
+}
+
 async function startStreamingSttForMeeting(options = {}) {
   if (!STREAMING_STT_ENABLED) {
     streamingSttState.status = "disabled";
@@ -9860,6 +9994,7 @@ async function startStreamingSttForMeeting(options = {}) {
     return false;
   }
   finishStreamingState("restart");
+  if (!options.recovery && !options.rollover) streamingSttState.manualPin = null;
   const sessionId = meetingSession.sessionId;
   const errors = [];
   const now = Date.now();

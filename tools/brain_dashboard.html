@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <title>Even Brain Cockpit</title>
+  <script src="/v1/instance-badge.js" defer></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,300;0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600;1,700&family=IBM+Plex+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600;1,700&display=swap" rel="stylesheet">
@@ -153,8 +154,25 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
   <select aria-label="System language" value="{{ uiLanguage }}" onchange="{{ changeUiLanguage }}" style="background:#101614;border:1px solid rgba(255,255,255,.14);color:#e6ece8;border-radius:8px;padding:8px 9px;font:600 12px 'IBM Plex Sans',sans-serif;cursor:pointer">
     <option value="en">English</option><option value="pt">Português</option><option value="fr">Français</option>
   </select>
+  <button title="{{ flowsButtonTitle }}" onclick="{{ openFlows }}" style="background:#101614;border:1px solid rgba(39,224,138,.35);color:#7befb6;border-radius:8px;padding:8px 11px;font:600 12px 'IBM Plex Sans',sans-serif;cursor:pointer">🧭 {{ flowsButtonLabel }}</button>
   <button style="background:#27e08a;color:#04130c;border:0;border-radius:8px;padding:9px 16px;font:600 13px 'IBM Plex Sans',sans-serif;cursor:pointer" style-hover="background:#5fefac" onclick="{{ syncCalendarNow }}">Sincronizar</button>
 </div>
+
+<!-- "How it works" for the current menu: the path each piece of information
+     takes to this screen (tools/ui_flows.js), over the page, same tab. -->
+<sc-if value="{{ flowsOpen }}" hint-placeholder-val="{{ false }}">
+  <div onclick="{{ closeFlows }}" style="position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:80"></div>
+  <div style="position:fixed;left:2vw;right:2vw;top:5vh;bottom:3vh;z-index:81;background:#0c1210;border:1px solid rgba(39,224,138,.28);border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.8);display:flex;flex-direction:column;overflow:hidden">
+    <div style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,.07)">
+      <span style="font:600 14px 'IBM Plex Sans',sans-serif;color:#e6ece8">🧭 {{ flowsButtonLabel }}</span>
+      <span style="font-size:12px;color:#7d8a83">{{ flowsSubtitle }}</span>
+      <span style="flex:1"></span>
+      <a href="{{ flowsSrc }}" target="_blank" rel="noopener" style="font-size:12px;color:#7befb6">↗</a>
+      <button onclick="{{ closeFlows }}" aria-label="Close" style="background:transparent;border:0;color:#a3b2aa;font-size:18px;cursor:pointer">✕</button>
+    </div>
+    <iframe title="How it works" src="{{ flowsSrc }}" style="flex:1;width:100%;border:0;background:#070a09"></iframe>
+  </div>
+</sc-if>
 
 <!-- ══════════ COMPACT SYSTEM HEALTH ══════════ -->
 <div style="position:relative;background:#0a0d0b;border-bottom:1px solid rgba(255,255,255,.07);padding:8px 20px">
@@ -932,6 +950,7 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
     <span style="{{ diagDotStyle }}"></span>
     <span style="font:600 12px 'IBM Plex Mono',monospace;color:#27e08a">Diagnóstico</span>
     <span style="{{ diagMessageStyle }}" title="{{ diagMessage }}">{{ diagMessage }}</span>
+    <button onclick="{{ openPipelineFromDock }}" title="Pipeline: see each stage live and switch the transcription provider by hand" style="background:rgba(39,224,138,.12);border:1px solid rgba(39,224,138,.35);color:#7befb6;border-radius:6px;padding:2px 7px;font:600 11px 'IBM Plex Mono',monospace;cursor:pointer">🧭</button>
     <span style="color:#5f6b65;font-size:11px">{{ diagChevron }}</span>
   </div>
   <!-- The dock's one job when a meeting is failing: say it in full, in colour,
@@ -1065,6 +1084,7 @@ class Component extends DCLogic {
     meetingAgendaOptions: [],
     agendaPickerOpen: false,
     healthPopoverOpen: false,
+    flowsOpen: false,
     selectedCalendarEventId: "",
     saveConfirmation: "",
     translationEnabled: false,
@@ -1322,6 +1342,21 @@ class Component extends DCLogic {
     document.documentElement.lang = language;
     document.title = language === 'fr' ? 'Even Brain — Tableau de bord' : language === 'pt' ? 'Even Brain — Painel' : 'Even Brain — Dashboard';
     this.uiLocalizationRunning = false;
+  }
+
+  // The dock says the transcription is degraded; this takes the user straight to
+  // the Pipeline on the STT stage, where the manual provider switch lives. The
+  // meeting page may only just be mounting, so the request is repeated a few
+  // times; opening the sheet is idempotent.
+  openPipelineFromDock(event) {
+    if (event && event.stopPropagation) event.stopPropagation();
+    this.setState({ tab: 'Reuniões' });
+    for (const delay of [300, 1200, 2500]) {
+      setTimeout(() => {
+        const frame = document.querySelector('iframe[title="Even Brain Meeting Assistant"]');
+        try { frame && frame.contentWindow.postMessage({ type: 'eb-open-pipeline', stage: 'stt' }, window.location.origin); } catch {}
+      }, delay);
+    }
   }
 
   async changeUiLanguage(event) {
@@ -2820,6 +2855,14 @@ class Component extends DCLogic {
       healthPopoverOpen: this.state.healthPopoverOpen,
       toggleHealthPopover: () => this.setState((state) => ({ healthPopoverOpen: !state.healthPopoverOpen })),
       goToSistema: () => this.setState({ tab: 'Sistema', healthPopoverOpen: false }),
+      openPipelineFromDock: (event) => this.openPipelineFromDock(event),
+      openFlows: () => this.setState({ flowsOpen: true }),
+      closeFlows: () => this.setState({ flowsOpen: false }),
+      flowsOpen: this.state.flowsOpen,
+      flowsSrc: `/v1/flows/view?embed=1&tab=${encodeURIComponent(this.state.tab || 'Cockpit')}`,
+      flowsButtonLabel: ({ pt: 'Como funciona', en: 'How it works', fr: 'Comment ça marche' })[this.state.uiLanguage] || 'How it works',
+      flowsButtonTitle: ({ pt: 'De onde vem cada informação desta tela e o caminho até aqui', en: 'Where each piece of information on this screen comes from, and how it gets here', fr: 'D’où vient chaque information de cet écran et comment elle arrive ici' })[this.state.uiLanguage] || '',
+      flowsSubtitle: ({ pt: 'de onde vem cada informação e o caminho até a sua tela', en: 'where each piece of information comes from and its path to your screen', fr: 'd’où vient chaque information et son chemin jusqu’à votre écran' })[this.state.uiLanguage] || '',
       telemetry,
       history,
       uiLanguage,

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Como funciona</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/v1/meeting/theme.css">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: var(--background); color: var(--foreground); font-family: var(--font-sans); padding: 14px 18px 24px; }
+  body.embed { padding: 12px 14px; }
+  header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
+  header h1 { font-size: 17px; font-weight: 600; }
+  header p { font-size: 13px; color: var(--subtle-foreground); }
+  body.embed header { display: none; }
+</style>
+</head>
+<body>
+<!-- "How does this screen get its data?" One flow per EB-Web menu, with the
+     live state of every source that can break. Opened from the cockpit's
+     "How it works" button (embedded) or directly. -->
+<header>
+  <h1 id="title">Como funciona</h1>
+  <p id="subtitle">De onde vem cada informação e o caminho até a sua tela.</p>
+</header>
+<div id="flows"></div>
+<script src="/v1/flows/view.js"></script>
+<script src="/v1/instance-badge.js" defer></script>
+<script>
+  const params = new URLSearchParams(location.search);
+  if (params.get("embed") === "1") document.body.classList.add("embed");
+  const view = window.EBFlows.mount(document.getElementById("flows"), { tab: params.get("tab") || null });
+  view.refresh();
+  // The page is static per load; refresh the live badges once a minute.
+  setInterval(() => { if (document.visibilityState === "visible") view.refresh(); }, 60000);
+  fetch("/v1/settings/ui").then((r) => r.json()).then((ui) => {
+    const text = { en: ["How it works", "Where each piece of information comes from, and its path to your screen."], fr: ["Comment ça marche", "D’où vient chaque information et son chemin jusqu’à votre écran."] }[ui.language];
+    if (text) { document.getElementById("title").textContent = text[0]; document.getElementById("subtitle").textContent = text[1]; document.title = text[0]; }
+    document.documentElement.lang = { pt: "pt-BR", en: "en", fr: "fr" }[ui.language] || "pt-BR";
+  }).catch(() => {});
+  window.addEventListener("message", (event) => {
+    if (event.origin !== location.origin) return;
+    if (event.data && event.data.type === "eb-flows-tab") view.select(event.data.tab);
+    if (event.data && event.data.type === "eb-ui-language") view.refresh();
+  });
+</script>
+</body>
+</html>

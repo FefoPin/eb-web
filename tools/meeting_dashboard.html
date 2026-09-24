@@ -15,6 +15,7 @@
     <!-- Follows the language picked in the cockpit's top bar (pt / en / fr). -->
     <script src="/v1/meeting/i18n.js"></script>
     <script src="/v1/meeting/pipeline/view.js"></script>
+    <script src="/v1/instance-badge.js" defer></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         /* An author `display:grid/flex` rule outranks the UA stylesheet's
@@ -506,7 +507,7 @@
                         <span class="sep">·</span>
                         <span id="metaLang">Auto</span>
                         <span class="sep">·</span>
-                        <span id="sttChip" class="stt-chip idle" title="Speech-to-text provider">
+                        <span id="sttChip" class="stt-chip idle" title="Speech-to-text provider — click for the Pipeline and manual switch" onclick="openPipelineSheet('stt')" style="cursor:pointer">
                             <span class="dot"></span><span id="sttChipName">STT —</span><span class="stt-mode" id="sttChipMode"></span>
                         </span>
                     </span>
@@ -2348,8 +2349,9 @@
         }
         // --- Pipeline sheet --------------------------------------------------
         let pipelineView = null;
-        function openPipelineSheet() {
+        function openPipelineSheet(stage) {
             if (!pipelineView && window.EBPipeline) pipelineView = window.EBPipeline.mount(document.getElementById("pipelineBody"));
+            if (pipelineView && typeof stage === "string") pipelineView.select(stage);
             try {
                 const saved = Number(localStorage.getItem("even-brain:pipeline-sheet-vh"));
                 if (saved >= 30 && saved <= 96) document.getElementById("pipelineSheet").style.setProperty("--sheet-h", saved + "vh");
@@ -2385,6 +2387,11 @@
                 grip.addEventListener("pointerup", up);
             });
         }());
+        // The cockpit's diagnostic dock asks for the Pipeline on a given stage.
+        window.addEventListener("message", (event) => {
+            if (event.origin !== window.location.origin) return;
+            if (event.data && event.data.type === "eb-open-pipeline") openPipelineSheet(event.data.stage || "stt");
+        });
         // Escape closes whichever drawer or sheet is open.
         document.addEventListener("keydown", (event) => {
             if (event.key !== "Escape") return;

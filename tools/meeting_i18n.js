@@ -245,6 +245,7 @@
     // tooltips / placeholders
     "Untitled meeting": ["Reunião sem título", "Réunion sans titre"],
     "Speech-to-text provider": ["Provedor de fala para texto", "Fournisseur de parole vers texte"],
+    "Speech-to-text provider — click for the Pipeline and manual switch": ["Provedor de fala para texto — clique para ver o Pipeline e trocar manualmente", "Fournisseur de parole vers texte — cliquez pour le Pipeline et le changement manuel"],
     "More options": ["Mais opções", "Plus d’options"],
     "Add observations, documents or context the Copilot should use…": ["Adicione observações, documentos ou contexto para o Copilot usar…", "Ajoutez des observations, documents ou contexte pour le Copilot…"],
     "Text size": ["Tamanho do texto", "Taille du texte"],

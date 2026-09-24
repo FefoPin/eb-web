@@ -50,6 +50,21 @@
     mic: ["mic", "mic", "micro"],
     remote: ["remoto", "remote", "distant"],
     events: ["Eventos", "Events", "Événements"],
+    whatIs: ["O que é", "What this is", "Ce que c’est"],
+    whatToDo: ["O que fazer", "What to do", "Que faire"],
+    manual: ["Controle manual da transcrição", "Manual transcription control", "Contrôle manuel de la transcription"],
+    auto: ["Automático", "Automatic", "Automatique"],
+    use: ["Usar", "Use", "Utiliser"],
+    reconnect: ["Reconectar", "Reconnect", "Reconnecter"],
+    modeAuto: ["Modo automático: o sistema escolhe e troca sozinho.", "Automatic: the system picks and switches by itself.", "Automatique : le système choisit et change seul."],
+    modePinned: ["Fixado por você em", "Pinned by you on", "Fixé par vous sur"],
+    switching: ["Trocando…", "Switching…", "Changement…"],
+    switched: ["Pronto.", "Done.", "Fait."],
+    failed: ["Não foi possível:", "Could not switch:", "Impossible :"],
+    onlyRecording: ["Os botões funcionam durante uma gravação.", "The buttons work while recording.", "Les boutons fonctionnent pendant un enregistrement."],
+    noLoss: ["A troca abre o novo provedor antes de fechar o atual: nada do que já foi dito se perde.", "The new provider opens before the current one closes: nothing already said is lost.", "Le nouveau fournisseur s’ouvre avant la fermeture de l’actuel : rien n’est perdu."],
+    fix: ["Resolver", "Fix", "Résoudre"],
+    technical: ["técnico", "technical", "technique"],
     stageNames: [
       { capture: "Captura", gate: "Filtro de voz", stt: "STT", filters: "Filtros", transcript: "Transcrição", copilot: "Copilot" },
       { capture: "Capture", gate: "Voice gate", stt: "STT", filters: "Filters", transcript: "Transcript", copilot: "Copilot" },
@@ -140,6 +155,21 @@
   .pl-ev-name { font-weight: 500; }
   .pl-ev-stage { margin-left: auto; color: var(--subtle-foreground); font-size: 11px; }
   .pl-ev-detail { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 11px; margin-top: 3px; overflow-wrap: anywhere; }
+  .pl-explain { font-size: 13px; line-height: 1.5; color: var(--muted-foreground); }
+  .pl-explain b, .pl-advice b { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--subtle-foreground); margin-bottom: 2px; font-weight: 600; }
+  .pl-advice { font-size: 13px; line-height: 1.5; padding: 8px 10px; border-radius: var(--radius-md); background: rgba(136,164,230,0.08); border: 1px solid rgba(136,164,230,0.25); }
+  .pl-controls { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: var(--radius-md); border: 1px solid var(--border-strong); background: rgba(255,255,255,0.02); }
+  .pl-controls .row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pl-controls button { font: inherit; font-size: 12.5px; padding: 6px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--panel-hover); color: var(--foreground); cursor: pointer; }
+  .pl-controls button:hover:not(:disabled) { border-color: var(--primary-muted); }
+  .pl-controls button.on { border-color: var(--primary); color: var(--primary); }
+  .pl-controls button:disabled { opacity: .5; cursor: default; }
+  .pl-controls .note { font-size: 12px; color: var(--subtle-foreground); }
+  .pl-controls .msg { font-size: 12.5px; }
+  .pl-controls .msg.bad { color: var(--destructive); }
+  .pl-ev-plain { font-size: 12.5px; color: var(--foreground); }
+  .pl-ev-tech { color: var(--subtle-foreground); font-family: var(--font-mono); font-size: 10.5px; }
+  .pl-alert .fix { margin-left: 8px; text-decoration: underline; }
   .pl-empty { color: var(--subtle-foreground); font-size: 13px; padding: 6px 0; border: 0 !important; background: none !important; }
   `;
 
@@ -246,6 +276,7 @@
       const names = S.stageNames[LANG[data.language] ?? 0];
       for (const a of data.alerts) {
         const b = h("button", `pl-alert ${a.level}`, `${ICONS[a.stage] || ""} ${names[a.stage] || a.stage}: ${a.text}`);
+        b.appendChild(h("span", "fix", `${L("fix")} →`));
         b.addEventListener("click", () => { selected = a.stage; scope = "node"; render(last); });
         alerts.appendChild(b);
       }
@@ -341,6 +372,53 @@
       legend.appendChild(h("span", null, L("flowing")));
     }
 
+    // Manual STT control. The state survives re-renders (the panel is rebuilt
+    // every second), so a pending switch keeps showing "Switching…".
+    let controlMessage = null;
+    let switching = null;
+    function renderControls(controls) {
+      const box = h("div", "pl-controls");
+      box.appendChild(h("b", null, L("manual")));
+      box.appendChild(h("div", "note", controls.pin ? `${L("modePinned")} ${(controls.options.find((o) => o.id === controls.pin) || {}).name || controls.pin}.` : L("modeAuto")));
+      const row = h("div", "row");
+      const autoBtn = h("button", controls.pin ? "" : "on", L("auto"));
+      autoBtn.disabled = !controls.recording || !!switching;
+      autoBtn.addEventListener("click", () => doSwitch("auto"));
+      row.appendChild(autoBtn);
+      for (const option of controls.options) {
+        const isCurrent = controls.current === option.id;
+        const label = isCurrent ? `${L("reconnect")} ${option.name}` : `${L("use")} ${option.name}`;
+        const b = h("button", isCurrent && controls.pin === option.id ? "on" : "", label);
+        b.title = option.detail || option.label || "";
+        b.disabled = !controls.recording || !!switching || option.state === "missing_key";
+        b.addEventListener("click", () => doSwitch(option.id));
+        row.appendChild(b);
+      }
+      box.appendChild(row);
+      if (!controls.recording) box.appendChild(h("div", "note", L("onlyRecording")));
+      else box.appendChild(h("div", "note", L("noLoss")));
+      if (switching) box.appendChild(h("div", "msg", L("switching")));
+      else if (controlMessage) box.appendChild(h("div", `msg ${controlMessage.ok ? "" : "bad"}`, controlMessage.text));
+      return box;
+    }
+    async function doSwitch(provider) {
+      switching = provider;
+      controlMessage = null;
+      if (last) render(last);
+      try {
+        const response = await fetch("/v1/meeting/stt/switch", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider }),
+        });
+        const result = await response.json();
+        controlMessage = result.ok ? { ok: true, text: L("switched") } : { ok: false, text: `${L("failed")} ${result.error || response.status}` };
+      } catch (error) {
+        controlMessage = { ok: false, text: `${L("failed")} ${error.message}` };
+      } finally {
+        switching = null;
+        refresh();
+      }
+    }
+
     function renderSide(data) {
       const node = data.nodes.find((n) => n.id === selected) || data.nodes[0];
       const statusLabel = { ok: L("healthy"), warn: L("warn"), error: L("error"), idle: L("idle") }[node.status] || node.status;
@@ -348,6 +426,17 @@
       head.append(h("span", null, `${ICONS[node.id]} ${node.title}`), h("span", `pl-pill ${node.status}`, statusLabel));
       const parts = [head];
       if (node.reason) parts.push(h("div", `pl-reason ${node.status}`, node.reason));
+      if (node.advice) {
+        const advice = h("div", "pl-advice");
+        advice.append(h("b", null, L("whatToDo")), document.createTextNode(node.advice));
+        parts.push(advice);
+      }
+      if (node.controls) parts.push(renderControls(node.controls));
+      if (node.explain) {
+        const explain = h("div", "pl-explain");
+        explain.append(h("b", null, L("whatIs")), document.createTextNode(node.explain));
+        parts.push(explain);
+      }
       if (node.series) {
         const box = h("div");
         const s = el("svg", { viewBox: "0 0 300 60", role: "img" });
@@ -383,6 +472,7 @@
         const head2 = h("div", "pl-ev-head");
         head2.append(h("span", "pl-ev-time", hhmmss(e.at)), h("span", "pl-ev-name", e.name), h("span", "pl-ev-stage", names[e.stage] || e.stage));
         item.appendChild(head2);
+        if (e.plain) item.appendChild(h("div", "pl-ev-plain", e.plain));
         if (e.detail) item.appendChild(h("div", "pl-ev-detail", e.detail));
         list.appendChild(item);
       }
@@ -410,7 +500,9 @@
     function start() { stop(); refresh(); timer = setInterval(tick, 1000); }
     function stop() { if (timer) clearInterval(timer); timer = null; }
 
-    return { start, stop, refresh };
+    function select(stage) { selected = stage; scope = "node"; if (last) render(last); }
+
+    return { start, stop, refresh, select };
   }
 
   window.EBPipeline = { mount };

@@ -15,6 +15,8 @@
 // VAD) at read time; the monitor only adds the recent-event history and rates.
 // Every string it returns is already in the cockpit's language (pt/en/fr).
 
+const plain = require("./meeting_pipeline_plain");
+
 const STAGES = ["capture", "gate", "stt", "filters", "transcript", "copilot"];
 
 // Event name -> stage. Checked in order; first match wins.
@@ -235,7 +237,11 @@ class PipelineMonitor {
         if (open && open.end == null) open.end = at;
       }
       if (QUIET_EVENTS.has(name)) return;
-      this.events.push({ at, stage, name, level: levelOf(name), detail: summarize(event) });
+      const fields = {};
+      for (const [key, value] of Object.entries(event)) {
+        if (key !== "event" && key !== "time" && key !== "text" && (typeof value !== "object" || value === null)) fields[key] = value;
+      }
+      this.events.push({ at, stage, name, level: levelOf(name), detail: summarize(event), fields });
       if (this.events.length > this.maxEvents) this.events.splice(0, this.events.length - this.maxEvents);
     } catch {
       // Observability must never break the pipeline it observes.
@@ -454,6 +460,43 @@ class PipelineMonitor {
     };
 
     const nodes = [capture, gate, stt, filters, transcript, copilot];
+
+    // Plain language on top of the technical view: what the stage is, what to
+    // do when it is not green, and a subtitle without internal identifiers. The
+    // technical subtitle is kept as its own row for when it is needed.
+    const lang = Object.keys(LANG_INDEX).includes(live.language) ? live.language : "pt";
+    const plainSub = {
+      capture: plain.sourceLabel(health.audioSource, lang) || L("none"),
+      stt: sttLive
+        ? plain.pick(lang, [`${plain.providerName(streaming.provider)} transcrevendo`, `${plain.providerName(streaming.provider)} transcribing`, `${plain.providerName(streaming.provider)} transcrit`])
+        : streaming.status === "fallback"
+          ? plain.pick(lang, ["modo reserva (mais lento)", "backup mode (slower)", "mode de secours (plus lent)"])
+          : plain.pick(lang, ["nenhum provedor ativo", "no active provider", "aucun fournisseur actif"]),
+      filters: plain.pick(lang, ["remove texto inventado e repetido", "removes invented and repeated text", "retire le texte inventé et répété"]),
+      transcript: plain.pick(lang, [`${this.words} palavras · ${wordsLastMinute} por minuto`, `${this.words} words · ${wordsLastMinute} per minute`, `${this.words} mots · ${wordsLastMinute} par minute`]),
+    };
+    for (const node of nodes) {
+      node.explain = plain.pick(lang, plain.EXPLAIN[node.id]);
+      if (plainSub[node.id] && plainSub[node.id] !== node.subtitle) {
+        node.metrics.push([plain.pick(lang, ["Nome técnico", "Technical name", "Nom technique"]), node.subtitle]);
+        node.subtitle = plainSub[node.id];
+      }
+      if (node.status === "warn" || node.status === "error") {
+        node.advice = node.id === "copilot"
+          ? plain.pick(lang, cp.suggestion ? plain.ADVICE.copilotSuggestion : plain.ADVICE.copilotAi)
+          : node.id === "stt" && !node.reason
+            // Yellow only because a provider was paused in the last minutes.
+            ? plain.pick(lang, ["Houve uma troca de provedor há pouco, e a transcrição já voltou. Nada a fazer.", "A provider was switched recently and transcription is back. Nothing to do.", "Un fournisseur a été changé récemment et la transcription est revenue. Rien à faire."])
+            : plain.pick(lang, plain.ADVICE[node.id]);
+      }
+    }
+    // Manual control of the transcription provider (the user's override).
+    stt.controls = {
+      recording,
+      pin: live.manualPin || null,
+      current: sttLive ? streaming.provider : null,
+      options: providers.map((p) => ({ id: p.id, name: plain.providerName(p.id), state: p.state, label: p.label, detail: p.detail })),
+    };
     // An edge "flows" when its downstream stage produced something recently.
     const flowing = {
       "capture>gate": recording && msSinceAudio != null && msSinceAudio < 3000,
@@ -499,7 +542,7 @@ class PipelineMonitor {
       edges,
       alerts,
       timeline,
-      events: this.events.slice(-200).reverse(),
+      events: this.events.slice(-200).reverse().map((event) => ({ ...event, plain: plain.eventText(event.name, event.fields, lang) })),
     };
   }
 }
