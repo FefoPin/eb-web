@@ -34,7 +34,11 @@ so later versions are picked up automatically — you do not paste it again.
 It saves in two ways:
 
 - **Live.** While a conversation is open, it waits for the reply to stop
-  streaming and sends the conversation.
+  streaming, then reads the conversation from the site's own API (with your
+  session) and sends it. The page is used only to notice that something changed,
+  never as the source of the text: ChatGPT and Claude rename their markup without
+  notice, and ChatGPT only keeps the last turns in the page. Only the branch you
+  see is saved; regenerated answers and edited prompts you moved away from are not.
 - **Sweep.** Once a night it asks ChatGPT's and Claude's own APIs for
   conversations updated since the last sweep. This is what catches conversations
   you never opened on this machine, including ones asked on your phone.
@@ -42,12 +46,32 @@ It saves in two ways:
 The sweep only runs while a tab for that site is open. If you go a few days
 without opening one, the sweep reaches further back the next time it runs.
 
+If you set `conversation_ingestion.capture.port` to something other than 4025,
+open the script from that port instead. The server stamps its own address into
+the script it serves, including the update URL.
+
 ### Checking that it is actually working
 
-A sweep that finds nothing and a sweep that never ran look identical in the
-server's ingest log, so do not use the log for this. The userscript reports what
-it did to `99_Config/capture-review/userscript-telemetry.json` in your vault,
-with one entry per provider:
+The quickest check is the status light in the bottom-right corner of the site
+(userscript 0.11+):
+
+| Colour | Meaning |
+|---|---|
+| green — *Em dia* | connected, and something synced in the last 26 hours |
+| blue — *Salvando… / Sincronizando* | working right now |
+| orange — *Desatualizado* | connected, but nothing has synced for 26+ hours |
+| red — *Brain desligado*, *Faça login*, *Bloqueado (política)*… | needs you; the card says what to do |
+
+Click it for a card with this conversation's saved state, the last sync, the last
+live capture and the next automatic run, plus *Salvar esta conversa*,
+*Sincronizar agora*, *Sincronizar tudo* and, when red, *Tentar de novo*. Its dates
+come from the capture server (`GET /v1/capture/pill`), so every tab agrees.
+
+For the detail behind it: a sweep that finds nothing and a sweep that never ran
+look identical in the server's ingest log, so do not use the log for this. The
+userscript reports what it did to
+`99_Config/capture-review/userscript-telemetry.json` in your vault, with one
+entry per provider:
 
 | Field | What it tells you |
 |---|---|

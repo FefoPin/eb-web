@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Even Brain Conversation Capture
 // @namespace    even-brain.local
-// @version      0.9.1
+// @version      0.11.1
 // @description  Local-first capture of ChatGPT and Claude web conversations into the Even Brain Vault (live capture + configurable quick/full sweep + daily auto-sweep + health reporting). Sends only to http://127.0.0.1. No data leaves your machine.
 // @author       Even Brain
 // @match        https://chatgpt.com/*
@@ -21,10 +21,17 @@
  * How it works
  * ------------
  * While you use ChatGPT / Claude normally, this script watches the open
- * conversation. When the visible messages stop changing (i.e. the assistant
- * finished streaming), it POSTs the conversation to the local Even Brain capture
- * server. The server dedupes by provider + conversation id, so re-sends are cheap
- * and never create duplicates.
+ * conversation. When the page stops changing (i.e. the assistant finished
+ * streaming), it reads the conversation from the site's own same-origin API and
+ * POSTs it to the local Even Brain capture server. The server dedupes by
+ * provider + conversation id, so re-sends are cheap and never create duplicates.
+ *
+ * The page DOM is only a "something changed" signal, never the content source
+ * (since v0.10.0). Both sites rename their markup without notice — in Sep 2026
+ * ChatGPT dropped data-message-author-role and Claude renamed
+ * .font-claude-message — and ChatGPT now virtualizes the thread, so the DOM holds
+ * only the last turn or two. Scraping it silently saved nothing (ChatGPT) or
+ * user-only transcripts (Claude).
  *
  * First run pairs automatically with the local capture server. If automatic
  * pairing is disabled, use the deployment-provided capture credential.
@@ -42,8 +49,6 @@
     token: "",
     pollMs: 45000, // periodic re-check while a conversation is open
     debounceMs: 3000, // wait for streaming to settle before sending
-    paused: false,
-    excluded: {}, // conversationId -> true ("don't save this conversation")
     // Backend-API sweep: pull ALL conversations updated since this date straight
     // from ChatGPT/Claude's own (authenticated, same-origin) API. This is what
     // catches project conversations you didn't open AND questions asked on mobile
@@ -68,11 +73,21 @@
   };
 
   function loadCfg() {
+    let c;
     try {
-      return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(CFG_KEY) || "{}"));
+      c = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(CFG_KEY) || "{}"));
     } catch {
-      return Object.assign({}, DEFAULTS);
+      c = Object.assign({}, DEFAULTS);
     }
+    // v0.11.0 removed Pause and "Don't save this conversation" from the menu. A
+    // pause or exclusion saved by an older version would otherwise be permanent
+    // and invisible, so drop them.
+    delete c.paused;
+    delete c.excluded;
+    // The capture server stamps its own address into the script it serves, so
+    // the address always comes from the installed script, never an old save.
+    c.endpoint = DEFAULTS.endpoint;
+    return c;
   }
   function saveCfg(cfg) {
     localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
@@ -153,49 +168,26 @@
     return t || "Untitled conversation";
   }
 
-  function cleanText(el) {
-    if (!el) return "";
-    // innerText preserves visible line breaks / list layout reasonably well.
-    return (el.innerText || el.textContent || "").replace(/ /g, " ").trim();
-  }
+  // Known turn markers, old and new. Used ONLY to recognise that a conversation
+  // page is showing messages (policy-gate check) — never to read content, so a
+  // future rename degrades that check alone, not capture.
+  const TURN_SELECTOR = [
+    "[data-message-author-role]", // ChatGPT until Sep 2026
+    "[data-turn-key]", "[data-content-search-unit-key]", "[data-conversation-role]", // ChatGPT Sep 2026
+    '[data-testid="user-message"]', ".font-claude-message", ".font-claude-response", // Claude
+  ].join(", ");
 
-  function extractChatGpt() {
-    const nodes = Array.from(document.querySelectorAll("[data-message-author-role]"));
-    return nodes
-      .map((n) => {
-        const role = n.getAttribute("data-message-author-role") || "assistant";
-        const body = n.querySelector(".markdown, .whitespace-pre-wrap, [class*='prose']") || n;
-        return { role, text: cleanText(body) };
-      })
-      .filter((m) => m.text);
-  }
-
-  function extractClaude() {
-    // Claude marks user turns with data-testid="user-message"; assistant turns
-    // render inside .font-claude-message. Walk them in document order.
-    const nodes = Array.from(document.querySelectorAll('[data-testid="user-message"], .font-claude-message'));
-    const seen = new Set();
-    const out = [];
-    for (const n of nodes) {
-      if (seen.has(n)) continue;
-      seen.add(n);
-      const isUser = n.matches('[data-testid="user-message"]') || n.closest('[data-testid="user-message"]');
-      out.push({ role: isUser ? "user" : "assistant", text: cleanText(n) });
-    }
-    return out.filter((m) => m.text);
-  }
-
-  function extractMessages() {
-    const p = provider();
-    if (p === "chatgpt") return extractChatGpt();
-    if (p === "claude") return extractClaude();
-    return [];
+  // Selector-free "the transcript changed" signal: the text volume of the main
+  // pane. textContent (not innerText) so polling it never forces a layout.
+  function activitySignal() {
+    const root = document.querySelector("main") || document.body;
+    return root ? (root.textContent || "").length : 0;
   }
 
   function isStreaming() {
     // A visible stop/generating control means the assistant is still writing.
     return !!document.querySelector(
-      '[data-testid="stop-button"], [aria-label*="Stop" i], button[aria-label*="Parar" i], [data-state="streaming"]'
+      '[data-testid="stop-button"], [aria-label*="Stop" i], button[aria-label*="Parar" i], [data-state="streaming"], [data-is-streaming="true"]'
     );
   }
 
@@ -211,106 +203,256 @@
   // Status pill UI.
   // -------------------------------------------------------------------------
 
-  let pill, pillText, menu;
-  function buildUi() {
-    if (pill) return;
-    pill = document.createElement("div");
-    pill.style.cssText = [
-      "position:fixed", "z-index:2147483647", "bottom:16px", "right:16px",
-      "font:12px/1.4 system-ui,sans-serif", "background:#1f2430", "color:#e6e6e6",
-      "border:1px solid #3a4150", "border-radius:20px", "padding:6px 12px",
-      "box-shadow:0 2px 10px rgba(0,0,0,.35)", "cursor:pointer", "user-select:none",
-      "display:flex", "align-items:center", "gap:6px",
-    ].join(";");
-    const dot = document.createElement("span");
-    dot.id = "even-dot";
-    dot.style.cssText = "width:8px;height:8px;border-radius:50%;background:#888;display:inline-block";
-    pillText = document.createElement("span");
-    pillText.textContent = "Even Brain";
-    pill.appendChild(dot);
-    pill.appendChild(pillText);
-    pill.addEventListener("click", toggleMenu);
-    document.body.appendChild(pill);
+  // One traffic light answers "is my Brain up to date?" at a glance:
+  //   green  = connected, synced within STALE_AFTER_H, nothing failing
+  //   blue   = working right now (saving / syncing)
+  //   orange = works, but the last sync is old (nothing has run for a day+)
+  //   red    = something needs you (server off, login expired, policy gate…)
+  // Clicking it opens a card with the details and only the actions that matter.
+  // The dates come from the capture server, so every tab of a site agrees.
+  const STALE_AFTER_H = 26; // the daily 22:30 sweep plus slack
+  const COLORS = { green: "#3fb950", blue: "#58a6ff", orange: "#d29922", red: "#f85149", gray: "#8b949e" };
 
-    menu = document.createElement("div");
-    menu.style.cssText = [
-      "position:fixed", "z-index:2147483647", "bottom:52px", "right:16px",
-      "font:12px/1.5 system-ui,sans-serif", "background:#1f2430", "color:#e6e6e6",
-      "border:1px solid #3a4150", "border-radius:10px", "padding:6px", "display:none",
-      "min-width:190px", "box-shadow:0 4px 16px rgba(0,0,0,.4)",
-    ].join(";");
-    menu.innerHTML = "";
-    addMenuItem("Save now", () => captureNow(true));
-    addMenuItem(`Sync now (~${cfg.quickSyncHours || 36}h)`, () => syncRecent("quick"));
-    addMenuItem("Full sync (2 months)", () => syncRecent("full"));
-    addMenuItem("Sync missed nights", () => syncRecent("catchup"));
-    addMenuItem("Open local note", openLocalNote);
-    addMenuItem("Set token", setToken);
-    pauseItem = addMenuItem("", togglePause);
-    excludeItem = addMenuItem("", toggleExclude);
-    document.body.appendChild(menu);
-    refreshMenuLabels();
+  // Failure codes -> what the user sees and what to do about it.
+  const ERRORS = {
+    offline: { short: "Brain desligado", title: "O Even Brain não está respondendo", hint: "O servidor local de captura está parado. Inicie o Even Brain (ou npm run start:capture) e clique em Tentar de novo." },
+    unpaired: { short: "Não conectado", title: "Não conectado ao Even Brain", hint: "Clique em Tentar de novo para reconectar automaticamente." },
+    policy_gate: { short: "Bloqueado (política)", title: "Um aviso de política da rede está na frente do site", hint: "Aceite o aviso nesta aba e clique em Tentar de novo." },
+    no_session: { short: "Faça login", title: "Sua sessão no site expirou", hint: "Entre na sua conta neste site e clique em Tentar de novo." },
+    read_failed: { short: "Erro de leitura", title: "Não consegui ler a conversa no site", hint: "Clique em Tentar de novo. Se continuar, o site pode ter mudado a API — reporte o problema." },
+    rejected: { short: "Erro ao salvar", title: "O Even Brain recusou a conversa", hint: "Clique em Tentar de novo. Se continuar, veja o log em 99_Config/logs/conversation-capture.log." },
+    sync_failed: { short: "Sync falhou", title: "A sincronização falhou", hint: "Clique em Tentar de novo." },
+  };
+
+  const ui = {
+    busy: null, // text while saving/syncing
+    error: null, // { code, at }
+    serverOk: null, // null = not checked yet
+    remote: null, // last GET /v1/capture/pill
+    savedAt: {}, // conversationId -> ms of a save confirmed in this tab
+  };
+
+  function ago(ms) {
+    if (!ms) return "nunca";
+    const diff = Date.now() - ms;
+    const d = new Date(ms);
+    const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    if (diff < 60000) return "agora mesmo";
+    if (diff < 3600000) return `há ${Math.round(diff / 60000)} min`;
+    const today = new Date();
+    if (d.toDateString() === today.toDateString()) return `hoje ${hm}`;
+    const y = new Date(today);
+    y.setDate(today.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return `ontem ${hm}`;
+    return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")} ${hm}`;
+  }
+  const ms = (iso) => (iso ? Date.parse(iso) || 0 : 0);
+
+  // The newest moment this site's data provably reached the Brain.
+  function lastGoodAt() {
+    const r = (ui.remote && ui.remote.provider) || {};
+    return Math.max(ms(r.last_sweep_at), ms(r.last_capture_at), cfg.lastSweepAt || 0, ...Object.values(ui.savedAt), 0);
   }
 
-  let pauseItem, excludeItem;
-  function addMenuItem(label, onClick) {
-    const item = document.createElement("div");
-    item.textContent = label;
-    item.style.cssText = "padding:6px 10px;border-radius:6px;cursor:pointer";
-    item.addEventListener("mouseenter", () => (item.style.background = "#2c3342"));
-    item.addEventListener("mouseleave", () => (item.style.background = "transparent"));
-    item.addEventListener("click", (e) => {
+  function computeState() {
+    if (ui.busy) return { color: "blue", pill: ui.busy, title: ui.busy, hint: "Enviando para o seu Even Brain…" };
+    let code = ui.error && ui.error.code;
+    if (!code && ui.serverOk === false) code = "offline";
+    if (!code && ui.serverOk && !cfg.token) code = "unpaired";
+    const r = (ui.remote && ui.remote.provider) || {};
+    // A failed nightly sweep counts until a later one succeeds.
+    if (!code && r.last_sweep_error && ms(r.last_sweep_error.at) > ms(r.last_sweep_at)) {
+      code = r.last_sweep_error.error === "policy_gate" ? "policy_gate" : r.last_sweep_error.error === "no_session" ? "no_session" : "sync_failed";
+    }
+    if (code) {
+      const e = ERRORS[code] || ERRORS.sync_failed;
+      return { color: "red", pill: e.short, title: e.title, hint: e.hint, retry: true };
+    }
+    if (ui.serverOk === null) return { color: "gray", pill: "Verificando…", title: "Verificando o Even Brain…", hint: "" };
+    const last = lastGoodAt();
+    if (!last || Date.now() - last > STALE_AFTER_H * 3600000) {
+      return {
+        color: "orange",
+        pill: `Desatualizado · ${ago(last)}`,
+        title: "Faz tempo que nada foi sincronizado",
+        hint: "Tudo está conectado, mas a última sincronização é antiga. Clique em Sincronizar agora.",
+      };
+    }
+    return { color: "green", pill: `Em dia · ${ago(last)}`, title: "Tudo em dia", hint: "Suas conversas estão chegando ao Even Brain." };
+  }
+
+  function nextScheduledSweep() {
+    const hm = `${String(cfg.sweepHour ?? 22).padStart(2, "0")}:${String(cfg.sweepMinute ?? 30).padStart(2, "0")}`;
+    return cfg.lastSweepDay === todayLocal() ? `amanhã ${hm}` : `hoje ${hm}`;
+  }
+
+  function conversationLine() {
+    const id = conversationId();
+    if (!id) return "Nenhuma conversa aberta";
+    const c = ui.remote && ui.remote.conversation_id === id ? ui.remote.conversation : null;
+    const savedHere = ui.savedAt[id] || 0;
+    const savedAt = Math.max(savedHere, c ? ms(c.last_synced_at) : 0);
+    if (savedAt) return `✓ Salva ${ago(savedAt)}${c && c.message_count ? ` · ${c.message_count} mensagens` : ""}`;
+    if (armState[id] && armState[id].armed) return "Será salva quando a resposta terminar";
+    return "Não salva — só leitura (use Salvar para incluir)";
+  }
+
+  let pill, dot, pillText, card;
+  function el(tag, css, text) {
+    const n = document.createElement(tag);
+    if (css) n.style.cssText = css;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function button(label, primary, onClick) {
+    const b = el(
+      "button",
+      `all:unset;box-sizing:border-box;display:block;width:100%;text-align:center;padding:7px 10px;margin-top:6px;border-radius:8px;cursor:pointer;font:600 12px/1.3 system-ui,sans-serif;${
+        primary ? "background:#2f81f7;color:#fff" : "background:#2c3342;color:#e6e6e6"
+      }`,
+      label
+    );
+    b.addEventListener("click", (e) => {
       e.stopPropagation();
       onClick();
-      refreshMenuLabels();
     });
-    menu.appendChild(item);
-    return item;
+    return b;
   }
-  function refreshMenuLabels() {
-    if (pauseItem) pauseItem.textContent = cfg.paused ? "Resume capture" : "Pause capture";
-    const id = conversationId();
-    if (excludeItem) excludeItem.textContent = id && cfg.excluded[id] ? "Save this conversation" : "Don't save this conversation";
-  }
-  function toggleMenu(e) {
-    e.stopPropagation();
-    if (!menu) return;
-    menu.style.display = menu.style.display === "none" ? "block" : "none";
-    refreshMenuLabels();
-  }
-  document.addEventListener("click", () => menu && (menu.style.display = "none"));
 
-  function setStatus(kind, text) {
+  function buildUi() {
+    if (pill) return;
+    pill = el(
+      "div",
+      [
+        "position:fixed", "z-index:2147483647", "bottom:16px", "right:16px",
+        "font:12px/1.4 system-ui,sans-serif", "background:#1f2430", "color:#e6e6e6",
+        "border:1px solid #3a4150", "border-radius:20px", "padding:6px 12px",
+        "box-shadow:0 2px 10px rgba(0,0,0,.35)", "cursor:pointer", "user-select:none",
+        "display:flex", "align-items:center", "gap:7px",
+      ].join(";")
+    );
+    const style = el("style", null, "@keyframes evenPulse{0%,100%{opacity:1}50%{opacity:.3}}");
+    dot = el("span", "width:9px;height:9px;border-radius:50%;background:#8b949e;display:inline-block;flex:none");
+    pillText = el("span", null, "Even Brain");
+    pill.append(style, dot, pillText);
+    pill.addEventListener("click", (e) => {
+      e.stopPropagation();
+      card.style.display = card.style.display === "none" ? "block" : "none";
+      if (card.style.display === "block") refreshRemote();
+      render();
+    });
+    card = el(
+      "div",
+      [
+        "position:fixed", "z-index:2147483647", "bottom:54px", "right:16px", "width:290px",
+        "font:12px/1.45 system-ui,sans-serif", "background:#1f2430", "color:#e6e6e6",
+        "border:1px solid #3a4150", "border-radius:12px", "padding:12px", "display:none",
+        "box-shadow:0 6px 20px rgba(0,0,0,.45)",
+      ].join(";")
+    );
+    card.addEventListener("click", (e) => e.stopPropagation());
+    document.body.append(pill, card);
+    render();
+  }
+  document.addEventListener("click", () => card && (card.style.display = "none"));
+
+  // ChatGPT's app shell (Sep 2026) re-renders <body> after hydration and drops
+  // foreign nodes, so a pill appended once at document-idle vanished while the
+  // script kept running. Re-attach it whenever it has been detached.
+  function ensureUiMounted() {
+    if (!pill || !document.body) return;
+    if (!pill.isConnected) document.body.appendChild(pill);
+    if (card && !card.isConnected) document.body.appendChild(card);
+  }
+
+  function render() {
     if (!pill) return;
-    const dot = pill.querySelector("#even-dot");
-    const colors = { ok: "#3fb950", warn: "#d29922", err: "#f85149", idle: "#888", busy: "#58a6ff" };
-    dot.style.background = colors[kind] || "#888";
-    pillText.textContent = text;
+    const s = computeState();
+    const color = COLORS[s.color];
+    dot.style.background = color;
+    dot.style.animation = s.color === "blue" ? "evenPulse 1s ease-in-out infinite" : "none";
+    pill.style.borderColor = s.color === "green" || s.color === "gray" ? "#3a4150" : color;
+    pillText.textContent = s.pill;
+    if (card.style.display === "none") return;
+
+    card.replaceChildren();
+    const head = el("div", `border-left:3px solid ${color};padding:2px 0 2px 9px;margin-bottom:10px`);
+    head.append(el("div", "font-weight:700;font-size:13px", s.title));
+    if (s.hint) head.append(el("div", "color:#b1bac4;margin-top:2px", s.hint));
+    card.append(head);
+
+    const r = (ui.remote && ui.remote.provider) || {};
+    const sweepAt = Math.max(ms(r.last_sweep_at), cfg.lastSweepAt || 0);
+    const rows = [
+      ["Esta conversa", conversationLine()],
+      ["Última sincronização", sweepAt ? `${ago(sweepAt)}${r.last_sweep_scanned != null && ms(r.last_sweep_at) >= (cfg.lastSweepAt || 0) ? ` · ${r.last_sweep_scanned} verificadas` : ""}` : "nunca"],
+      ["Última captura ao vivo", ago(ms(r.last_capture_at))],
+      ["Próxima automática", nextScheduledSweep()],
+      ["Even Brain", ui.serverOk ? `Conectado · v${SCRIPT_VERSION}` : ui.serverOk === false ? "Desligado" : "Verificando…"],
+    ];
+    const table = el("div", "display:grid;grid-template-columns:auto 1fr;gap:4px 10px;margin-bottom:6px");
+    for (const [k, v] of rows) table.append(el("div", "color:#8b949e;white-space:nowrap", k), el("div", "text-align:right", v));
+    card.append(table);
+
+    if (s.retry) card.append(button("Tentar de novo", true, retryAll));
+    if (conversationId()) card.append(button("Salvar esta conversa", !s.retry, () => captureNow(true)));
+    card.append(button(`Sincronizar agora (últimas ${cfg.quickSyncHours || 36}h)`, false, () => syncRecent("quick")));
+    const full = el("div", "text-align:center;margin-top:8px;color:#8b949e;cursor:pointer;text-decoration:underline", "Sincronizar tudo (2 meses)");
+    full.addEventListener("click", (e) => {
+      e.stopPropagation();
+      syncRecent("full");
+    });
+    card.append(full);
   }
 
-  function togglePause() {
-    cfg.paused = !cfg.paused;
-    saveCfg(cfg);
-    setStatus(cfg.paused ? "warn" : "idle", cfg.paused ? "Paused" : "Even Brain");
-  }
-  function toggleExclude() {
-    const id = conversationId();
-    if (!id) return;
-    if (cfg.excluded[id]) delete cfg.excluded[id];
-    else cfg.excluded[id] = true;
-    saveCfg(cfg);
-    setStatus(cfg.excluded[id] ? "warn" : "idle", cfg.excluded[id] ? "Not saving" : "Even Brain");
-  }
-  function setToken() {
-    const t = prompt("Paste the deployment-provided Even Brain capture token. Normal personal installs pair automatically:", cfg.token || "");
-    if (t != null) {
-      cfg.token = t.trim();
-      saveCfg(cfg);
-      setStatus("idle", "Token set");
+  // Kept as the single entry point the capture/sync code reports through.
+  //   busy -> working; ok -> success (clears errors); err -> failure code
+  function setStatus(kind, text) {
+    if (kind === "busy") ui.busy = text;
+    else {
+      ui.busy = null;
+      if (kind === "ok") ui.error = null;
+      if (kind === "err") ui.error = { code: text, at: Date.now() };
     }
+    render();
   }
-  function openLocalNote() {
-    alert("The captured note lives in your Vault under\n90_Imports/<Provider>/…\nOpen it from Obsidian or the Even Brain cockpit.");
+
+  async function refreshRemote() {
+    if (!cfg.token) return;
+    const p = provider();
+    if (!p) return;
+    const id = conversationId() || "";
+    try {
+      const res = await request("GET", `${cfg.endpoint}/v1/capture/pill?provider=${p}&conversation_id=${encodeURIComponent(id)}`, {
+        headers: { Authorization: `Bearer ${cfg.token}` },
+        timeout: 6000,
+      });
+      if (res.status >= 200 && res.status < 300 && res.json) {
+        ui.serverOk = true;
+        ui.remote = { ...res.json, conversation_id: id };
+      } else if (res.status === 401) {
+        cfg.token = "";
+        saveCfg(cfg);
+      }
+    } catch {
+      ui.serverOk = false;
+    }
+    render();
+  }
+
+  async function retryAll() {
+    ui.error = null;
+    setStatus("busy", "Reconectando…");
+    const health = await checkServer();
+    ui.serverOk = !!health;
+    if (!health) return setStatus("err", "offline");
+    if (!cfg.token && !(await autoPair())) return setStatus("err", "unpaired");
+    setStatus("idle");
+    await refreshRemote();
+    // A retry after a failed sync should actually retry the sync.
+    const r = (ui.remote && ui.remote.provider) || {};
+    if (r.last_sweep_error && ms(r.last_sweep_error.at) > ms(r.last_sweep_at)) syncRecent("catchup");
+    else if (conversationId()) captureNow(true);
   }
 
   // -------------------------------------------------------------------------
@@ -318,60 +460,93 @@
   // -------------------------------------------------------------------------
 
   let lastSentHash = "";
-  let lastSeenHash = "";
+  let lastSignal = -1;
   let lastChangeAt = 0;
+  let pendingChange = false; // the page changed since the last API read
+  let fetching = false;
+  let lastFetchAt = 0;
+  const MIN_FETCH_GAP_MS = 8000; // a noisy page never turns into an API hammer
   // Per-conversation "armed" state. We only AUTO-capture a conversation once its
   // transcript has grown while the page was open. This respects the Vault's date
   // cutoff intent: merely opening/reading an OLD pre-cutoff thread never captures
   // it, but a brand-new chat (which starts empty) and any continued thread do.
-  // "Save now" bypasses arming entirely.
+  // "Save now" bypasses arming entirely. The count comes from the API, not the
+  // DOM, so a virtualized thread cannot fake "growth" by scrolling.
   const armState = {}; // conversationId -> { baselineCount, armed }
+  const baselineTriedAt = {}; // conversationId -> ms of the last baseline attempt
+
+  function updateArm(id, count) {
+    if (!armState[id]) armState[id] = { baselineCount: count, armed: newChatSeenThisLoad };
+    if (count > armState[id].baselineCount) armState[id].armed = true;
+  }
 
   async function postCapture(force) {
     const p = provider();
     const id = conversationId();
-    if (!p || !id) return;
-    if (cfg.paused && !force) return;
-    if (cfg.excluded[id]) return;
-    // Don't auto-send a conversation that hasn't grown since the page opened
-    // (e.g. passively reading an old thread). "Save now" passes force=true.
-    if (!force && !(armState[id] && armState[id].armed)) return;
+    if (!p || !id || fetching) return;
     if (!cfg.token) {
-      setStatus("warn", "Set token");
+      if (force) setStatus("err", "unpaired");
       return;
     }
-    const messages = extractMessages();
-    if (!messages.length) return;
-    const h = hashMessages(messages);
-    if (!force && h === lastSentHash) return; // nothing new since last send
-
-    setStatus("busy", "Saving…");
-    const body = {
-      provider: p,
-      conversation_id: id,
-      title: pageTitle(),
-      source_url: location.href.split("?")[0],
-      updated_at: new Date().toISOString(),
-      messages,
-    };
+    fetching = true;
+    lastFetchAt = Date.now();
     try {
-      const res = await sendCapture(body); // handles token + one re-pair on 401
-      if (res.status === 401) {
-        setStatus("err", "Bad token");
+      let convo;
+      try {
+        convo = await fetchConversation(p, id);
+      } catch (e) {
+        const reason = (e && e.message) || "api_error";
+        setStatus("err", reason === "policy_gate" || reason === "no_session" ? reason : "read_failed");
+        reportTelemetry("capture_error", { error: reason.slice(0, 120) });
         return;
       }
-      if (res.status < 200 || res.status >= 300) {
-        setStatus("err", res.status ? `Error ${res.status}` : "Offline");
+      const messages = convo.messages;
+      if (!messages.length) return;
+      updateArm(id, messages.length);
+      // Don't auto-send a conversation that hasn't grown since the page opened
+      // (e.g. passively reading an old thread). "Save now" passes force=true.
+      if (!force && !armState[id].armed) return;
+      // Still streaming: the page keeps changing, so the next settle retries.
+      if (!force && convo.incomplete) {
+        pendingChange = true;
         return;
       }
-      lastSentHash = h;
-      const now = new Date();
-      const hh = String(now.getHours()).padStart(2, "0");
-      const mm = String(now.getMinutes()).padStart(2, "0");
-      setStatus("ok", `Saved ${hh}:${mm}`);
-      reportTelemetry("capture", { messages: messages.length });
-    } catch (e) {
-      setStatus("err", "Offline");
+      const h = hashMessages(messages);
+      if (!force && h === lastSentHash) return; // nothing new since last send
+
+      setStatus("busy", "Salvando…");
+      const body = {
+        provider: p,
+        conversation_id: id,
+        title: convo.title || pageTitle(),
+        source_url: location.href.split("?")[0],
+        created_at: convo.createdAt || "",
+        updated_at: convo.updatedAt || new Date().toISOString(),
+        messages,
+      };
+      try {
+        const res = await sendCapture(body); // handles token + one re-pair on 401
+        if (res.status === 401) {
+          setStatus("err", "unpaired");
+          return;
+        }
+        if (res.status < 200 || res.status >= 300) {
+          setStatus("err", res.status ? "rejected" : "offline");
+          return;
+        }
+        lastSentHash = h;
+        ui.savedAt[id] = Date.now();
+        ui.serverOk = true;
+        setStatus("ok");
+        reportTelemetry("capture", { messages: messages.length });
+        // The server writes the note asynchronously; read back its state after.
+        setTimeout(refreshRemote, 4000);
+      } catch (e) {
+        ui.serverOk = false;
+        setStatus("err", "offline");
+      }
+    } finally {
+      fetching = false;
     }
   }
 
@@ -381,41 +556,40 @@
   // OLD thread opened directly still needs to grow before it auto-captures.
   let newChatSeenThisLoad = false;
 
-  // Send once the transcript has been stable for debounceMs and not streaming.
+  // Read the conversation once the page has been stable for debounceMs and is
+  // not streaming. The page only says *that* something changed; the API says what.
   function tick() {
+    ensureUiMounted();
     const rawPath = location.pathname;
-    if (rawPath === "/" || /\/c\/WEB:/i.test(rawPath)) newChatSeenThisLoad = true;
+    // Claude starts a new chat at /new (ChatGPT at / or /c/WEB:…).
+    if (rawPath === "/" || rawPath === "/new" || /\/c\/WEB:/i.test(rawPath)) newChatSeenThisLoad = true;
     const id = conversationId();
-    if (!id) {
-      setStatus("idle", "Even Brain");
-      return;
-    }
-    if (cfg.paused) {
-      setStatus("warn", "Paused");
-      return;
-    }
-    if (cfg.excluded[id]) {
-      setStatus("warn", "Not saving");
-      return;
-    }
-    const messages = extractMessages();
-    if (!messages.length) return;
+    if (!id || !cfg.token) return;
+    // Claude's API has no "still writing" flag, so never read mid-stream.
+    if (!armState[id] && isStreaming()) return;
 
-    // Establish a per-conversation baseline the first time we see it. An empty
-    // chat (new) baselines at 0 so its first exchange counts as growth.
-    if (!armState[id]) armState[id] = { baselineCount: messages.length, armed: newChatSeenThisLoad };
-    if (messages.length > armState[id].baselineCount) armState[id].armed = true;
+    // Baseline a conversation the moment it appears, from the server's state —
+    // before the user can add to it — so later growth is measured correctly.
+    if (!armState[id]) {
+      if (!fetching && Date.now() - (baselineTriedAt[id] || 0) > 30000) {
+        baselineTriedAt[id] = Date.now();
+        postCapture(false);
+      }
+      return;
+    }
 
-    const h = hashMessages(messages);
-    if (h !== lastSeenHash) {
-      lastSeenHash = h;
+    const sig = activitySignal();
+    if (sig !== lastSignal) {
+      lastSignal = sig;
       lastChangeAt = Date.now();
+      pendingChange = true;
       return;
     }
-    if (isStreaming()) return;
-    if (Date.now() - lastChangeAt >= cfg.debounceMs && h !== lastSentHash && armState[id].armed) {
-      postCapture(false);
-    }
+    if (!pendingChange || fetching || isStreaming()) return;
+    if (Date.now() - lastChangeAt < cfg.debounceMs) return;
+    if (Date.now() - lastFetchAt < MIN_FETCH_GAP_MS) return; // stays pending
+    pendingChange = false;
+    postCapture(false);
   }
 
   function captureNow(force) {
@@ -504,7 +678,7 @@
   // The gate rendered in place of the app itself. Deliberately conservative: a
   // real conversation page always has message nodes, so never misread one.
   function pageIsPolicyGate() {
-    if (document.querySelector('[data-message-author-role], [data-testid="user-message"], .font-claude-message')) return false;
+    if (document.querySelector(TURN_SELECTOR)) return false;
     const text = ((document.body && document.body.innerText) || "").slice(0, 4000);
     return /acceptable use policy/i.test(text) && /\bproceed\b/i.test(text);
   }
@@ -523,7 +697,7 @@
     try {
       request("POST", `${cfg.endpoint}/v1/capture/telemetry`, {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${cfg.token}` },
-        body: JSON.stringify({ provider: p, event, script_version: SCRIPT_VERSION, paused: !!cfg.paused, ...(fields || {}) }),
+        body: JSON.stringify({ provider: p, event, script_version: SCRIPT_VERSION, ...(fields || {}) }),
         timeout: 6000,
       }).catch(() => {});
     } catch {
@@ -542,9 +716,26 @@
       return null;
     }
   }
-  function parseChatgptMapping(convo) {
+  // The mapping is a tree: every edited prompt and regenerated answer stays in
+  // it. Follow current_node up to the root so only the branch on screen is
+  // saved; fall back to every node (time-sorted) if the pointers are missing.
+  function chatgptActiveNodes(convo) {
     const mapping = (convo && convo.mapping) || {};
-    return Object.values(mapping)
+    const chain = [];
+    const seen = new Set();
+    let cur = convo && convo.current_node;
+    while (cur && mapping[cur] && !seen.has(cur)) {
+      seen.add(cur);
+      chain.push(mapping[cur]);
+      cur = mapping[cur].parent;
+    }
+    if (chain.length) return chain.reverse();
+    return Object.values(mapping).sort(
+      (a, b) => ((a && a.message && a.message.create_time) || 0) - ((b && b.message && b.message.create_time) || 0)
+    );
+  }
+  function parseChatgptMapping(convo) {
+    return chatgptActiveNodes(convo)
       .map((n) => n && n.message)
       .filter(Boolean)
       .map((m) => {
@@ -552,8 +743,61 @@
         const text = parts.map((p) => (typeof p === "string" ? p : (p && p.text) || "")).join("\n").trim();
         return { role: (m.author && m.author.role) || "assistant", text, ts: m.create_time || 0 };
       })
-      .filter((m) => m.text && m.role !== "system" && m.role !== "tool")
-      .sort((a, b) => (a.ts || 0) - (b.ts || 0));
+      .filter((m) => m.text && m.role !== "system" && m.role !== "tool");
+  }
+  function chatgptIncomplete(convo) {
+    const nodes = chatgptActiveNodes(convo);
+    const last = nodes.length && nodes[nodes.length - 1] && nodes[nodes.length - 1].message;
+    return !!(last && last.status === "in_progress");
+  }
+  // ChatGPT's list endpoint gives ISO strings, the detail endpoint epoch seconds.
+  function toIso(v) {
+    if (!v) return "";
+    const ms = typeof v === "number" ? v * 1000 : Date.parse(v);
+    return ms ? new Date(ms).toISOString() : "";
+  }
+
+  // Live capture reads the open conversation the same way the sweep does. The
+  // ChatGPT access token and the Claude org id are cached briefly so a settled
+  // page costs one request, not three.
+  let chatgptTokenCache = { value: null, at: 0 };
+  let claudeOrgCache = null;
+  async function fetchConversation(p, id) {
+    if (p === "chatgpt") {
+      if (!chatgptTokenCache.value || Date.now() - chatgptTokenCache.at > 5 * 60000) {
+        chatgptTokenCache = { value: await chatgptAccessToken(), at: Date.now() };
+      }
+      if (!chatgptTokenCache.value) throw new Error("no_session");
+      let d;
+      try {
+        d = await jsonFetch(`/backend-api/conversation/${encodeURIComponent(id)}`, { Authorization: `Bearer ${chatgptTokenCache.value}` });
+      } catch (e) {
+        chatgptTokenCache = { value: null, at: 0 }; // an expired token must not stick
+        throw e;
+      }
+      return {
+        title: (d.title || "").trim(),
+        messages: parseChatgptMapping(d),
+        incomplete: chatgptIncomplete(d),
+        createdAt: toIso(d.create_time),
+        updatedAt: toIso(d.update_time),
+      };
+    }
+    if (!claudeOrgCache) claudeOrgCache = await claudeOrgId();
+    let d;
+    try {
+      d = await jsonFetch(`/api/organizations/${claudeOrgCache}/chat_conversations/${encodeURIComponent(id)}?tree=True&rendering_mode=raw`);
+    } catch (e) {
+      claudeOrgCache = null;
+      throw e;
+    }
+    return {
+      title: (d.name || "").trim(),
+      messages: parseClaude(d),
+      incomplete: false,
+      createdAt: d.created_at || "",
+      updatedAt: d.updated_at || "",
+    };
   }
   async function collectChatgpt(sinceMs, onProgress) {
     const at = await chatgptAccessToken();
@@ -605,8 +849,23 @@
     const withChat = orgs.find((o) => o.capabilities && o.capabilities.includes("chat"));
     return (withChat || orgs[0]).uuid;
   }
+  // Same tree problem as ChatGPT (tree=True returns every retry/edit): walk from
+  // current_leaf_message_uuid through parent_message_uuid to keep one branch.
+  function claudeActiveMessages(convo) {
+    const all = convo.chat_messages || [];
+    const byId = new Map(all.map((m) => [m.uuid, m]));
+    const chain = [];
+    const seen = new Set();
+    let cur = convo.current_leaf_message_uuid;
+    while (cur && byId.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      chain.push(byId.get(cur));
+      cur = byId.get(cur).parent_message_uuid;
+    }
+    return chain.length ? chain.reverse() : all;
+  }
   function parseClaude(convo) {
-    return (convo.chat_messages || [])
+    return claudeActiveMessages(convo)
       .map((m) => {
         let text = m.text || "";
         if (!text && Array.isArray(m.content)) text = m.content.map((c) => (c && c.text) || "").join("\n");
@@ -654,9 +913,8 @@
     if (sweeping) return;
     const manual = mode === "full" || mode === "quick" || mode === true;
     const p = provider();
-    if (!p) { if (manual) setStatus("warn", "Abra ChatGPT/Claude"); return; }
-    if (cfg.paused && !manual) return;
-    if (!cfg.token && !(await autoPair())) { setStatus("warn", "Set token"); return; }
+    if (!p) return;
+    if (!cfg.token && !(await autoPair())) { setStatus("err", "unpaired"); return; }
     sweeping = true;
     const fullSince = Date.parse(cfg.sweepSinceIso) || 0;
     const quickSince = Date.now() - Math.max(1, Number(cfg.quickSyncHours) || 36) * 3600 * 1000;
@@ -682,13 +940,13 @@
         // Re-scanning ~36h nightly costs a handful of conversations the server
         // already dedups by source_hash.
         : (manual ? fullSince : Math.max(fullSince, Math.min(quickSince, (cfg.lastSweepAt || 0) - 6 * 3600 * 1000)));
-    const onProgress = (i, n) => setStatus("busy", `Sync ${i}/${n}`);
+    const onProgress = (i, n) => setStatus("busy", `Sincronizando ${i}/${n}`);
     const modeLabel = mode === "quick" ? "quick" : mode === "catchup" ? "catchup" : (manual ? "full" : "scheduled");
     // Only the 22:30 run consumes the once-a-day guard; a catch-up must not stop
     // tonight's scheduled sweep from happening.
     const isScheduled = mode === false || mode === undefined;
     try {
-      setStatus("busy", "Sync…");
+      setStatus("busy", "Sincronizando…");
       const out = p === "chatgpt" ? await collectChatgpt(sinceMs, onProgress) : await collectClaude(sinceMs, onProgress);
       const sent = out && typeof out === "object" ? out.sent : out;
       const scanned = out && typeof out === "object" ? out.scanned : 0;
@@ -698,14 +956,15 @@
       // whole day, with no retry and nothing in any log.
       if (isScheduled) cfg.lastSweepDay = todayLocal();
       saveCfg(cfg);
-      setStatus("ok", `Synced ${sent}`);
+      setStatus("ok");
+      setTimeout(refreshRemote, 4000);
       reportTelemetry("sweep_done", { mode: modeLabel, sent, scanned, since: new Date(sinceMs).toISOString() });
       return { sent, scanned };
     } catch (e) {
       const reason = (e && e.message) || "sync_error";
       // A policy interstitial is neither "logged out" nor a generic failure: say
       // so, so the cockpit stops reporting a blocked night as a broken userscript.
-      setStatus("err", reason === "policy_gate" ? "Bloqueado (política)" : reason === "no_session" ? "Faça login" : "Sync erro");
+      setStatus("err", reason === "policy_gate" || reason === "no_session" ? reason : "sync_failed");
       reportTelemetry("sweep_error", { mode: modeLabel, error: reason });
       return null;
     } finally {
@@ -715,22 +974,33 @@
 
   async function main() {
     buildUi();
-    setStatus("idle", "Even Brain");
     const health = await checkServer();
-    if (!health) {
-      setStatus("err", "Offline");
-    } else {
-      if (!cfg.token && health.auto_pair) await autoPair();
-      if (!cfg.token) setStatus("warn", "Set token");
-    }
+    ui.serverOk = !!health;
+    if (health && !cfg.token && health.auto_pair) await autoPair();
+    render();
+    refreshRemote();
+    // Keep the light honest: the server's view (other tabs, the nightly sweep)
+    // every minute, and the relative times ("há 5 min") in between.
+    setInterval(async () => {
+      const h = await checkServer();
+      ui.serverOk = !!h;
+      if (h) refreshRemote();
+      else render();
+    }, 60000);
+    setInterval(render, 15000);
     // Fast tick drives streaming-settle detection; slower re-check catches
     // conversations left open without new activity.
     setInterval(tick, 1500);
-    setInterval(() => postCapture(false), cfg.pollMs);
+    // Each poll is an API read now, so only re-check a conversation that is
+    // actually being captured — reading an old thread costs nothing.
+    setInterval(() => {
+      const id = conversationId();
+      if (id && armState[id] && armState[id].armed) postCapture(false);
+    }, cfg.pollMs);
     // The ONLY automatic sweep runs at/after the configured time (default 22:30),
     // once per day, if a ChatGPT/Claude tab happens to be open then. Otherwise the
     // Windows scheduled task opens a tab at 22:30 to trigger it. Manual "Sync
-    // recent (browser)" from the pill menu always works, anytime.
+    // recent (browser)" from the status card always works, anytime.
     setInterval(maybeScheduledSweep, 60000);
     setTimeout(maybeScheduledSweep, 9000); // catch a tab opened after 22:30
     // Catch-up: give the page (and any gate acceptance) time to settle first,
@@ -766,13 +1036,13 @@
   // machine asleep — the first normal visit the morning after syncs everything,
   // with no clicking. The daily summary's 36h window still files it correctly.
   function maybeCatchUpSweep() {
-    if (!cfg.dailySweep || cfg.paused || !cfg.token || sweeping) return;
+    if (!cfg.dailySweep || !cfg.token || sweeping) return;
     const hours = Math.max(1, Number(cfg.catchUpAfterHours) || 20);
     if (Date.now() - (cfg.lastSweepAt || 0) < hours * 3600 * 1000) return;
     // The gate is still up: nothing to do until a human accepts it. Report it so
     // the cockpit shows *why* the night was missed instead of guessing.
     if (pageIsPolicyGate()) {
-      setStatus("err", "Bloqueado (política)");
+      setStatus("err", "policy_gate");
       reportTelemetry("gate", { url: location.origin });
       return;
     }
@@ -780,7 +1050,7 @@
   }
 
   function maybeScheduledSweep() {
-    if (!cfg.dailySweep || cfg.paused || !cfg.token) return;
+    if (!cfg.dailySweep || !cfg.token) return;
     const now = new Date();
     if (cfg.lastSweepDay === todayLocal()) return; // already swept today
     const minutes = now.getHours() * 60 + now.getMinutes();

@@ -377,18 +377,46 @@ o caminho Mac usa a captura pelo navegador descrita acima. Transcrição,
 tradução e IA exigem serviços próprios configurados e podem ter custos
 cobrados pelos provedores.
 
-### Captura opcional de conversas
+### Captura opcional de conversas (ChatGPT e Claude)
 
-Ativa a ingestão e os provedores em **System → Integrations**:
+Guarda automaticamente as tuas conversas do chatgpt.com e do claude.ai no vault,
+para depois as pesquisares, resumires e veres no G2. Fica **desligada** até a
+ativares, e envia dados apenas para o teu próprio computador (`127.0.0.1`).
 
-```powershell
-npm run start:capture
-```
+1. Em **System → Integrations**, ativa a ingestão de conversas e o(s)
+   provedor(es) que queres (ChatGPT, Claude).
+2. Inicia o serviço de captura:
 
-Instala e associa ao teu serviço local o userscript
+   ```powershell
+   npm run start:capture
+   ```
+
+3. No Chrome ou Edge, instala a extensão **Tampermonkey**. Em
+   `chrome://extensions`, liga o **Modo de programador** (sem isso o
+   Tampermonkey não corre userscripts).
+4. Abre `http://127.0.0.1:4025/even-capture.user.js` e aceita a instalação.
+   Se mudaste a porta da captura na configuração, usa essa porta: o serviço
+   entrega o script já apontado para ela. A ligação ao serviço é automática.
+5. Recarrega (F5) os separadores do ChatGPT e do Claude.
+
+Aparece uma bolinha no canto inferior direito que funciona como semáforo:
+
+| Cor | Significa |
+|---|---|
+| 🟢 **Em dia** | Ligado ao serviço e sincronizado nas últimas 26 h |
+| 🔵 **Salvando… / Sincronizando** | A trabalhar neste momento |
+| 🟠 **Desatualizado** | Ligado, mas nada sincroniza há mais de 26 h |
+| 🔴 **Brain desligado, Faça login, Bloqueado (política)…** | Precisa de ti; o cartão diz o que fazer |
+
+Clica nela para ver se a conversa aberta já está guardada, quando foi a última
+sincronização e a próxima automática (todos os dias às 22:30, com um separador do
+site aberto). Os botões são **Salvar esta conversa**, **Sincronizar agora
+(últimas 36h)**, **Sincronizar tudo (2 meses)** e, quando algo falha, **Tentar de novo**.
+
+O script lê as conversas pela API do próprio site, com a tua sessão, e não pelo
+texto da página, por isso continua a funcionar quando o ChatGPT ou o Claude mudam
+o visual. As conversas ficam no vault externo, em `90_Imports/`. O código está em
 [`even-capture.user.js`](tools/conversation-capture/even-capture.user.js).
-As conversas importadas ficam no vault externo. Esta integração permanece
-desligada até ser ativada.
 
 ## Suporte para óculos inteligentes
 

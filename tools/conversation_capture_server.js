@@ -596,13 +596,43 @@ function createHandler(token) {
       return;
     }
 
+    // Compact answer for the userscript's status light: when this site last
+    // synced / captured, and whether the open conversation is in the Vault.
+    // Polled every minute per tab, so it must stay cheap (see readCaptureState).
+    if (req.method === "GET" && url.pathname === "/v1/capture/pill") {
+      if (!authOk(req, token)) return sendJson(res, 401, { ok: false, error: "unauthorized" });
+      const provider = String(url.searchParams.get("provider") || "").toLowerCase();
+      if (!writer.PROVIDERS[provider]) return sendJson(res, 422, { ok: false, error: "unknown_provider" });
+      const conversationId = String(url.searchParams.get("conversation_id") || "");
+      let conversation = null;
+      if (conversationId) {
+        const v = (readCaptureState(provider).conversations || {})[`${provider}:${conversationId}`];
+        if (v) conversation = { title: v.title, message_count: v.message_count, last_synced_at: v.last_synced_at };
+      }
+      const t = loadTelemetry().providers[provider] || {};
+      return sendJson(res, 200, {
+        ok: true,
+        queue_depth: readQueue().length,
+        conversation,
+        provider: {
+          last_sweep_at: t.last_sweep_at || null,
+          last_sweep_scanned: t.last_sweep_scanned ?? null,
+          last_sweep_sent: t.last_sweep_sent ?? null,
+          last_sweep_error: t.last_sweep_error || null,
+          last_capture_at: t.last_capture_at || null,
+        },
+      });
+    }
+
     // Serve the userscript at a *.user.js URL so Tampermonkey/Violentmonkey
     // auto-intercept it and show their install page — no Web Store step needed.
     if (req.method === "GET" && url.pathname === "/even-capture.user.js") {
       const file = path.join(__dirname, "conversation-capture", "even-capture.user.js");
       if (fs.existsSync(file)) {
         res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
-        res.end(fs.readFileSync(file));
+        // The file says 127.0.0.1:4025; an install configured for another port
+        // gets a script (endpoint + update URL) that points at this server.
+        res.end(fs.readFileSync(file, "utf8").split(DEFAULT_SCRIPT_BASE).join(runtime.scriptBase || DEFAULT_SCRIPT_BASE));
       } else {
         res.writeHead(404).end("userscript not found");
       }
@@ -824,6 +854,24 @@ function createHandler(token) {
 // Read every captured conversation from the on-disk per-provider state files so
 // the dashboard reflects what is actually in the Vault, not just this process's
 // in-memory session. Newest last-synced first.
+// The ChatGPT state file is ~600 KB; re-parse it only when it actually changed.
+const captureStateCache = {};
+function readCaptureState(provider) {
+  const file = writer.PROVIDERS[provider].state_file;
+  try {
+    const mtime = fs.statSync(file).mtimeMs;
+    const hit = captureStateCache[provider];
+    if (hit && hit.mtime === mtime) return hit.state;
+    const state = JSON.parse(fs.readFileSync(file, "utf8"));
+    captureStateCache[provider] = { mtime, state };
+    return state;
+  } catch {
+    return {};
+  }
+}
+
+const DEFAULT_SCRIPT_BASE = "http://127.0.0.1:4025";
+
 function readAllCaptureStates() {
   const out = [];
   for (const [provider, cfg] of Object.entries(writer.PROVIDERS)) {
@@ -875,6 +923,7 @@ function start() {
   }
   const host = ingestion.capture?.host || "127.0.0.1";
   const port = Number(ingestion.capture?.port) || 4025;
+  runtime.scriptBase = `http://${host === "localhost" ? "localhost" : "127.0.0.1"}:${port}`;
 
   let token = loadToken(config);
   if (!token) {
@@ -938,4 +987,5 @@ module.exports = {
   autoApprovePending,
   ALLOWED_ORIGINS,
   DEFAULT_SETTINGS,
+  runtime,
 };
