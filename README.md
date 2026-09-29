@@ -377,6 +377,15 @@ o caminho Mac usa a captura pelo navegador descrita acima. Transcrição,
 tradução e IA exigem serviços próprios configurados e podem ter custos
 cobrados pelos provedores.
 
+**Auscultadores Bluetooth no Windows.** Quando o Teams usa o microfone de uns
+auscultadores Bluetooth, o Windows muda-os para o perfil *Hands-Free* e cria um
+dispositivo novo ("Headset … Hands-Free"). A captura deteta o dispositivo novo e
+reinicia-se sozinha em poucos segundos para o incluir. Se o áudio dos outros
+participantes deixar mesmo de chegar, o painel mostra **"Áudio do sistema
+(Teams/Meet) sem sinal há N s"**; o teu microfone continua a ser transcrito. O
+mais fiável é escolher no Teams o microfone do computador ou da câmara, para os
+auscultadores ficarem no perfil estéreo.
+
 ### Captura opcional de conversas (ChatGPT e Claude)
 
 Guarda automaticamente as tuas conversas do chatgpt.com e do claude.ai no vault,
@@ -455,6 +464,10 @@ automaticamente esses serviços.
 - A interface corre localmente, mas IA, transcrição e integrações enviam os
   dados necessários aos serviços configurados. Vault local não significa
   processamento de todos os pedidos offline.
+- **Perfil opcional.** Uma instalação nova não assume a profissão, a empresa
+  nem os projetos de ninguém. Se quiseres que o copiloto conheça o teu contexto,
+  preenche em **Configuração** os campos *Your role* e *Work context*; ficam no
+  ficheiro de definições local, nunca no repositório.
 - Partilhar este repositório privado partilha o código e imagens fictícias,
   não os dados de uma instalação. Cada pessoa configura o seu vault.
 - Para dar acesso à tua esposa: **Settings → Collaborators → Add people**,
@@ -471,6 +484,9 @@ npm run scan
 
 `npm run check` reúne essas verificações. Testes adicionais dos dispositivos:
 `npm run test:mobile`.
+
+Para contribuir (branches, pull requests e como não sobrescrever o trabalho de
+outra pessoa), lê [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Esta base foi exportada por uma allowlist explícita. O manifesto regista os
 ficheiros da exportação inicial; o processo verifica imports, procura

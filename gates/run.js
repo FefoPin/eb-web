@@ -11,6 +11,7 @@ const GATES = [
   "meeting_dashboard_render_latch", "streaming_clock_alignment", "transcript_reliability",
   "transcript_store", "provider_health", "log_rotation", "vault_index_warmer",
   "vault_path_containment", "scan_secrets", "runtime_paths", "optional_devices",
+  "meeting_system_audio_lane", "public_install_generic",
 ];
 const files = GATES.map((name) => `tools/${name}.test.js`);
 for (const file of files) {

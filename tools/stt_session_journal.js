@@ -197,12 +197,12 @@ const CAUSES = Object.freeze({
     en: {
       title: "Provider went quiet while speech was being sent",
       explain: "Real speech was forwarded but the provider returned no text for longer than the stall window, so it was demoted and another one was tried.",
-      fix: "Usually a provider-side hiccup. If it repeats every few minutes on the same provider, move it down the order.",
+      fix: "First check the report for \"system audio lost\": if the remote side stopped reaching the capture, every provider looks mute and switching does not help. Otherwise it is usually a provider-side hiccup; if it repeats on the same provider, move it down the order.",
     },
     pt: {
       title: "Provedor ficou mudo com fala sendo enviada",
       explain: "Fala real foi encaminhada mas o provedor não devolveu texto por mais tempo que a janela de travamento, então ele foi rebaixado e outro foi tentado.",
-      fix: "Normalmente é soluço do provedor. Se repetir a cada poucos minutos no mesmo provedor, rebaixe-o na ordem.",
+      fix: "Primeiro veja se o relatório tem \"áudio do sistema perdido\": se o lado remoto parou de chegar à captura, todo provedor parece mudo e trocar não resolve. Senão, costuma ser soluço do provedor; se repetir no mesmo, rebaixe-o na ordem.",
     },
   },
   key_missing: {
@@ -372,6 +372,9 @@ class SttSessionJournal {
     this.suppressionReasons = new Map();
     this.audioGaps = 0;
     this.captureRestarts = 0;
+    this.systemAudioLosses = 0;
+    this.systemAudioLostMs = 0;
+    this.systemAudioLostSince = null;
     return this;
   }
 
@@ -422,6 +425,17 @@ class SttSessionJournal {
       if (!provider || provider === this.activeProvider) this.closeLiveInterval(now);
     }
 
+    // The remote side of a call (system/loopback audio) stopped arriving, or
+    // came back. Tallied here so a saved report says how much of the meeting
+    // was heard with only the local microphone.
+    if (type === "system_audio_lost" && this.systemAudioLostSince == null) {
+      this.systemAudioLosses += 1;
+      this.systemAudioLostSince = now;
+    } else if ((type === "system_audio_restored" || type === "session_ended") && this.systemAudioLostSince != null) {
+      this.systemAudioLostMs += Math.max(0, now - this.systemAudioLostSince);
+      this.systemAudioLostSince = null;
+    }
+
     const cause = message ? classifyProviderFailure(message) : null;
     const event = {
       atMs: Math.max(0, now - this.startedAtMs),
@@ -435,6 +449,9 @@ class SttSessionJournal {
       ...(detail.reason ? { reason: String(detail.reason).slice(0, 300) } : {}),
       ...(Number.isFinite(Number(detail.attempt)) ? { attempt: Number(detail.attempt) } : {}),
       ...(Number.isFinite(Number(detail.cooldownMs)) ? { cooldownMs: Math.round(Number(detail.cooldownMs)) } : {}),
+      ...(Array.isArray(detail.endpoints) ? { endpoints: detail.endpoints.slice(0, 8).map((name) => String(name).slice(0, 80)) } : {}),
+      ...(Number.isFinite(Number(detail.msSinceBlock)) && detail.msSinceBlock !== null ? { msSinceBlock: Math.round(Number(detail.msSinceBlock)) } : {}),
+      ...(detail.captureSuspect === true ? { captureSuspect: true } : {}),
     };
 
     this.events.push(event);
@@ -516,6 +533,8 @@ class SttSessionJournal {
       suppressionReasons: Object.fromEntries(this.suppressionReasons),
       audioGaps: this.audioGaps,
       captureRestarts: this.captureRestarts,
+      systemAudioLosses: this.systemAudioLosses,
+      systemAudioLostMs: this.systemAudioLostMs + (this.systemAudioLostSince != null ? Math.max(0, at - this.systemAudioLostSince) : 0),
     };
   }
 
@@ -645,6 +664,8 @@ class SttSessionJournal {
         suppressionReasons: snap.suppressionReasons,
         audioGaps: snap.audioGaps,
         captureRestarts: snap.captureRestarts,
+        systemAudioLosses: snap.systemAudioLosses,
+        systemAudioLostMs: snap.systemAudioLostMs,
         eventsDropped: snap.eventsDropped,
       },
       context,
@@ -694,6 +715,7 @@ const EVENT_LABELS = {
     provider_recovery_scheduled: "recovery scheduled", provider_cooldown: "cooled down",
     provider_rollover: "planned rollover", provider_skipped: "skipped", session_ended: "conversation ended",
     session_started: "conversation started", audio_gap: "audio gap", capture_restart: "capture restarted",
+    system_audio_lost: "system audio lost", system_audio_restored: "system audio back",
   },
   pt: {
     provider_connect_attempt: "tentando", provider_connected: "conectado", provider_connect_failed: "falha ao conectar",
@@ -701,6 +723,7 @@ const EVENT_LABELS = {
     provider_recovery_scheduled: "recuperação agendada", provider_cooldown: "em espera",
     provider_rollover: "rollover programado", provider_skipped: "pulado", session_ended: "conversa encerrada",
     session_started: "conversa iniciada", audio_gap: "lacuna de áudio", capture_restart: "captura reiniciada",
+    system_audio_lost: "áudio do sistema perdido", system_audio_restored: "áudio do sistema voltou",
   },
 };
 

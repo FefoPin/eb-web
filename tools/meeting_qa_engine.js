@@ -14,6 +14,7 @@ const {
 const { getMeetingContext } = require("./meeting_prep_loader");
 const { getMode, buildCuePrompt, cuePriority, CUE_TYPES } = require("./meeting_modes");
 const { readActionConfig } = require("./actions_manager");
+const userPersona = require("./user_persona");
 
 const EVENT_TYPES = Object.freeze([
   "QUESTION", "TERM", "PROJECT_CONTEXT", "DECISION", "CONTRADICTION", "RISK",
@@ -652,7 +653,9 @@ class MeetingQaEngine {
         event.suggestion = event.suggestedResponse || `Clarify: ${detected.triggerText}`;
         event.keyPoints = parsed.keyPoints.length ? parsed.keyPoints : deriveKeyPoints(event.suggestedResponse);
       } else {
-        const system = "You are a silent Business Analyst/Product Owner meeting copilot. Use personal sources first. "
+        const persona = userPersona.readProfile();
+        const system = `You are a silent meeting copilot${userPersona.roleSuffixEn(persona)}.${userPersona.contextSentenceEn(persona)} `
+          + "Use personal sources first. Never assume the user's job, employer or projects beyond what the sources and this prompt state. "
           + 'Return JSON only: {"keyPoints":["beat 1","beat 2","beat 3"],"suggestion":"...","suggestedResponse":"...","suggestedQuestion":"..."}. '
           + "keyPoints must be exactly 3 short cue phrases (2-6 words each) naming the main points, readable at a glance. "
           + "Keep every other field short. Never invent a source.";

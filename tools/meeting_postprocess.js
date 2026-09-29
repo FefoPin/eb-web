@@ -5,6 +5,7 @@ const { syncActionFileToTodoist } = require("./todoist_manager");
 const { loadDefaultMeetings } = require("./calendar_manager");
 const { generateText, getApiKey } = require("./knowledge_vault");
 const transcriptHygiene = require("./transcript_hygiene");
+const userPersona = require("./user_persona");
 
 const PROCESSING_PLACEHOLDER = "⏳ Resumo sendo processado pela IA... reabra a nota em alguns segundos.";
 
@@ -30,8 +31,11 @@ async function generateAiSummary(sourceText) {
   if (!getApiKey("glm") && !getApiKey("anthropic") && !getApiKey("openai") && !getApiKey("gemini")) {
     return null; // no engine available; caller uses the regex fallback
   }
+  // The persona comes from the user's own settings (profile.role); a fresh
+  // install has none and gets a neutral note-taker. See user_persona.js.
+  const persona = userPersona.readProfile();
   const system =
-    "Você é um assistente de Business Analyst. A partir da transcrição de uma reunião, " +
+    `Você é um assistente que resume reuniões${userPersona.roleSuffixPt(persona)}.${userPersona.contextSentencePt(persona)} A partir da transcrição de uma reunião, ` +
     "responda APENAS com um objeto JSON válido (sem markdown, sem cercas de código) no formato: " +
     // Reasoning before writing. Asking for eleven fields cold produces a
     // shallow recap of whatever was said first; making the model state the

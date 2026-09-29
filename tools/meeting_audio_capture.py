@@ -28,91 +28,257 @@ import argparse
 import urllib.parse
 import urllib.request
 
+import threading
+import time
+
 import numpy as np
-import pyaudiowpatch as pyaudio
-import websockets
+
+# The device libraries are Windows-only. Importing them lazily-tolerant keeps
+# the pure signal code (mixer, resampler, endpoint diffing) importable by the
+# unit tests on any machine; main() still fails loudly if they are missing.
+try:
+    import pyaudiowpatch as pyaudio
+except Exception:  # pragma: no cover - exercised only off Windows
+    pyaudio = None
+try:
+    import websockets
+except Exception:  # pragma: no cover
+    websockets = None
 
 TARGET_RATE = 16000      # what the provider's STT expects
 CHANNELS = 1
 BLOCK_SIZE = 1024        # mixed frames per chunk, at TARGET_RATE
+BLOCK_SECONDS = BLOCK_SIZE / TARGET_RATE
+# A loopback lane may run ahead of the mic clock (different device, different
+# crystal) or keep producing while the mic is missing. Bound its backlog so
+# latency cannot grow without limit; the excess is counted, never hidden.
+MAX_LANE_BACKLOG = TARGET_RATE // 2   # 0.5 s per lane
+# A device change must still be true on the next check (~3 s later) before we
+# restart. A Bluetooth headset switching A2DP -> Hands-Free takes a few seconds
+# and passes through states where endpoints are half-registered; restarting in
+# the middle of that opened a list of devices that no longer existed.
+DEVICE_CHANGE_CONFIRMATIONS = 2
+STARTUP_SETTLE_ATTEMPTS = 3
+STARTUP_SETTLE_DELAY_S = 1.5
+
+
+class _Lane:
+    """One source's FIFO of 16 kHz mono float32 samples."""
+
+    __slots__ = ("buf", "dropped", "blocks", "last_block_at")
+
+    def __init__(self):
+        self.buf = np.zeros(0, dtype=np.float32)
+        self.dropped = 0
+        self.blocks = 0
+        self.last_block_at = 0.0
+
+    def push(self, samples, now):
+        self.buf = np.concatenate([self.buf, samples]) if self.buf.size else samples.copy()
+        if self.buf.size > MAX_LANE_BACKLOG:
+            excess = self.buf.size - MAX_LANE_BACKLOG
+            self.dropped += excess
+            self.buf = self.buf[excess:]
+        self.blocks += 1
+        self.last_block_at = now
+
+    def take(self, n):
+        """Up to n samples in arrival order, zero-padded to exactly n."""
+        out = np.zeros(n, dtype=np.float32)
+        k = min(n, self.buf.size)
+        if k:
+            out[:k] = self.buf[:k]
+            self.buf = self.buf[k:]
+        return out
 
 
 class AudioMixer:
-    """Two queues (mic + loopback) of ~16 kHz mono float32 blocks, mixed on
-    demand into 16 kHz mono Int16 PCM bytes."""
+    """Mic lane plus one lane PER loopback endpoint, mixed into 16 kHz mono
+    Int16 PCM.
 
-    def __init__(self, block_size=BLOCK_SIZE):
-        self.mic_q = queue.Queue()
-        self.loop_q = queue.Queue()
+    Every lane is consumed IN ORDER. The previous mixer pushed every loopback
+    endpoint into one shared queue and, per output block, summed up to 16
+    queued blocks on top of each other. Two consecutive blocks from the same
+    endpoint (normal callback jitter) were therefore superimposed into one
+    64 ms slot: remote speech was smeared and its time lost, while the mic,
+    which paces the mixer, never was. Different endpoints are still summed —
+    they are different sounds at the same instant; the same endpoint is
+    concatenated — it is one sound over time.
+    """
+
+    def __init__(self, block_size=BLOCK_SIZE, clock=time.monotonic):
         self.block_size = block_size
+        self.clock = clock
+        self.created_at = clock()
+        self.lock = threading.Lock()
+        self.mic = _Lane()
+        self.loops = {}
+        self.mic_ready = threading.Event()
         self.mic_peak = 0.0
         self.loop_peak = 0.0
         self.loop_blocks_mixed = 0
 
     def push_mic(self, data):
-        if len(data):
-            self.mic_peak = max(self.mic_peak * 0.95, float(np.abs(data).max()))
-        self.mic_q.put(data)
+        samples = np.asarray(data, dtype=np.float32).reshape(-1)
+        with self.lock:
+            if samples.size:
+                self.mic_peak = max(self.mic_peak * 0.95, float(np.abs(samples).max()))
+            self.mic.push(samples, self.clock())
+            if self.mic.buf.size >= self.block_size:
+                self.mic_ready.set()
 
-    def push_loopback(self, data):
-        if len(data):
-            self.loop_peak = max(self.loop_peak * 0.95, float(np.abs(data).max()))
-        self.loop_q.put(data)
+    def push_loopback(self, data, key=0):
+        samples = np.asarray(data, dtype=np.float32).reshape(-1)
+        with self.lock:
+            if samples.size:
+                self.loop_peak = max(self.loop_peak * 0.95, float(np.abs(samples).max()))
+            lane = self.loops.get(key)
+            if lane is None:
+                lane = self.loops[key] = _Lane()
+            lane.push(samples, self.clock())
+            self.loop_blocks_mixed += 1
 
-    def get_mixed_chunk(self):
-        try:
-            mic_data = self.mic_q.get(timeout=0.1)
-        except queue.Empty:
-            mic_data = np.zeros((self.block_size, 1), dtype=np.float32)
+    def loop_seconds_since_block(self):
+        """Seconds since any loopback lane delivered a block — or, if none has
+        yet, since this mixer was created. The second case is the one that
+        matters: after a device-change restart the new process may never get a
+        single loopback block, and "no block yet" must still read as silence
+        that grows, not as "unknown" forever."""
+        with self.lock:
+            last = max((lane.last_block_at for lane in self.loops.values()), default=0.0)
+        return max(0.0, self.clock() - (last or self.created_at))
 
-        loop_data = np.zeros((self.block_size, 1), dtype=np.float32)
-        mixed_loop_blocks = 0
-        # Several Windows apps can play through a device that is not the WASAPI
-        # default. We open multiple loopbacks and drain their latest blocks into
-        # one mixed loopback lane so remote Meet/Teams audio is not missed just
-        # because Windows picked the wrong default output.
-        for _ in range(16):
-            try:
-                candidate = self.loop_q.get_nowait()
-            except queue.Empty:
-                break
-            if len(candidate) < self.block_size:
-                pad = np.zeros((self.block_size - len(candidate), 1), dtype=np.float32)
-                candidate = np.vstack([candidate, pad])
-            loop_data += candidate[:self.block_size]
-            mixed_loop_blocks += 1
-        self.loop_blocks_mixed += mixed_loop_blocks
+    def reset(self):
+        """Drop every lane. Used between startup settle attempts so audio from
+        streams that were closed never reaches the output."""
+        with self.lock:
+            self.mic = _Lane()
+            self.loops = {}
+            self.mic_ready.clear()
+            self.loop_blocks_mixed = 0
+            self.created_at = self.clock()
 
-        if len(mic_data) < self.block_size:
-            pad = np.zeros((self.block_size - len(mic_data), 1), dtype=np.float32)
-            mic_data = np.vstack([mic_data, pad])
-        if len(loop_data) < self.block_size:
-            pad = np.zeros((self.block_size - len(loop_data), 1), dtype=np.float32)
-            loop_data = np.vstack([loop_data, pad])
+    def loop_has_blocks(self):
+        with self.lock:
+            return any(lane.blocks for lane in self.loops.values())
 
-        mixed = mic_data[:self.block_size] + loop_data[:self.block_size]
+    def loop_samples_dropped(self):
+        with self.lock:
+            return sum(lane.dropped for lane in self.loops.values())
+
+    def get_mixed_chunk(self, wait=BLOCK_SECONDS * 1.5):
+        # The mic paces the output. Without a mic block in time we still emit a
+        # block, so a missing/stalled mic can never stall the loopback lanes.
+        self.mic_ready.wait(timeout=wait)
+        with self.lock:
+            # Peaks decay on the OUTPUT clock. They used to decay only when a
+            # block arrived, so a lane that died froze its last peak forever
+            # (2026-09-28: loop_peak=0.0131 for two hours with no blocks) and
+            # the provider's "Teams audio is not reaching the loopback"
+            # warning read that frozen number as "receiving".
+            self.mic_peak *= 0.95
+            self.loop_peak *= 0.95
+            mixed = self.mic.take(self.block_size)
+            for lane in self.loops.values():
+                mixed += lane.take(self.block_size)
+            if self.mic.buf.size < self.block_size:
+                self.mic_ready.clear()
         mixed = np.clip(mixed, -1.0, 1.0)
-        pcm = (mixed * 32767).astype(np.int16)
-        return pcm.tobytes()
+        return (mixed * 32767).astype(np.int16).tobytes()
 
 
 mixer = AudioMixer()
 
 
-def int16_bytes_to_mono16k(raw, channels, decimate):
+def resample_to_16k(arr, rate):
+    """Mono float32 samples at `rate` -> 16 kHz.
+
+    Integer ratios (48 kHz, 32 kHz) average each group of samples: a cheap
+    anti-alias filter, where the old `arr[::n]` folded everything above 8 kHz
+    into the speech band. Anything else — 44.1 kHz, and above all a Bluetooth
+    Hands-Free endpoint at 8 kHz — is interpolated to the true 16 kHz grid.
+    The old integer rule turned 8 kHz into `round(0.5) == 0 -> 1`, i.e. sent
+    8 kHz audio labelled as 16 kHz: double speed, unintelligible.
+    """
+    rate = int(rate or TARGET_RATE)
+    if rate == TARGET_RATE or arr.size == 0:
+        return arr
+    if rate > TARGET_RATE and rate % TARGET_RATE == 0:
+        factor = rate // TARGET_RATE
+        usable = arr.size - (arr.size % factor)
+        return arr[:usable].reshape(-1, factor).mean(axis=1)
+    out_len = int(round(arr.size * TARGET_RATE / rate))
+    if out_len <= 0:
+        return np.zeros(0, dtype=np.float32)
+    src = np.arange(arr.size, dtype=np.float64)
+    dst = np.linspace(0, arr.size - 1, out_len)
+    return np.interp(dst, src, arr).astype(np.float32)
+
+
+def int16_bytes_to_mono16k(raw, channels, rate):
     """Convert a callback's interleaved Int16 bytes to a (N,1) float32 block
-    at ~16 kHz mono: normalize, downmix to mono, crude integer decimation."""
+    at 16 kHz mono: normalize, downmix to mono, resample."""
     arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
     if channels > 1:
-        arr = arr.reshape(-1, channels).mean(axis=1)
-    if decimate > 1:
-        arr = arr[::decimate]
-    return arr.reshape(-1, 1)
+        usable = arr.size - (arr.size % channels)
+        arr = arr[:usable].reshape(-1, channels).mean(axis=1)
+    return resample_to_16k(arr, rate).reshape(-1, 1)
 
 
-def decimate_for(rate):
-    """Integer decimation factor to get from `rate` close to 16 kHz."""
-    return max(1, round(rate / TARGET_RATE))
+def frames_per_buffer_for(rate):
+    """Callback size at `rate` that yields about one BLOCK_SIZE block at 16 kHz."""
+    return max(64, int(round(BLOCK_SIZE * int(rate or TARGET_RATE) / TARGET_RATE)))
+
+
+def endpoint_change(opened_names, known_names, active_names, verifiable_names=None):
+    """Compare the render endpoints Windows reports active now with what this
+    process started with.
+
+    Returns (appeared, vanished) name sets:
+      appeared = active now, but unknown at startup  -> worth reopening for
+      vanished = opened at startup, but gone now     -> its lane is dead
+    `known_names` is everything seen at startup, INCLUDING endpoints that
+    failed to open, so an endpoint that simply cannot be looped back never
+    looks "new" and never causes a restart loop. Names may be PyAudio loopback
+    names ("X [Loopback]") or pycaw friendly names ("X").
+    A Bluetooth headset switching to Hands-Free makes "Headset (... Hands-Free)"
+    APPEAR while the default output may stay unchanged, so watching only the
+    default output misses exactly the endpoint Teams is playing into.
+    """
+    opened = {strip_loopback_suffix(n) for n in opened_names or []}
+    known = {strip_loopback_suffix(n) for n in known_names or []} | opened
+    active = {strip_loopback_suffix(n) for n in active_names or []}
+    # Only an opened endpoint whose name pycaw ALSO reported at startup can be
+    # judged "vanished". If the two libraries ever name one device differently,
+    # it would otherwise look gone on every check and restart us forever.
+    watchable = opened if verifiable_names is None else opened & {strip_loopback_suffix(n) for n in verifiable_names}
+    return active - known, watchable - active
+
+
+def strip_loopback_suffix(name):
+    name = str(name or "")
+    suffix = " [Loopback]"
+    return name[: -len(suffix)] if name.endswith(suffix) else name
+
+
+class ChangeConfirmer:
+    """A change must be observed on N consecutive checks before it counts."""
+
+    def __init__(self, needed=DEVICE_CHANGE_CONFIRMATIONS):
+        self.needed = max(1, int(needed))
+        self.last = None
+        self.count = 0
+
+    def observe(self, signature):
+        """signature: a hashable description of the change, or None if none."""
+        if signature is None:
+            self.last, self.count = None, 0
+            return False
+        if signature == self.last:
+            self.count += 1
+        else:
+            self.last, self.count = signature, 1
+        return self.count >= self.needed
 
 
 def find_default_output_loopback(p):
@@ -184,7 +350,7 @@ def open_loopback_stream(p, loop_info, on_loop):
         return None
 
     loop_rate = int(loop_info["defaultSampleRate"])
-    loop_dec = decimate_for(loop_rate)
+    key = loop_info.get("index")
     max_channels = int(loop_info.get("maxInputChannels") or 0)
     channel_candidates = []
     if max_channels > 0:
@@ -198,8 +364,8 @@ def open_loopback_stream(p, loop_info, on_loop):
         try:
             return p.open(
                 format=pyaudio.paInt16, channels=loop_ch, rate=loop_rate, input=True,
-                input_device_index=loop_info["index"], frames_per_buffer=BLOCK_SIZE * loop_dec,
-                stream_callback=lambda raw, n, t, s, ch=loop_ch: (on_loop(int16_bytes_to_mono16k(raw, ch, loop_dec)), pyaudio.paContinue),
+                input_device_index=loop_info["index"], frames_per_buffer=frames_per_buffer_for(loop_rate),
+                stream_callback=lambda raw, n, t, s, ch=loop_ch: (on_loop(int16_bytes_to_mono16k(raw, ch, loop_rate), key), pyaudio.paContinue),
             )
         except Exception as e:
             last_error = e
@@ -221,21 +387,25 @@ def open_streams(p, mic_info, loop_infos, on_mic, on_loop):
 
     if mic_info is not None:
         mic_rate = int(mic_info["defaultSampleRate"])
-        mic_dec = decimate_for(mic_rate)
         mic_ch = 1
         try:
             mic_stream = p.open(
                 format=pyaudio.paInt16, channels=mic_ch, rate=mic_rate, input=True,
-                input_device_index=mic_info["index"], frames_per_buffer=BLOCK_SIZE * mic_dec,
-                stream_callback=lambda raw, n, t, s: (on_mic(int16_bytes_to_mono16k(raw, mic_ch, mic_dec)), pyaudio.paContinue),
+                input_device_index=mic_info["index"], frames_per_buffer=frames_per_buffer_for(mic_rate),
+                stream_callback=lambda raw, n, t, s: (on_mic(int16_bytes_to_mono16k(raw, mic_ch, mic_rate)), pyaudio.paContinue),
             )
         except Exception as e:
             print(f"Nao foi possivel abrir o microfone ({e}).")
 
+    opened = []
+    failed = []
     for loop_info in loop_infos or []:
         loop_stream = open_loopback_stream(p, loop_info, on_loop)
         if loop_stream is not None:
             loop_streams.append(loop_stream)
+            opened.append(loop_info)
+        else:
+            failed.append(loop_info)
 
     if not loop_streams:
         fallback_loop = find_default_output_loopback(p)
@@ -244,8 +414,42 @@ def open_streams(p, mic_info, loop_infos, on_mic, on_loop):
             loop_stream = open_loopback_stream(p, fallback_loop, on_loop)
             if loop_stream is not None:
                 loop_streams.append(loop_stream)
+                opened.append(fallback_loop)
 
-    return mic_stream, loop_streams
+    return mic_stream, loop_streams, opened, failed
+
+
+def close_streams(streams):
+    for s in streams:
+        if s is None:
+            continue
+        try:
+            s.stop_stream()
+            s.close()
+        except Exception:
+            pass
+
+
+def active_render_endpoints():
+    """Friendly names of the render endpoints Windows reports ACTIVE right now,
+    or None when that cannot be determined (never guess a change from None).
+
+    PortAudio's device list is frozen when PyAudio initialises; this asks the
+    OS directly, so an endpoint registered after we started (a headset that
+    just switched to Hands-Free) is visible here and not in PyAudio."""
+    try:
+        import comtypes
+        from pycaw.pycaw import AudioUtilities
+        from pycaw.constants import EDataFlow, DEVICE_STATE
+        try:
+            comtypes.CoInitialize()
+        except Exception:
+            pass
+        devices = AudioUtilities.GetAllDevices(
+            data_flow=EDataFlow.eRender.value, device_state=DEVICE_STATE.ACTIVE.value)
+        return frozenset(d.FriendlyName for d in devices if d.FriendlyName)
+    except Exception:
+        return None
 
 def default_output_name(p=None):
     """Current default output device name, or None."""
@@ -310,11 +514,16 @@ def fetch_provider_recording(status_url):
         return None
 
 
-async def send_audio(url, p=None, initial_output=None, initial_input=None):
+async def send_audio(url, p=None, initial_output=None, initial_input=None, opened_loopbacks=None, known_endpoints=None,
+                     verifiable_endpoints=None, failed_loopbacks=None):
     recording = False
     sent = 0
     ticks = 0
     status_url = status_url_for_audio_ws(url)
+    opened_names = [d["name"] for d in (opened_loopbacks or [])]
+    known_names = set(known_endpoints or []) | set(opened_names)
+    failed_names = [strip_loopback_suffix(d["name"]) for d in (failed_loopbacks or [])]
+    device_confirm = ChangeConfirmer()
     while True:
         try:
             print(f"Conectando ao provedor WebSocket em {url}...")
@@ -381,6 +590,7 @@ async def send_audio(url, p=None, initial_output=None, initial_input=None):
                                         pass
                                 loopback_hfp = is_hfp_device(cur_out)
 
+                                since = mixer.loop_seconds_since_block()
                                 await ws.send(json.dumps({
                                     "type": "pc_audio_state",
                                     "recording": recording,
@@ -388,27 +598,65 @@ async def send_audio(url, p=None, initial_output=None, initial_input=None):
                                     "loopPeak": mixer.loop_peak,
                                     "loopBlocksMixed": mixer.loop_blocks_mixed,
                                     "loopbackHfp": loopback_hfp,
+                                    # Which system-audio endpoints are actually
+                                    # open, and how long since any of them
+                                    # delivered a block. Without these, "the
+                                    # loopback died" and "the remote side is
+                                    # quiet" were indistinguishable upstream.
+                                    "loopEndpoints": [strip_loopback_suffix(n) for n in opened_names],
+                                    "loopMsSinceBlock": None if since is None else int(since * 1000),
+                                    "loopHasBlocks": mixer.loop_has_blocks(),
+                                    # Active endpoints that could not be looped back:
+                                    # if Teams plays into one of these, nothing
+                                    # here can hear it, and the report must say so.
+                                    "loopFailedEndpoints": failed_names,
+                                    "loopSamplesDropped": mixer.loop_samples_dropped(),
                                 }))
                             except Exception:
                                 pass
-                        # Device watch (~every 3s): if the default output or input
-                        # changed (Bluetooth (dis)connect, Teams HFP switch), exit
-                        # so the supervisor restarts us and re-picks the right devices.
+                        # Device watch (~every 3s). Exit so the supervisor
+                        # restarts us and re-picks devices when:
+                        #  - the default output or input changed, or
+                        #  - a render endpoint APPEARED that we are not
+                        #    capturing, or one we capture VANISHED.
+                        # The second rule is the one that was missing: a
+                        # Bluetooth headset switching to Hands-Free for a Teams
+                        # call registers "Headset (... Hands-Free)" — where
+                        # Teams now plays the remote participants — while the
+                        # default output settles on the laptop speakers and
+                        # never changes again. On 2026-09-28 that left the
+                        # system-audio lane with no blocks for 2 h of a meeting.
+                        # Every change must survive one more check (~3 s) so a
+                        # profile switch in flight is not captured half-done.
                         if p is not None and ticks % 30 == 0:
+                            change = None
                             if initial_output is not None:
                                 cur_out = await asyncio.to_thread(default_output_name, p)
                                 if cur_out and cur_out != initial_output:
-                                    print(f"[device] saída padrão mudou de '{initial_output}' para '{cur_out}'. "
-                                          f"Saindo para o supervisor re-selecionar o loopback.", flush=True)
-                                    receiver.cancel()
-                                    return
-                            if initial_input is not None:
+                                    change = ("output", cur_out)
+                            if change is None and initial_input is not None:
                                 cur_in = await asyncio.to_thread(default_input_name, p)
                                 if cur_in and cur_in != initial_input:
-                                    print(f"[device] microfone padrão mudou de '{initial_input}' para '{cur_in}'. "
+                                    change = ("input", cur_in)
+                            if change is None:
+                                active = await asyncio.to_thread(active_render_endpoints)
+                                if active is not None:
+                                    appeared, vanished = endpoint_change(opened_names, known_names, active, verifiable_endpoints)
+                                    if appeared or vanished:
+                                        change = ("endpoints", frozenset(appeared), frozenset(vanished))
+                            if device_confirm.observe(change):
+                                if change[0] == "output":
+                                    print(f"[device] saída padrão mudou de '{initial_output}' para '{change[1]}'. "
+                                          f"Saindo para o supervisor re-selecionar o loopback.", flush=True)
+                                elif change[0] == "input":
+                                    print(f"[device] microfone padrão mudou de '{initial_input}' para '{change[1]}'. "
                                           f"Saindo para o supervisor re-selecionar o microfone.", flush=True)
-                                    receiver.cancel()
-                                    return
+                                else:
+                                    print(f"[device] endpoints de saída mudaram: novos={sorted(change[1])} "
+                                          f"sumiram={sorted(change[2])}. Saindo para o supervisor reabrir os loopbacks.",
+                                          flush=True)
+                                receiver.cancel()
+                                return
                 except asyncio.CancelledError:
                     receiver.cancel()
                     break
@@ -433,13 +681,13 @@ def run_selftest(p, mic_info, loop_info, seconds=6):
         if len(block):
             counters["mic_peak"] = max(counters["mic_peak"], float(np.abs(block).max()))
 
-    def on_loop(block):
+    def on_loop(block, key=None):
         counters["loop_frames"] += len(block)
         if len(block):
             counters["loop_peak"] = max(counters["loop_peak"], float(np.abs(block).max()))
 
     loop_infos = [loop_info] if loop_info is not None else []
-    mic_stream, loop_streams = open_streams(p, mic_info, loop_infos, on_mic, on_loop)
+    mic_stream, loop_streams, _, _ = open_streams(p, mic_info, loop_infos, on_mic, on_loop)
     print(f"\nCapturando por {seconds}s... TOQUE UM VÍDEO/ÁUDIO AGORA para testar o loopback do sistema.")
     import time as _t
     _t.sleep(seconds)
@@ -484,54 +732,73 @@ def main():
                 print("  (nenhum / erro:", e, ")")
             return
 
-        mic_info = find_default_input(p, args.mic)
-        loop_infos = []
-        if args.loopback is not None:
-            try:
-                loop_infos = [p.get_device_info_by_index(args.loopback)]
-            except Exception as e:
-                print(f"Loopback configurado [{args.loopback}] invalido ({e}). Usando saida padrao.")
-        if not loop_infos:
+        if args.selftest:
+            mic_info = find_default_input(p, args.mic)
             loop_infos = ordered_loopback_devices(p)
+            run_selftest(p, mic_info, loop_infos[0] if loop_infos else None)
+            return
+
+        # Settle loop. PortAudio snapshots the device list at init; right after
+        # a Bluetooth profile switch that snapshot can list endpoints that are
+        # already gone ("Invalid device", 2026-09-24 11:28) and miss the one
+        # that just appeared. When the snapshot disagrees with what Windows
+        # reports active, or an endpoint fails as invalid, re-init and retry.
+        for attempt in range(1, STARTUP_SETTLE_ATTEMPTS + 1):
+            mic_info = find_default_input(p, args.mic)
+            loop_infos = []
+            if args.loopback is not None:
+                try:
+                    loop_infos = [p.get_device_info_by_index(args.loopback)]
+                except Exception as e:
+                    print(f"Loopback configurado [{args.loopback}] invalido ({e}). Usando saida padrao.")
+            if not loop_infos:
+                loop_infos = ordered_loopback_devices(p)
+            active = active_render_endpoints()
+            listed = {strip_loopback_suffix(d["name"]) for d in loop_infos}
+            snapshot_stale = active is not None and args.loopback is None and listed != set(active)
+
+            mic_stream, loop_streams, opened, failed = open_streams(
+                p, mic_info, loop_infos, mixer.push_mic, mixer.push_loopback
+            )
+            if (snapshot_stale or failed) and attempt < STARTUP_SETTLE_ATTEMPTS:
+                print(f"[device] lista de dispositivos ainda instável (tentativa {attempt}/{STARTUP_SETTLE_ATTEMPTS}: "
+                      f"listados={sorted(listed)} ativos={sorted(active or [])} falharam={[d['name'] for d in failed]}). "
+                      f"Aguardando {STARTUP_SETTLE_DELAY_S}s.", flush=True)
+                close_streams([mic_stream] + list(loop_streams))
+                mixer.reset()
+                p.terminate()
+                time.sleep(STARTUP_SETTLE_DELAY_S)
+                p = pyaudio.PyAudio()
+                continue
+            break
+
         initial_output = default_output_name(p)
         # Only track mic hot-switch when using the OS default (not a hardcoded index).
         initial_input = default_input_name(p) if args.mic is None else None
+        known_endpoints = {d["name"] for d in loop_infos} | set(active or [])
 
         print(f"Microfone: {mic_info['name'] if mic_info else 'NENHUM'}")
         if loop_infos:
             print("Loopbacks do sistema:")
             for d in loop_infos:
-                print(f"  [{d['index']}] {d['name']}")
+                print(f"  [{d['index']}] {d['name']} ({int(d.get('defaultSampleRate') or 0)} Hz)")
         else:
             print("Loopback do sistema: NENHUM (só microfone)")
         print(f"Saída padrão atual: {initial_output}")
         if initial_input:
             print(f"Entrada padrão atual: {initial_input}")
-
-        if args.selftest:
-            run_selftest(p, mic_info, loop_infos[0] if loop_infos else None)
-            return
-
-        mic_stream, loop_streams = open_streams(
-            p, mic_info, loop_infos, mixer.push_mic, mixer.push_loopback
-        )
         print(f"Loopbacks abertos: {len(loop_streams)}")
         if not loop_streams:
             print("AVISO: loopback indisponível; participantes remotos só serão capturados pelo microfone.")
         print("\nIniciando captura. O áudio é transmitido quando o Dashboard ou os óculos ativam a gravação.")
         print("Pressione Ctrl+C para encerrar.\n", flush=True)
         try:
-            asyncio.run(send_audio(args.url, p, initial_output, initial_input))
+            asyncio.run(send_audio(args.url, p, initial_output, initial_input, opened, known_endpoints,
+                                   set(active) if active is not None else None, failed))
         except KeyboardInterrupt:
             print("\nEncerrado pelo usuário.")
         finally:
-            for s in [mic_stream] + list(loop_streams or []):
-                if s is not None:
-                    try:
-                        s.stop_stream()
-                        s.close()
-                    except Exception:
-                        pass
+            close_streams([mic_stream] + list(loop_streams or []))
     finally:
         p.terminate()
 

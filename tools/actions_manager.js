@@ -3,24 +3,21 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 
+// Generic on purpose. These seed `99_Config/actions.yaml` on the first run of a
+// NEW vault only; an existing vault keeps the list it already wrote. They used
+// to be the maintainer's own projects (his employer, products, and a family
+// member's name), which a stranger's fresh install then showed in its
+// project picker.
 const DEFAULT_ACTION_PROJECTS = [
-  "Checkout",
-  "Atlas",
   "Work",
-  "Business Analysis",
-  "Career / Interviews",
-  "Even Brain",
-  "Even G2",
-  "Automation / AI",
   "Personal",
+  "Career",
   "Finance / Taxes",
   "Family",
-  "Family",
   "Home / Admin",
+  "Health",
   "Travel",
-  "Fitness",
-  "Nutrition",
-  "Digital Content",
+  "Learning",
 ];
 
 const DEFAULT_PRIORITIES = [
@@ -128,8 +125,6 @@ function defaultActionConfig() {
     project_aliases: {
       Pessoal: "Personal",
       Trabalho: "Work",
-      "EvenBrain": "Even Brain",
-      "EvenG2": "Even G2",
     },
     retry_policy: {
       max_attempts: 5,

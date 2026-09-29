@@ -3782,7 +3782,7 @@ function createServer(options = {}) {
       const hasKeys = getApiKey("glm") || getApiKey("anthropic") || getApiKey("openai") || getApiKey("gemini");
       if (textToSave.trim() && hasKeys) {
         try {
-          const sysPrompt = "Você é um extrator de tópicos. Extraia uma lista em JSON com até 15 palavras-chave ou tópicos importantes (ex: ['checkout', 'voucher', '3ds']) do texto de preparação fornecido. Retorne APENAS um array JSON de strings, sem formatação markdown.";
+          const sysPrompt = "Você é um extrator de tópicos. Extraia uma lista em JSON com até 15 palavras-chave ou tópicos importantes (ex: ['orçamento', 'prazo', 'migração']) do texto de preparação fornecido. Retorne APENAS um array JSON de strings, sem formatação markdown.";
           const response = await generateText(sysPrompt, textToSave.slice(0, 4000), { maxTokens: 100 });
           const cleanedJson = response.replace(/```json|```/g, "").trim();
           meetingSession.extractedTopics = JSON.parse(cleanedJson);
@@ -4499,7 +4499,7 @@ Retorne a resposta estruturada em seções markdown exatamente assim:` +
           const existing = findActionById(event.convertedActionId, options.root ? { root: options.root } : {});
           return sendJson(res, 200, { ok: true, action: existing ? actionToApi(existing) : { id: event.convertedActionId }, event, duplicatePrevented: true, externalWritePerformed: false });
         }
-        const draftPayload = { title: body.title || event.suggestion || event.triggerText, description: body.description || event.triggerText, project: body.project || event.sources?.find((source) => source.project)?.project || "Business Analysis", sourceMeeting: event.meetingId, triggerText: event.triggerText, confidence: event.confidence, qaEventId: event.id };
+        const draftPayload = { title: body.title || event.suggestion || event.triggerText, description: body.description || event.triggerText, project: body.project || event.sources?.find((source) => source.project)?.project || readActionConfig().default_project, sourceMeeting: event.meetingId, triggerText: event.triggerText, confidence: event.confidence, qaEventId: event.id };
         if (body.confirm !== true) {
           let draft = businessWorkspaceTools.approvalQueue(options.root ? { root: options.root } : {}).approvals.find((item) => item.id === event.actionDraftId || item.payload?.qaEventId === event.id);
           if (!draft) draft = businessWorkspaceTools.createApproval({ id: `qa-action-${event.id}`, type: "action", title: draftPayload.title, summary: event.triggerText, payload: draftPayload, source: "qa_copilot" }, options.root ? { root: options.root } : {});
@@ -5198,6 +5198,11 @@ function freshAudioSourceStats(source) {
     micPeak: 0,
     loopPeak: 0,
     loopBlocksMixed: 0,
+    loopEndpoints: [],
+    loopMsSinceBlock: null,
+    loopSamplesDropped: 0,
+    loopEverReceived: false,
+    loopLost: false,
     usedForStt: true,
     lastPacketAt: null,
     lastTelemetryAt: null,
@@ -5263,6 +5268,11 @@ function audioSourceSnapshot(stats, now = Date.now()) {
     micPeak: stats.micPeak || 0,
     loopPeak: stats.loopPeak || 0,
     loopBlocksMixed: stats.loopBlocksMixed || 0,
+    loopEndpoints: Array.isArray(stats.loopEndpoints) ? stats.loopEndpoints.slice() : [],
+    loopMsSinceBlock: Number.isFinite(stats.loopMsSinceBlock) ? stats.loopMsSinceBlock : null,
+    loopSamplesDropped: stats.loopSamplesDropped || 0,
+    loopLost: stats.loopLost === true,
+    loopFailedEndpoints: Array.isArray(stats.loopFailedEndpoints) ? stats.loopFailedEndpoints.slice() : [],
     usedForStt: stats.usedForStt !== false,
     lastPacketAt: stats.lastPacketAt ? new Date(stats.lastPacketAt).toISOString() : null,
     lastTelemetryAt: stats.lastTelemetryAt ? new Date(stats.lastTelemetryAt).toISOString() : null,
@@ -5373,9 +5383,51 @@ function handlePcAudioState(payload = {}) {
   stats.micPeak = clamp01(payload.micPeak);
   stats.loopPeak = clamp01(payload.loopPeak);
   stats.loopBlocksMixed = Math.max(0, Math.round(Number(payload.loopBlocksMixed || 0)));
+  if (Array.isArray(payload.loopEndpoints)) stats.loopEndpoints = payload.loopEndpoints.map((name) => String(name).slice(0, 120)).slice(0, 12);
+  const sinceBlock = Number(payload.loopMsSinceBlock);
+  stats.loopMsSinceBlock = payload.loopMsSinceBlock === null || !Number.isFinite(sinceBlock) ? null : Math.max(0, Math.round(sinceBlock));
+  stats.loopSamplesDropped = Math.max(0, Math.round(Number(payload.loopSamplesDropped || 0)));
+  // Older captures do not send the flag; treat them as before.
+  stats.loopHasBlocks = payload.loopHasBlocks !== false;
+  if (Array.isArray(payload.loopFailedEndpoints)) stats.loopFailedEndpoints = payload.loopFailedEndpoints.map((name) => String(name).slice(0, 120)).slice(0, 12);
   stats.lastTelemetryAt = Date.now();
   stats.usedForStt = true;
+  updateSystemAudioLane(stats);
   return audioSourceSnapshot(stats);
+}
+
+// The system-audio (loopback) lane is "lost" when, during a recording, it HAD
+// been delivering blocks and then delivered none for SYSTEM_AUDIO_LOST_MS.
+// WASAPI loopback only produces blocks while its endpoint is rendering, and a
+// Teams/Meet call renders continuously (silence included), so a live call
+// whose lane goes quiet this long means the capture is no longer on the
+// endpoint the call plays into — on 2026-09-28 a Bluetooth headset switching
+// to Hands-Free did exactly that for two hours. A meeting that never had
+// system audio (in person) never reaches "lost": it was never received.
+const SYSTEM_AUDIO_LOST_MS = Number(process.env.G2_SYSTEM_AUDIO_LOST_MS || 15000);
+function updateSystemAudioLane(stats) {
+  if (!meetingSession.recording) {
+    stats.loopEverReceived = false;
+    stats.loopLost = false;
+    return;
+  }
+  const since = stats.loopMsSinceBlock;
+  // "Ever received" needs a real block. The capture measures silence from its
+  // own start when it has none, so a young process must not count as
+  // receiving — and it persists across capture restarts within one meeting,
+  // which is exactly how the 2026-09-28 restart that never got a block is
+  // still recognised as a lost lane.
+  if (stats.loopHasBlocks && Number.isFinite(since) && since < SYSTEM_AUDIO_LOST_MS) stats.loopEverReceived = true;
+  const lost = stats.loopEverReceived && Number.isFinite(since) && since >= SYSTEM_AUDIO_LOST_MS;
+  if (lost === stats.loopLost) return;
+  stats.loopLost = lost;
+  const detail = { endpoints: stats.loopEndpoints, failedEndpoints: stats.loopFailedEndpoints || [], msSinceBlock: since };
+  sttJournal.record(lost ? "system_audio_lost" : "system_audio_restored", detail);
+  logEvent({ event: lost ? "system_audio_lost" : "system_audio_restored", ...detail });
+}
+
+function systemAudioLaneLost() {
+  return meetingSession.recording && pcAudioState.loopLost === true;
 }
 
 function handleG2AudioState(payload = {}) {
@@ -5656,6 +5708,7 @@ function computeMeetingHealth() {
   let loopback;
   if (!recording) loopback = "idle";
   else if (!pcSocketUp) loopback = "unavailable";
+  else if (pcAudioState.loopLost) loopback = "lost";
   else if (pcLoopPeak > 0.001) loopback = "receiving";
   else if (pcMicPeak > 0.005) loopback = "silent";
   else loopback = "waiting";
@@ -5746,6 +5799,14 @@ function computeMeetingHealth() {
       message = `GRAVANDO SEM TRANSCREVER há ${Math.round(msSinceFirstSpeech / 1000)}s — ${deadAirReason}`;
     }
     else if (stt === "not_configured") { overall = "error"; message = "STT não configurado."; }
+    // The remote participants' audio stopped arriving. This is a capture fault,
+    // so it outranks any STT symptom it causes: with no system audio the
+    // provider "stalls" on silence, and blaming it sent 2026-09-28 through 44
+    // provider switches while the real problem was the loopback endpoint.
+    else if (loopback === "lost") {
+      overall = "degraded";
+      message = `Áudio do sistema (Teams/Meet) sem sinal há ${Math.round((pcAudioState.loopMsSinceBlock || 0) / 1000)}s — confira o fone/saída de áudio.`;
+    }
     else if (stt === "error") { overall = "degraded"; message = "Áudio ok, transcrição com erro."; }
     else if (stt === "delayed") { overall = "degraded"; message = "Áudio ok, transcrição atrasada."; }
     else if (loopback === "silent") { overall = "degraded"; message = "Só microfone local; áudio do Meet/Teams não chegou no loopback."; }
@@ -5771,6 +5832,8 @@ function computeMeetingHealth() {
     loopback,
     pcMicPeak,
     pcLoopPeak,
+    loopMsSinceBlock: pcAudioState.loopMsSinceBlock,
+    loopEndpoints: pcAudioState.loopEndpoints || [],
     msSinceAudioPacket: Number.isFinite(msSinceAudio) ? msSinceAudio : null,
     msSinceStt: Number.isFinite(msSinceStt) ? msSinceStt : null,
     msSinceTranscript: Number.isFinite(msSinceTranscript) ? msSinceTranscript : null,
@@ -6048,7 +6111,7 @@ function createActionFromQaEvent(event, body = {}, options = {}) {
   return createAction({
     title: body.title || event.suggestion || event.triggerText,
     description: body.description || event.triggerText,
-    project: body.project || event.sources?.find((source) => source.project)?.project || "Business Analysis",
+    project: body.project || event.sources?.find((source) => source.project)?.project || readActionConfig().default_project,
     priority: body.priority || (event.priority === "high" ? "P2" : "P3"),
     dueDate: body.dueDate || "", owner: body.owner || "", status: body.status || "open",
     source: "qa", sourceId: event.id, meetingId: event.meetingId,
@@ -8536,6 +8599,11 @@ const SONIOX_LOW_LATENCY = process.env.G2_SONIOX_LOW_LATENCY === "1";
 // faithful transcript of WHAT was said beats a wrong guess about WHO said it.
 // Turn it on with G2_SONIOX_DIARIZATION=1 when a good multi-mic setup is used.
 const SONIOX_ENABLE_DIARIZATION = process.env.G2_SONIOX_DIARIZATION === "1";
+// Deepgram had been left on `diarize=true` when Soniox was switched off. Every
+// meeting that fell back to Deepgram came out as "Pessoa 1 / Pessoa 2" (2026-09-23:
+// 30 labels; 2026-09-28: 73; Soniox-only 2026-09-24: 0) — generic labels on a
+// mono mic+loopback mix that name nobody. Same opt-in rule as Soniox now.
+const DEEPGRAM_ENABLE_DIARIZATION = process.env.G2_DEEPGRAM_DIARIZATION === "1";
 // Language identification is only meaningful when the meeting language is
 // "auto" (multi). With a pinned language it just gives the model licence to
 // drift into other languages, which is how whole sentences of Hungarian /
@@ -9421,8 +9489,14 @@ function demoteStreamingSttToFallback(reason) {
   // So: keep the demotion — it hands transcription to the chunked batch path,
   // which is the useful half — but do not park the incumbent when nothing else
   // is reachable, so the recovery tick can re-dial it immediately.
-  const strandable = !hasAlternativeStreamingProvider(provider)
-    && sttJournalModule.classifyProviderFailure(reason) === "stall_no_text";
+  //
+  // Same rule when the system-audio lane is lost: the provider went quiet
+  // because the remote side is no longer in the audio it receives. Parking it
+  // for that walked 2026-09-28 into a Soniox <-> Deepgram ping-pong (44
+  // switches, and Deepgram's generic speaker labels) that fixed nothing.
+  const isStall = sttJournalModule.classifyProviderFailure(reason) === "stall_no_text";
+  const captureSuspect = isStall && systemAudioLaneLost();
+  const strandable = isStall && (captureSuspect || !hasAlternativeStreamingProvider(provider));
   closeStreamingSocket("fallback-stale");
   streamingSttState.status = "fallback";
   streamingSttState.provider = "none";
@@ -9433,8 +9507,8 @@ function demoteStreamingSttToFallback(reason) {
   streamingSttState.lastError = reason;
   meetingSession.lastSttError = null;
   if (!strandable) noteSttProviderFailure(provider, reason);
-  sttJournal.record("provider_demoted", { provider, message: reason, soleProvider: strandable });
-  logEvent({ event: "streaming_stt_demoted_to_fallback", provider, reason, soleProvider: strandable });
+  sttJournal.record("provider_demoted", { provider, message: reason, soleProvider: strandable, captureSuspect });
+  logEvent({ event: "streaming_stt_demoted_to_fallback", provider, reason, soleProvider: strandable, captureSuspect });
   scheduleStreamingSttRecovery(reason);
   broadcastStatus();
   return true;
@@ -9731,7 +9805,7 @@ function streamingProviderUrl(provider, model, language) {
       interim_results: "true",
       endpointing: "500",
       vad_events: "true",
-      diarize: "true",
+      diarize: DEEPGRAM_ENABLE_DIARIZATION ? "true" : "false",
       utterances: "true",
       language,
     });
@@ -10748,6 +10822,9 @@ module.exports = {
   handleMeetingAudioChunk,
   handleG2AudioState,
   handlePcAudioState,
+  // The live set of PC capture sockets, so health tests can model "capture is
+  // connected" without opening a real WebSocket.
+  audioCaptureSocketsForTests: () => audioCaptureSockets,
   audioSourceStats,
   activeAudioSource,
   getSttRoutingStatus,

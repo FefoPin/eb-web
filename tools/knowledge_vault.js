@@ -1031,7 +1031,7 @@ async function callLlm(query, context, manifestText, targetLang = "pt") {
   const systemPrompt = `Você é o assistente pessoal do Even G2. ${langInstruction}\n` +
     catalogLine +
     "Diretrizes:\n" +
-    "1. Se a pergunta for vaga ou ampla (ex: apenas uma palavra como \"checkout\" ou \"atlas\") e houver múltiplos documentos no contexto, faça um resumo rápido das opções ou pergunte de forma interativa para esclarecer (ex: \"Você quer saber sobre o checkout da Atlas ou o do projeto X?\"). Adicione a tag \"[USE_CONTEXT]\" no final da resposta.\n" +
+    "1. Se a pergunta for vaga ou ampla (ex: apenas uma palavra como \"orçamento\" ou \"migração\") e houver múltiplos documentos no contexto, faça um resumo rápido das opções ou pergunte de forma interativa para esclarecer (ex: \"Você quer saber sobre o orçamento do projeto A ou o do projeto B?\"). Adicione a tag \"[USE_CONTEXT]\" no final da resposta.\n" +
     "2. Se o contexto contiver a resposta para a pergunta, responda de forma direta e curta baseando-se apenas nele. Adicione a tag \"[USE_CONTEXT]\" no final da resposta.\n" +
     "3. Se o contexto NÃO contiver a resposta ou for irrelevante/vazio: responda à pergunta usando o seu conhecimento geral de IA (como um modelo normal do ChatGPT/Gemini) de forma concisa e direta. NÃO inclua a tag \"[USE_CONTEXT]\" no final da resposta, e NÃO mencione que a informação não foi encontrada no cofre ou que o contexto é vazio.";
   const userPrompt = `Contexto:\n${context}\n\nPergunta: ${query}`;

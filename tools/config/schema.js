@@ -99,7 +99,10 @@ function defaultConfig() {
   return {
     configVersion: CONFIG_VERSION,
     revision: 0,
-    profile: { name: "", email: "", timezone: systemTimezone(), language: "en", workoutProfile: "default" },
+    // role / workContext describe the USER to the copilot prompts. They are
+    // empty by default on purpose: a fresh install must not assume anyone's
+    // job. They live in the per-user settings file, never in the repository.
+    profile: { name: "", email: "", timezone: systemTimezone(), language: "en", workoutProfile: "default", role: "", workContext: "" },
     storage: {
       vaultPath: "",
       folders: {
@@ -174,6 +177,8 @@ function validateConfig(input) {
   if (!validTimezone(config.profile.timezone)) add("profile.timezone", "must be a valid IANA timezone");
   if (!UI_LANGUAGES.includes(config.profile.language)) add("profile.language", `must be one of ${UI_LANGUAGES.join(", ")}`);
   if (config.profile.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config.profile.email)) add("profile.email", "must be a valid email address");
+  if (typeof config.profile.role !== "string" || config.profile.role.length > 120) add("profile.role", "must be text of at most 120 characters");
+  if (typeof config.profile.workContext !== "string" || config.profile.workContext.length > 600) add("profile.workContext", "must be text of at most 600 characters");
   if (!AI_PRESET_IDS.includes(config.ai.preset)) add("ai.preset", `must be one of ${AI_PRESET_IDS.join(", ")}`);
   if (!Array.isArray(config.ai.providerPriority) || config.ai.providerPriority.some((item) => !["glm", "anthropic", "openai", "gemini"].includes(item))) add("ai.providerPriority", "contains an unsupported provider");
   if (!Array.isArray(config.transcription.providerPriority) || config.transcription.providerPriority.some((item) => !STT_PROVIDERS.includes(item))) add("transcription.providerPriority", "contains an unsupported provider");
@@ -215,6 +220,8 @@ const PUBLIC_SCHEMA = Object.freeze({
       { key: "profile.timezone", label: "Timezone", type: "timezone", change: "live" },
       { key: "profile.language", label: "Language", type: "select", options: UI_LANGUAGES, change: "live" },
       { key: "profile.workoutProfile", label: "Workout profile", type: "text", change: "live" },
+      { key: "profile.role", label: "Your role (optional, tailors the meeting and interview copilot)", type: "text", change: "live" },
+      { key: "profile.workContext", label: "Work context (optional, one or two lines the copilot may assume)", type: "text", change: "live" },
       { key: "ai.preset", label: "AI profile", type: "select", options: AI_PRESET_IDS.map((id) => ({ value: id, label: AI_PRESETS[id].label })), change: "reconnect_required" },
     ] },
     { id: "storage", label: "Storage", fields: [
