@@ -174,6 +174,20 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
   </div>
 </sc-if>
 
+<!-- ══════════ PAGE INTRO: what this tab is for + how to configure it ══════════ -->
+<sc-if value="{{ pageIntroVisible }}" hint-placeholder-val="{{ true }}">
+  <div data-page-intro style="display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap;background:#0b1210;border-bottom:1px solid rgba(39,224,138,.14);padding:10px 20px;font-size:12.5px;line-height:1.5;color:#b9c6bf">
+    <div style="flex:1 1 320px;min-width:0"><b style="display:block;font:600 10px 'IBM Plex Mono',monospace;letter-spacing:.8px;color:#7befb6;text-transform:uppercase">{{ pageIntroPurposeLabel }}</b>{{ pageIntroPurpose }}</div>
+    <div style="flex:1 1 420px;min-width:0"><b style="display:block;font:600 10px 'IBM Plex Mono',monospace;letter-spacing:.8px;color:#7befb6;text-transform:uppercase">{{ pageIntroConfigureLabel }}</b>{{ pageIntroConfigure }}</div>
+    <button onclick="{{ hidePageIntro }}" style="background:transparent;border:0;color:#7d8a83;font-size:11px;cursor:pointer;padding:2px 0">{{ pageIntroHideLabel }} ✕</button>
+  </div>
+</sc-if>
+<sc-if value="{{ pageIntroCollapsed }}" hint-placeholder-val="{{ false }}">
+  <div style="background:#0b1210;border-bottom:1px solid rgba(255,255,255,.05);padding:3px 20px">
+    <button onclick="{{ showPageIntro }}" style="background:transparent;border:0;color:#7d8a83;font-size:11px;cursor:pointer;padding:0">{{ pageIntroShowLabel }}</button>
+  </div>
+</sc-if>
+
 <!-- ══════════ COMPACT SYSTEM HEALTH ══════════ -->
 <div style="position:relative;background:#0a0d0b;border-bottom:1px solid rgba(255,255,255,.07);padding:8px 20px">
   <button onclick="{{ toggleHealthPopover }}" style="display:inline-flex;align-items:center;gap:8px;background:transparent;border:1px solid rgba(255,255,255,.14);border-radius:20px;padding:5px 12px;color:#a8b3ad;font:500 12px 'IBM Plex Sans',sans-serif;cursor:pointer" style-hover="border-color:rgba(255,255,255,.3);color:#e6ece8">
@@ -1054,6 +1068,65 @@ const EVEN_BRAIN_I18N = [
   ["ex: Minhas Anotações da Reunião…", "e.g. My Meeting Notes…", "ex. Mes notes de réunion…"],
 ];
 
+// One short intro per tab: what the page is FOR, and how to configure it.
+// Shown at the top of the tab (it replaced having to open "How it works" to
+// learn the basics). [pt, en, fr]. Keep each field to one or two sentences.
+const PAGE_INTROS = {
+  'Cockpit': {
+    purpose: ["Seu dia numa tela: próximas reuniões, ações abertas e o estado dos serviços.", "Your day on one screen: upcoming meetings, open actions and the state of every service.", "Votre journée sur un écran : réunions à venir, actions ouvertes et état des services."],
+    configure: ["Conecte agenda (Google/Outlook) e Todoist em Sistema → Configuração. O ponto colorido no topo mostra o que precisa de atenção.", "Connect your calendar (Google/Outlook) and Todoist in System → Configuration. The coloured dot at the top shows what needs attention.", "Connectez l’agenda (Google/Outlook) et Todoist dans Système → Configuration. Le point coloré en haut indique ce qui demande attention."],
+  },
+  'Business': {
+    purpose: ["Busca e acompanha o seu trabalho no Jira e no Confluence, com decisões e aprovações pendentes.", "Searches and follows your work in Jira and Confluence, with pending decisions and approvals.", "Recherche et suit votre travail dans Jira et Confluence, avec décisions et validations en attente."],
+    configure: ["Sistema → Configuração → Integrações: endereço e e-mail do Jira/Confluence; o token vai em Segredos.", "System → Configuration → Integrations: Jira/Confluence address and email; the token goes in Secrets.", "Système → Configuration → Intégrations : adresse et e-mail Jira/Confluence ; le jeton va dans Secrets."],
+  },
+  'Reuniões': {
+    purpose: ["Grava e transcreve a reunião ao vivo (seu microfone + o som dos outros na chamada), com Copilot, tradução e nota salva no fim.", "Records and transcribes the meeting live (your microphone + the others on the call), with Copilot, translation and a note saved at the end.", "Enregistre et transcrit la réunion en direct (votre micro + les autres dans l’appel), avec Copilot, traduction et note enregistrée à la fin."],
+    configure: ["Chaves de transcrição (Soniox/Deepgram) em Sistema → Segredos. Idioma e modo (conversa/entrevista) na própria tela. No Teams, use o microfone do computador ou da câmera para o fone Bluetooth não mudar de modo. Se algo falhar, abra 🧭 Pipeline.", "Transcription keys (Soniox/Deepgram) in System → Secrets. Language and mode (conversation/interview) on this screen. In Teams, use the computer or camera microphone so a Bluetooth headset does not switch mode. If something fails, open 🧭 Pipeline.", "Clés de transcription (Soniox/Deepgram) dans Système → Secrets. Langue et mode (conversation/entretien) sur cet écran. Dans Teams, utilisez le micro de l’ordinateur ou de la caméra pour que le casque Bluetooth ne change pas de mode. En cas de problème, ouvrez 🧭 Pipeline."],
+  },
+  'Ações': {
+    purpose: ["Suas tarefas: criadas à mão ou a partir das reuniões, com prioridade P1–P4 e sincronização com o Todoist.", "Your tasks: created by hand or from meetings, with P1–P4 priority and Todoist sync.", "Vos tâches : créées à la main ou depuis les réunions, priorité P1–P4 et synchronisation Todoist."],
+    configure: ["Chave do Todoist em Sistema → Segredos. A lista de projetos fica no vault, em 99_Config/actions.yaml.", "Todoist key in System → Secrets. The project list lives in the vault, in 99_Config/actions.yaml.", "Clé Todoist dans Système → Secrets. La liste des projets est dans le vault, 99_Config/actions.yaml."],
+  },
+  'Agenda': {
+    purpose: ["Seus próximos compromissos, com as notas de preparação de cada reunião.", "Your upcoming events, with the prep notes for each meeting.", "Vos prochains rendez-vous, avec les notes de préparation de chaque réunion."],
+    configure: ["Conecte o Google Calendar (ou Outlook) em Sistema → Configuração → Integrações. Se aparecer vazio, a conexão do Google pode ter expirado: conecte de novo.", "Connect Google Calendar (or Outlook) in System → Configuration → Integrations. If it is empty, the Google connection may have expired: reconnect.", "Connectez Google Agenda (ou Outlook) dans Système → Configuration → Intégrations. Si c’est vide, la connexion Google a peut-être expiré : reconnectez-la."],
+  },
+  'Pesquisa': {
+    purpose: ["Pergunte qualquer coisa às suas notas (o vault) e, se configurado, ao NotebookLM. Mostra de onde veio cada resposta.", "Ask anything of your notes (the vault) and, if configured, NotebookLM. Shows where each answer came from.", "Interrogez vos notes (le vault) et, si configuré, NotebookLM. Indique d’où vient chaque réponse."],
+    configure: ["A pasta do vault fica em Sistema → Configuração → Storage. O NotebookLM precisa de login: .venv\\Scripts\\notebooklm.exe login.", "The vault folder is set in System → Configuration → Storage. NotebookLM needs a login: .venv\\Scripts\\notebooklm.exe login.", "Le dossier du vault se règle dans Système → Configuration → Storage. NotebookLM demande une connexion : .venv\\Scripts\\notebooklm.exe login."],
+  },
+  'Conversas': {
+    purpose: ["Guarda no vault as suas conversas do ChatGPT e do Claude, com um resumo por dia.", "Saves your ChatGPT and Claude conversations into the vault, with a daily summary.", "Enregistre vos conversations ChatGPT et Claude dans le vault, avec un résumé quotidien."],
+    configure: ["Instale o userscript indicado nesta tela no navegador (Tampermonkey). A luz verde diz que a captura está recebendo; ligue ou desligue em Sistema → Configuração.", "Install the userscript shown on this screen in your browser (Tampermonkey). The green light means capture is receiving; turn it on or off in System → Configuration.", "Installez le userscript indiqué sur cet écran dans le navigateur (Tampermonkey). Le voyant vert indique que la capture reçoit ; activez ou désactivez dans Système → Configuration."],
+  },
+  'Treino': {
+    purpose: ["Seu programa de treino e o registro de cada sessão.", "Your workout programme and the log of each session.", "Votre programme d’entraînement et le suivi de chaque séance."],
+    configure: ["Escolha o perfil em Sistema → Configuração → Workout profile.", "Pick the profile in System → Configuration → Workout profile.", "Choisissez le profil dans Système → Configuration → Workout profile."],
+  },
+  'G2 Simulator': {
+    purpose: ["Mostra exatamente o que os óculos Even G2 exibiriam, sem precisar deles.", "Shows exactly what the Even G2 glasses would display, without wearing them.", "Montre exactement ce qu’afficheraient les lunettes Even G2, sans les porter."],
+    configure: ["Os óculos são opcionais: ative em Sistema → Configuração → Devices.", "The glasses are optional: enable them in System → Configuration → Devices.", "Les lunettes sont optionnelles : activez-les dans Système → Configuration → Devices."],
+  },
+  'Sistema': {
+    purpose: ["O estado de cada serviço do Even Brain e o lugar onde tudo se configura.", "The state of every Even Brain service, and the place where everything is configured.", "L’état de chaque service Even Brain, et l’endroit où tout se configure."],
+    configure: ["Abra o System Manager: Configuração (perfil, idioma, vault, integrações — inclusive Your role / Work context para o Copilot) e Segredos (todas as chaves de API, num só lugar).", "Open the System Manager: Configuration (profile, language, vault, integrations — including Your role / Work context for the Copilot) and Secrets (every API key, in one place).", "Ouvrez le System Manager : Configuration (profil, langue, vault, intégrations — y compris Your role / Work context pour le Copilot) et Secrets (toutes les clés d’API, au même endroit)."],
+  },
+};
+const PAGE_INTRO_LABELS = {
+  purpose: ["Para que serve", "What it is for", "À quoi ça sert"],
+  configure: ["Como configurar", "How to configure", "Comment configurer"],
+  hide: ["ocultar", "hide", "masquer"],
+  show: ["ℹ️ Sobre esta página", "ℹ️ About this page", "ℹ️ À propos de cette page"],
+};
+const PAGE_INTRO_LANG = { pt: 0, en: 1, fr: 2 };
+function readHiddenIntros() {
+  try { return JSON.parse(localStorage.getItem('eb.pageIntroHidden') || '{}') || {}; } catch { return {}; }
+}
+function writeHiddenIntros(value) {
+  try { localStorage.setItem('eb.pageIntroHidden', JSON.stringify(value)); } catch { /* storage may be blocked */ }
+}
+
 // Display-only repair for a meeting that was already polluted before the
 // provider-side silence filter activated. The canonical pipeline remains the
 // source of truth; this only removes acknowledgement-only sentences after a
@@ -1094,6 +1167,7 @@ class Component extends DCLogic {
     agendaPickerOpen: false,
     healthPopoverOpen: false,
     flowsOpen: false,
+    pageIntroHidden: readHiddenIntros(),
     selectedCalendarEventId: "",
     saveConfirmation: "",
     translationEnabled: false,
@@ -2865,6 +2939,28 @@ class Component extends DCLogic {
       toggleHealthPopover: () => this.setState((state) => ({ healthPopoverOpen: !state.healthPopoverOpen })),
       goToSistema: () => this.setState({ tab: 'Sistema', healthPopoverOpen: false }),
       openPipelineFromDock: (event) => this.openPipelineFromDock(event),
+      ...(() => {
+        const intro = PAGE_INTROS[tab] || PAGE_INTROS.Cockpit;
+        const i = PAGE_INTRO_LANG[this.state.uiLanguage] ?? 1;
+        const hidden = !!(this.state.pageIntroHidden || {})[tab];
+        const setHidden = (value) => {
+          const next = { ...(this.state.pageIntroHidden || {}), [tab]: value };
+          writeHiddenIntros(next);
+          this.setState({ pageIntroHidden: next });
+        };
+        return {
+          pageIntroVisible: !hidden,
+          pageIntroCollapsed: hidden,
+          pageIntroPurposeLabel: PAGE_INTRO_LABELS.purpose[i],
+          pageIntroConfigureLabel: PAGE_INTRO_LABELS.configure[i],
+          pageIntroPurpose: intro.purpose[i],
+          pageIntroConfigure: intro.configure[i],
+          pageIntroHideLabel: PAGE_INTRO_LABELS.hide[i],
+          pageIntroShowLabel: PAGE_INTRO_LABELS.show[i],
+          hidePageIntro: () => setHidden(true),
+          showPageIntro: () => setHidden(false),
+        };
+      })(),
       openFlows: () => this.setState({ flowsOpen: true }),
       closeFlows: () => this.setState({ flowsOpen: false }),
       flowsOpen: this.state.flowsOpen,

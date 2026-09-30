@@ -5834,6 +5834,13 @@ function computeMeetingHealth() {
     pcLoopPeak,
     loopMsSinceBlock: pcAudioState.loopMsSinceBlock,
     loopEndpoints: pcAudioState.loopEndpoints || [],
+    loopFailedEndpoints: pcAudioState.loopFailedEndpoints || [],
+    loopHasBlocks: pcAudioState.loopHasBlocks === true,
+    loopEverReceived: pcAudioState.loopEverReceived === true,
+    // A telemetry-only source (the Windows capture) knows its endpoints; the
+    // macOS browser path sends none, so the pipeline must not judge a lane it
+    // cannot see.
+    loopTelemetry: Array.isArray(pcAudioState.loopEndpoints) && pcAudioState.loopEndpoints.length > 0,
     msSinceAudioPacket: Number.isFinite(msSinceAudio) ? msSinceAudio : null,
     msSinceStt: Number.isFinite(msSinceStt) ? msSinceStt : null,
     msSinceTranscript: Number.isFinite(msSinceTranscript) ? msSinceTranscript : null,
@@ -10668,6 +10675,23 @@ function setupWebSocketServer(server, options = {}) {
           if (payload.type === "pc_audio_state") {
             handlePcAudioState(payload);
             broadcastStatus();
+            return;
+          }
+          // The capture is about to exit to re-open devices, and says why.
+          // Until 2026-09-30 that reason existed only in its log file, so the
+          // Pipeline could show "capture restarted" but never "because your
+          // headset switched to Hands-Free".
+          if (payload.type === "pc_audio_device_change") {
+            const detail = {
+              kind: String(payload.kind || "").slice(0, 20),
+              from: payload.from ? String(payload.from).slice(0, 120) : null,
+              to: payload.to ? String(payload.to).slice(0, 120) : null,
+              appeared: Array.isArray(payload.appeared) ? payload.appeared.slice(0, 8).map((n) => String(n).slice(0, 120)) : [],
+              vanished: Array.isArray(payload.vanished) ? payload.vanished.slice(0, 8).map((n) => String(n).slice(0, 120)) : [],
+            };
+            detail.handsFree = [detail.to, ...detail.appeared].some((name) => /hands-?free/i.test(name || ""));
+            logEvent({ event: "capture_device_change", ...detail, appeared: detail.appeared.join(", "), vanished: detail.vanished.join(", ") });
+            if (meetingSession.recording) sttJournal.record("capture_restart", { reason: `device change: ${detail.kind}${detail.handsFree ? " (Hands-Free)" : ""}` });
             return;
           }
           if (payload.type === "toggle") {

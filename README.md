@@ -386,6 +386,12 @@ participantes deixar mesmo de chegar, o painel mostra **"Áudio do sistema
 mais fiável é escolher no Teams o microfone do computador ou da câmara, para os
 auscultadores ficarem no perfil estéreo.
 
+**Quando a transcrição falha:** abre **🧭 Pipeline → Captura de áudio**. A
+"verificação passo a passo" testa, por ordem, a captura, o teu microfone, o som
+dos outros, as saídas de som e o modo Hands-Free; a primeira linha vermelha é
+onde o som se perde, com o que fazer por baixo. Cada aba do painel tem também
+uma barra curta a explicar para que serve e como se configura.
+
 ### Captura opcional de conversas (ChatGPT e Claude)
 
 Guarda automaticamente as tuas conversas do chatgpt.com e do claude.ai no vault,

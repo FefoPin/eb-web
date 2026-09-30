@@ -21,7 +21,7 @@ const STAGES = ["capture", "gate", "stt", "filters", "transcript", "copilot"];
 
 // Event name -> stage. Checked in order; first match wins.
 const STAGE_RULES = [
-  [/^(capture_|audio_|pcm_|meeting_abandoned|meeting_started)/, "capture"],
+  [/^(capture_|audio_|pcm_|system_audio_|meeting_abandoned|meeting_started)/, "capture"],
   [/^vad_/, "gate"],
   [/^(streaming_stt_|stt_|provider_)/, "stt"],
   [/^transcript_segment_(suppressed|sanitized|not_committed)|hallucination/, "filters"],
@@ -29,7 +29,7 @@ const STAGE_RULES = [
   [/^(qa_|interview|copilot_|mode_suggestion|ai_provider_|cue)/, "copilot"],
 ];
 
-const WARN_EVENTS = /cooldown|demoted|degraded|suppressed|sanitized|not_committed|slow|forced_restart|abandoned|closed|mode_suggestion/;
+const WARN_EVENTS = /cooldown|demoted|degraded|suppressed|sanitized|not_committed|slow|forced_restart|abandoned|closed|mode_suggestion|system_audio_lost|device_change/;
 const ERROR_EVENTS = /failed|error|unreadable/;
 
 // High-volume events worth counting but not worth showing one row each.
@@ -92,6 +92,15 @@ const STR = {
   aiDeg: ["Provedor de IA degradado.", "AI provider degraded.", "Fournisseur d’IA dégradé."],
   captureDown: ["Nenhum áudio chegou nos últimos segundos.", "No audio arrived in the last few seconds.", "Aucun audio reçu ces dernières secondes."],
   captureDeg: ["Captura degradada.", "Capture degraded.", "Capture dégradée."],
+  systemLost: [
+    (s) => `O som dos outros participantes parou de chegar há ${s} s. Seu microfone continua sendo transcrito.`,
+    (s) => `The other participants' audio stopped arriving ${s} s ago. Your microphone is still transcribed.`,
+    (s) => `Le son des autres participants n’arrive plus depuis ${s} s. Votre micro est toujours transcrit.`,
+  ],
+  loopSince: ["Som do computador: último bloco", "Computer sound: last block", "Son de l’ordinateur : dernier bloc"],
+  loopEndpoints: ["Saídas capturadas", "Outputs captured", "Sorties capturées"],
+  loopFailed: ["Saídas que falharam", "Outputs that failed", "Sorties en échec"],
+  lastDevice: ["Última troca de dispositivo", "Last device change", "Dernier changement d’appareil"],
   none: ["—", "—", "—"],
   sttStatus: {
     idle: ["parado", "idle", "inactif"],
@@ -200,6 +209,7 @@ class PipelineMonitor {
    */
   startSession(sessionId) {
     this.sessionId = sessionId;
+    this.sessionStartedAt = this.now();
     this.clearCounters();
     this.record({ event: "meeting_started", session: sessionId });
   }
@@ -254,6 +264,12 @@ class PipelineMonitor {
     return (this.times.get(name) || []).filter((at) => now - at <= windowMs).length;
   }
 
+  /** The most recent recorded event called `name`, or null. */
+  lastEvent(name) {
+    for (let i = this.events.length - 1; i >= 0; i -= 1) if (this.events[i].name === name) return this.events[i];
+    return null;
+  }
+
   lastAt(name) {
     const list = this.times.get(name);
     return list && list.length ? list[list.length - 1] : null;
@@ -305,21 +321,37 @@ class PipelineMonitor {
     // --- capture -----------------------------------------------------------
     const msSinceAudio = health.msSinceAudioPacket;
     const captureDown = recording && (health.capture === "down" || health.pcm === "stalled" || (msSinceAudio != null && msSinceAudio > 5000));
+    // The system-audio (other people on the call) lane. "lost" = it HAD been
+    // arriving in this meeting and stopped — the 2026-09-28 failure.
+    const systemLost = recording && health.loopback === "lost";
+    // Only a device change during THIS meeting counts: the event history is
+    // kept across meetings on purpose, and yesterday's Hands-Free switch must
+    // not raise a warning today.
+    const meetingStartAt = this.sessionStartedAt;
+    const deviceEvent = this.lastEvent("capture_device_change");
+    const lastDevice = deviceEvent && (!meetingStartAt || deviceEvent.at >= meetingStartAt) ? deviceEvent : null;
     const capture = {
       id: "capture",
       title: L("capture"),
       subtitle: health.audioSource || L("none"),
-      status: status(health.degraded || (health.forcedRestarts || 0) > 0, captureDown),
-      reason: captureDown ? L("captureDown") : health.degraded ? L("captureDeg") : "",
+      status: status(health.degraded || (health.forcedRestarts || 0) > 0, captureDown || systemLost),
+      reason: captureDown ? L("captureDown")
+        : systemLost ? L("systemLost", Math.round((health.loopMsSinceBlock || 0) / 1000))
+          : health.degraded ? L("captureDeg") : "",
       kpi: `${pct(health.pcMicPeak)} · ${pct(health.pcLoopPeak)}`,
       levels: { mic: Math.min(1, Number(health.pcMicPeak) || 0), loop: Math.min(1, Number(health.pcLoopPeak) || 0) },
       metrics: [
         [L("mic"), pct(health.pcMicPeak)],
         [L("loop"), pct(health.pcLoopPeak)],
+        [L("loopSince"), health.loopMsSinceBlock != null ? duration(health.loopMsSinceBlock) : L("none")],
+        [L("loopEndpoints"), (health.loopEndpoints || []).join(" · ") || L("none")],
+        [L("loopFailed"), (health.loopFailedEndpoints || []).join(" · ") || L("none")],
+        [L("lastDevice"), lastDevice ? `${ago(lastDevice.at)} · ${lastDevice.fields.handsFree ? "Hands-Free" : lastDevice.fields.kind || ""}` : L("none")],
         [L("lastPacket"), msSinceAudio != null ? `${Math.round(msSinceAudio / 100) / 10} s` : L("none")],
         [L("forcedRestarts"), String(health.forcedRestarts || 0)],
         [L("crashRestarts"), String(health.crashRestarts || 0)],
       ],
+      checks: plain.captureChecks({ health, recording, lastDevice }, Object.keys(LANG_INDEX).includes(live.language) ? live.language : "pt"),
     };
 
     // --- voice gate ----------------------------------------------------------
@@ -480,6 +512,14 @@ class PipelineMonitor {
       if (plainSub[node.id] && plainSub[node.id] !== node.subtitle) {
         node.metrics.push([plain.pick(lang, ["Nome técnico", "Technical name", "Nom technique"]), node.subtitle]);
         node.subtitle = plainSub[node.id];
+      }
+      if (systemLost && (node.id === "capture" || node.id === "stt")) {
+        // The remote side is missing from the audio. Point at the real layer:
+        // on 2026-09-28 the STT "stalls" this causes looked like a provider
+        // problem and cost 44 pointless provider switches.
+        node.advice = plain.pick(lang, node.id === "capture" ? plain.ADVICE.systemLost : plain.ADVICE.sttWhileSystemLost);
+        if (node.id === "stt" && node.status === "ok") node.status = "warn";
+        continue;
       }
       if (node.status === "warn" || node.status === "error") {
         node.advice = node.id === "copilot"

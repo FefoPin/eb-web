@@ -52,6 +52,19 @@
     events: ["Eventos", "Events", "Événements"],
     whatIs: ["O que é", "What this is", "Ce que c’est"],
     whatToDo: ["O que fazer", "What to do", "Que faire"],
+    introPurpose: ["Para que serve", "What it is for", "À quoi ça sert"],
+    introPurposeText: [
+      "Mostra, ao vivo, cada etapa do caminho da sua voz e da voz dos outros até virar texto: captura → filtro de voz → transcrição → filtros de texto → transcrição salva → Copilot. A etapa vermelha ou amarela é onde está o problema.",
+      "Shows, live, every step your voice and the others' voices take to become text: capture → voice gate → speech-to-text → text filters → saved transcript → Copilot. The red or yellow stage is where the problem is.",
+      "Montre, en direct, chaque étape que votre voix et celle des autres suivent pour devenir du texte : capture → filtre vocal → transcription → filtres de texte → transcription enregistrée → Copilot. L’étape rouge ou jaune est celle qui pose problème.",
+    ],
+    introHow: ["Como usar", "How to use it", "Comment l’utiliser"],
+    introHowText: [
+      "Clique numa etapa para ver o que ela é, o que fazer e os eventos dela. Na Captura de áudio há uma verificação passo a passo (microfone, som dos outros, saídas, fone Bluetooth). Na Transcrição (STT) você pode trocar de provedor na hora, sem perder o que já foi transcrito. Nada aqui precisa de configuração.",
+      "Click a stage to see what it is, what to do and its events. Audio capture has a step-by-step check (microphone, the others' sound, outputs, Bluetooth headset). Speech-to-text lets you switch provider on the spot without losing what was already transcribed. Nothing here needs configuring.",
+      "Cliquez sur une étape pour voir ce qu’elle est, que faire et ses événements. La Capture audio propose une vérification pas à pas (micro, son des autres, sorties, casque Bluetooth). La Transcription permet de changer de fournisseur sur-le-champ sans perdre ce qui est déjà transcrit. Rien à configurer ici.",
+    ],
+    checks: ["Verificação passo a passo — a primeira linha vermelha é onde o som se perde", "Step-by-step check — the first red line is where the sound is lost", "Vérification pas à pas — la première ligne rouge indique où le son se perd"],
     manual: ["Controle manual da transcrição", "Manual transcription control", "Contrôle manuel de la transcription"],
     auto: ["Automático", "Automatic", "Automatique"],
     use: ["Usar", "Use", "Utiliser"],
@@ -157,6 +170,19 @@
   .pl-ev-detail { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 11px; margin-top: 3px; overflow-wrap: anywhere; }
   .pl-explain { font-size: 13px; line-height: 1.5; color: var(--muted-foreground); }
   .pl-explain b, .pl-advice b { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--subtle-foreground); margin-bottom: 2px; font-weight: 600; }
+  .pl-intro { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 12.5px; line-height: 1.5; color: var(--muted-foreground); padding: 8px 10px; border-radius: var(--radius-md); border: 1px solid var(--border); background: rgba(255,255,255,0.02); }
+  .pl-intro > div { flex: 1 1 320px; min-width: 0; }
+  .pl-intro b { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--subtle-foreground); font-weight: 600; }
+  .pl-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .pl-checks-title { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--subtle-foreground); font-weight: 600; }
+  .pl-checks li { display: grid; grid-template-columns: 14px 1fr; gap: 2px 8px; font-size: 13px; line-height: 1.45; }
+  .pl-checks .dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 4px; background: var(--subtle-foreground); }
+  .pl-checks li.ok .dot { background: var(--success, #5fbf8f); }
+  .pl-checks li.warn .dot { background: var(--warning); }
+  .pl-checks li.error .dot { background: var(--destructive); }
+  .pl-checks .lbl { font-weight: 600; }
+  .pl-checks .det { grid-column: 2; color: var(--muted-foreground); font-size: 12.5px; overflow-wrap: anywhere; }
+  .pl-checks .fix { grid-column: 2; font-size: 12.5px; padding: 6px 8px; border-radius: var(--radius-sm); background: rgba(136,164,230,0.08); border: 1px solid rgba(136,164,230,0.25); }
   .pl-advice { font-size: 13px; line-height: 1.5; padding: 8px 10px; border-radius: var(--radius-md); background: rgba(136,164,230,0.08); border: 1px solid rgba(136,164,230,0.25); }
   .pl-controls { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: var(--radius-md); border: 1px solid var(--border-strong); background: rgba(255,255,255,0.02); }
   .pl-controls .row { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -211,6 +237,7 @@
     const root = h("div", "pl");
     container.replaceChildren(root);
 
+    const intro = h("div", "pl-intro");
     const summary = h("div", "pl-summary");
     const offline = h("div", "pl-offline"); offline.hidden = true;
     const alerts = h("div", "pl-alerts");
@@ -224,7 +251,7 @@
     left.append(canvasWrap, legend);
     const side = h("aside", "pl-side");
     main.append(left, side);
-    root.append(summary, offline, alerts, main);
+    root.append(intro, summary, offline, alerts, main);
 
     let last = null;
     let selected = null;
@@ -235,6 +262,9 @@
     function render(data) {
       const li = LANG[data.language] ?? 0;
       L = (key) => S[key][li];
+      const purpose = h("div"); purpose.append(h("b", null, L("introPurpose")), document.createTextNode(L("introPurposeText")));
+      const how = h("div"); how.append(h("b", null, L("introHow")), document.createTextNode(L("introHowText")));
+      intro.replaceChildren(purpose, how);
       renderSummary(data);
       renderAlerts(data);
       if (!selected) {
@@ -430,6 +460,18 @@
         const advice = h("div", "pl-advice");
         advice.append(h("b", null, L("whatToDo")), document.createTextNode(node.advice));
         parts.push(advice);
+      }
+      if (node.checks && node.checks.length) {
+        parts.push(h("div", "pl-checks-title", L("checks")));
+        const list = h("ol", "pl-checks");
+        for (const check of node.checks) {
+          const item = h("li", check.status);
+          item.append(h("span", "dot"), h("span", "lbl", check.label));
+          if (check.detail) item.appendChild(h("span", "det", check.detail));
+          if (check.fix) item.appendChild(h("span", "fix", check.fix));
+          list.appendChild(item);
+        }
+        parts.push(list);
       }
       if (node.controls) parts.push(renderControls(node.controls));
       if (node.explain) {

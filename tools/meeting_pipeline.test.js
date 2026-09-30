@@ -61,3 +61,65 @@ test("nothing is flagged while no meeting is recording", () => {
   assert.ok(view.nodes.every((node) => node.status === "idle"));
   assert.equal(view.events[0].level, "error");
 });
+
+// 2026-09-28: the others' audio stopped reaching the capture after a Bluetooth
+// headset switched to Hands-Free. The pipeline must say so on the Capture node,
+// walk the user through the check in order, and tell the STT node NOT to
+// switch provider (every provider looks mute when the audio is missing).
+const LOST_HEALTH = {
+  pcSocketUp: true, pcMicPeak: 0.03, pcLoopPeak: 0, loopback: "lost", loopMsSinceBlock: 92_000,
+  loopTelemetry: true, loopHasBlocks: false, loopEverReceived: true,
+  loopEndpoints: ["Speakers (Realtek(R) Audio)", "LG HDR 4K (HD Audio Driver for Display Audio)"],
+  loopFailedEndpoints: ["Headset (soundcore P31i Hands-Free)"],
+  msSinceAudioPacket: 40,
+};
+
+test("SYSTEM_AUDIO_VISIBLE: a lost system lane turns Capture red with a step-by-step check", () => {
+  const { monitor } = monitorAt();
+  monitor.record({ event: "capture_device_change", kind: "endpoints", appeared: "Headset (soundcore P31i Hands-Free)", handsFree: true });
+  monitor.record({ event: "system_audio_lost", msSinceBlock: 15_000 });
+  const view = monitor.snapshot({ language: "pt", recording: true, health: LOST_HEALTH, routing: { streaming: { status: "live", provider: "soniox" } }, vad: {} });
+  const capture = view.nodes.find((node) => node.id === "capture");
+  assert.equal(capture.status, "error");
+  assert.match(capture.reason, /som dos outros participantes parou de chegar há 92 s/);
+  assert.match(capture.advice, /microfone do computador ou da câmera/);
+  const byLabel = Object.fromEntries(capture.checks.map((check) => [check.label, check]));
+  assert.equal(byLabel["Programa de captura conectado"].status, "ok");
+  assert.equal(byLabel["Seu microfone"].status, "ok");
+  assert.equal(byLabel["Som dos outros na chamada (som do computador)"].status, "error");
+  assert.equal(byLabel["Saídas de som sendo ouvidas"].status, "warn");
+  assert.equal(byLabel["Fone Bluetooth em modo Hands-Free"].status, "error");
+  const stt = view.nodes.find((node) => node.id === "stt");
+  assert.match(stt.advice, /Não troque de provedor/);
+  assert.ok(view.events.some((event) => event.name === "system_audio_lost" && /parou de chegar/.test(event.plain)));
+  assert.ok(view.events.some((event) => event.name === "capture_device_change" && /Hands-Free/.test(event.plain)));
+});
+
+test("SYSTEM_AUDIO_VISIBLE: before the call plays anything, the system lane is neutral, not red", () => {
+  const { monitor } = monitorAt();
+  const health = { ...LOST_HEALTH, loopback: "silent", loopEverReceived: false, loopFailedEndpoints: [], loopMsSinceBlock: 30_000 };
+  const view = monitor.snapshot({ language: "en", recording: true, health, routing: {}, vad: {} });
+  const capture = view.nodes.find((node) => node.id === "capture");
+  const lane = capture.checks.find((check) => /The others on the call/.test(check.label));
+  assert.equal(lane.status, "idle");
+  assert.notEqual(capture.status, "error");
+});
+
+test("SYSTEM_AUDIO_VISIBLE: the macOS browser path (no lane telemetry) gets no lane checks", () => {
+  const { monitor } = monitorAt();
+  const view = monitor.snapshot({ recording: true, health: { pcSocketUp: true, pcMicPeak: 0.2 }, routing: {}, vad: {} });
+  const capture = view.nodes.find((node) => node.id === "capture");
+  assert.equal(capture.checks.length, 2);
+});
+
+test("SYSTEM_AUDIO_VISIBLE: a Hands-Free switch from an earlier meeting does not warn in the next one", () => {
+  const { monitor, advance } = monitorAt();
+  monitor.record({ event: "capture_device_change", kind: "endpoints", appeared: "Headset (x Hands-Free)", handsFree: true });
+  advance(60 * 60_000);
+  monitor.startSession(2);
+  advance(20 * 60_000); // well past the 10-minute rate window
+  const health = { pcSocketUp: true, pcMicPeak: 0.2, loopTelemetry: true, loopEndpoints: ["Speakers"], loopHasBlocks: true, loopMsSinceBlock: 100, pcLoopPeak: 0.3 };
+  const view = monitor.snapshot({ language: "en", recording: true, health, routing: {}, vad: {} });
+  const capture = view.nodes.find((node) => node.id === "capture");
+  assert.ok(!capture.checks.some((check) => /Hands-Free/.test(check.label)));
+});

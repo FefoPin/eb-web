@@ -76,6 +76,16 @@ const ADVICE = {
     "Someone is talking and nothing becomes text. The problem is usually the speech-to-text stage.",
     "Quelqu’un parle et rien ne devient texte. Le problème vient en général de l’étape de transcription.",
   ],
+  systemLost: [
+    "1) No Teams: Configurações → Dispositivos. Se o microfone for o do fone Bluetooth, escolha o microfone do computador ou da câmera: o fone volta ao modo estéreo e o som dos outros volta a ser capturado. 2) A captura reabre os dispositivos sozinha quando um aparece; espere uns 10 s. 3) Se continuar sem sinal, saia e entre de novo na chamada do Teams. Não adianta trocar de provedor de transcrição.",
+    "1) In Teams: Settings → Devices. If the microphone is the Bluetooth headset's, pick the computer or camera microphone: the headset goes back to stereo and the others' audio is captured again. 2) The capture re-opens devices by itself when one appears; wait about 10 s. 3) If there is still no signal, leave and rejoin the Teams call. Switching transcription provider does not help.",
+    "1) Dans Teams : Paramètres → Appareils. Si le micro est celui du casque Bluetooth, choisissez le micro de l’ordinateur ou de la caméra : le casque repasse en stéréo et le son des autres est de nouveau capturé. 2) La capture rouvre les appareils d’elle-même ; attendez environ 10 s. 3) Si le signal ne revient pas, quittez et rejoignez l’appel. Changer de fournisseur de transcription n’aide pas.",
+  ],
+  sttWhileSystemLost: [
+    "Não troque de provedor agora: o som dos outros não está chegando, então qualquer provedor vai parecer mudo. Resolva primeiro a etapa Captura.",
+    "Do not switch provider now: the others' audio is not arriving, so any provider will look mute. Fix the Capture stage first.",
+    "Ne changez pas de fournisseur : le son des autres n’arrive pas, donc tout fournisseur paraîtra muet. Réglez d’abord l’étape Capture.",
+  ],
   copilotSuggestion: [
     "Parece uma entrevista: escolha “Sou o entrevistador” ou “Sou o candidato” no aviso do Copilot.",
     "Looks like an interview: pick “I am the interviewer” or “I am the candidate” in the Copilot notice.",
@@ -125,11 +135,32 @@ const EVENTS = {
     `${providerName(f.provider)} paused for ${Math.round((f.cooldownMs || 0) / 1000)} s: ${cause(lang, f.cause)}`,
     `${providerName(f.provider)} en pause ${Math.round((f.cooldownMs || 0) / 1000)} s : ${cause(lang, f.cause)}`,
   ],
-  streaming_stt_demoted_to_fallback: (f) => [
+  streaming_stt_demoted_to_fallback: (f) => (f.captureSuspect ? [
+    `${providerName(f.provider)} ficou sem texto porque o som dos outros não está chegando — o provedor não foi penalizado`,
+    `${providerName(f.provider)} had no text because the others' audio is not arriving — the provider was not penalised`,
+    `${providerName(f.provider)} sans texte car le son des autres n’arrive pas — le fournisseur n’est pas pénalisé`,
+  ] : [
     `${providerName(f.provider)} parou de devolver texto — mudando de provedor`,
     `${providerName(f.provider)} stopped returning text — switching provider`,
     `${providerName(f.provider)} ne renvoie plus de texte — changement de fournisseur`,
+  ]),
+  system_audio_lost: () => [
+    "O som dos outros participantes parou de chegar (veja a etapa Captura)",
+    "The other participants' audio stopped arriving (see the Capture stage)",
+    "Le son des autres participants n’arrive plus (voir l’étape Capture)",
   ],
+  system_audio_restored: () => ["O som dos outros participantes voltou", "The other participants' audio is back", "Le son des autres participants est revenu"],
+  capture_device_change: (f) => {
+    const hf = f.handsFree;
+    const what = f.kind === "output" ? [`saída padrão: ${f.from || "?"} → ${f.to || "?"}`, `default output: ${f.from || "?"} → ${f.to || "?"}`, `sortie par défaut : ${f.from || "?"} → ${f.to || "?"}`]
+      : f.kind === "input" ? [`microfone padrão: ${f.from || "?"} → ${f.to || "?"}`, `default microphone: ${f.from || "?"} → ${f.to || "?"}`, `micro par défaut : ${f.from || "?"} → ${f.to || "?"}`]
+        : [`saídas novas: ${f.appeared || "—"}; sumiram: ${f.vanished || "—"}`, `new outputs: ${f.appeared || "—"}; gone: ${f.vanished || "—"}`, `nouvelles sorties : ${f.appeared || "—"} ; disparues : ${f.vanished || "—"}`];
+    return [
+      `Dispositivo de som mudou (${what[0]})${hf ? " — fone em Hands-Free" : ""}; a captura reabre sozinha`,
+      `Sound device changed (${what[1]})${hf ? " — headset in Hands-Free" : ""}; capture re-opens by itself`,
+      `Appareil son modifié (${what[2]})${hf ? " — casque en mains libres" : ""} ; la capture se rouvre seule`,
+    ];
+  },
   streaming_stt_preferred_recovery: () => ["Procurando o próximo provedor disponível", "Looking for the next available provider", "Recherche du prochain fournisseur disponible"],
   streaming_stt_upgraded: (f) => [`Voltou para ${providerName(f.to)}, o preferido`, `Back on ${providerName(f.to)}, the preferred one`, `Retour sur ${providerName(f.to)}, le préféré`],
   streaming_stt_closed: (f) => [`${providerName(f.provider)} fechou a conexão`, `${providerName(f.provider)} closed the connection`, `${providerName(f.provider)} a fermé la connexion`],
@@ -170,6 +201,98 @@ const EVENTS = {
   vault_autosave_failed: () => ["Não conseguiu salvar no histórico agora (tenta de novo)", "Could not save to history now (will retry)", "Impossible d’enregistrer maintenant (nouvel essai)"],
 };
 
+// ---------------------------------------------------------------------------
+// Capture checklist: the diagnosis of 2026-09-29, run live, in order. Each item
+// is { label, status: ok|warn|error|idle, detail, fix? } — the user reads it
+// top to bottom and the first red line is where the audio is being lost.
+// ---------------------------------------------------------------------------
+const HANDS_FREE = /hands-?free/i;
+
+function captureChecks({ health = {}, recording = false, lastDevice = null } = {}, lang = "pt") {
+  const P = (triple) => pick(lang, triple);
+  const pctText = (v) => `${Math.round((Number(v) || 0) * 1000) / 10}%`;
+  const secs = (msValue) => `${Math.round((msValue || 0) / 1000)} s`;
+  const checks = [];
+  const idle = !recording;
+
+  // 1. Is the capture process connected at all?
+  const connected = !!health.pcSocketUp;
+  checks.push({
+    label: P(["Programa de captura conectado", "Capture program connected", "Programme de capture connecté"]),
+    status: idle ? "idle" : connected ? "ok" : "error",
+    detail: connected ? P(["recebendo áudio do computador", "receiving computer audio", "reçoit l’audio de l’ordinateur"]) : P(["não conectado", "not connected", "non connecté"]),
+    fix: connected ? null : P([
+      "Ele reinicia sozinho em poucos segundos. Se não voltar em 30 s, feche e abra o Even Brain.",
+      "It restarts by itself within seconds. If it is not back in 30 s, close and reopen Even Brain.",
+      "Il redémarre seul en quelques secondes. S’il ne revient pas en 30 s, fermez et rouvrez Even Brain.",
+    ]),
+  });
+
+  // 2. Your microphone.
+  const micOk = (Number(health.pcMicPeak) || 0) > 0.003;
+  checks.push({
+    label: P(["Seu microfone", "Your microphone", "Votre micro"]),
+    status: idle ? "idle" : micOk ? "ok" : "warn",
+    detail: `${P(["nível", "level", "niveau"])} ${pctText(health.pcMicPeak)}`,
+    fix: idle || micOk ? null : P([
+      "Sem sinal do microfone. Veja se ele está mudo no Windows ou se o Windows está usando outro microfone.",
+      "No signal from the microphone. Check it is not muted in Windows, or that Windows is not using another microphone.",
+      "Aucun signal du micro. Vérifiez qu’il n’est pas coupé dans Windows ou que Windows n’en utilise pas un autre.",
+    ]),
+  });
+
+  // 3. The other people on the call (computer sound / loopback).
+  if (health.loopTelemetry) {
+    const since = health.loopMsSinceBlock;
+    const flowing = Number.isFinite(since) && since < 5000 && health.loopHasBlocks;
+    const lost = health.loopback === "lost";
+    checks.push({
+      label: P(["Som dos outros na chamada (som do computador)", "The others on the call (computer sound)", "Les autres dans l’appel (son de l’ordinateur)"]),
+      status: idle ? "idle" : lost ? "error" : flowing ? "ok" : health.loopEverReceived ? "warn" : "idle",
+      detail: flowing
+        ? `${P(["chegando", "arriving", "arrive"])} · ${pctText(health.pcLoopPeak)}`
+        : health.loopEverReceived || lost
+          ? P([`sem som há ${secs(since)}`, `no sound for ${secs(since)}`, `aucun son depuis ${secs(since)}`])
+          : P(["nada tocando ainda (normal antes da chamada começar)", "nothing playing yet (normal before the call starts)", "rien ne joue encore (normal avant l’appel)"]),
+      fix: lost ? pick(lang, ADVICE.systemLost) : null,
+    });
+
+    // 4. Which outputs are being listened to.
+    const endpoints = health.loopEndpoints || [];
+    const failed = health.loopFailedEndpoints || [];
+    checks.push({
+      label: P(["Saídas de som sendo ouvidas", "Sound outputs being listened to", "Sorties son écoutées"]),
+      status: idle ? "idle" : failed.length ? "warn" : "ok",
+      detail: endpoints.join(" · ") || "—",
+      fix: failed.length ? P([
+        `Não foi possível ouvir: ${failed.join(", ")}. Se o Teams tocar nessa saída, o som dos outros não será capturado — escolha outra saída ou o microfone do computador no Teams.`,
+        `Could not listen to: ${failed.join(", ")}. If Teams plays there, the others will not be captured — pick another output, or the computer microphone, in Teams.`,
+        `Impossible d’écouter : ${failed.join(", ")}. Si Teams joue là, les autres ne seront pas capturés — choisissez une autre sortie, ou le micro de l’ordinateur, dans Teams.`,
+      ]) : null,
+    });
+
+    // 5. Bluetooth headset in Hands-Free (phone-quality) mode.
+    const handsFreeOpen = endpoints.some((name) => HANDS_FREE.test(name));
+    const handsFreeFailed = failed.some((name) => HANDS_FREE.test(name));
+    const recentSwitch = lastDevice && lastDevice.fields && lastDevice.fields.handsFree;
+    if (handsFreeOpen || handsFreeFailed || recentSwitch) {
+      checks.push({
+        label: P(["Fone Bluetooth em modo Hands-Free", "Bluetooth headset in Hands-Free mode", "Casque Bluetooth en mode mains libres"]),
+        status: handsFreeFailed ? "error" : "warn",
+        detail: handsFreeFailed
+          ? P(["o fone mudou de modo e essa saída não pôde ser capturada", "the headset switched mode and that output could not be captured", "le casque a changé de mode et cette sortie n’a pas pu être capturée"])
+          : P(["o fone mudou de modo (o Teams está usando o microfone dele); a captura já inclui a saída nova", "the headset switched mode (Teams is using its microphone); capture already includes the new output", "le casque a changé de mode (Teams utilise son micro) ; la capture inclut déjà la nouvelle sortie"]),
+        fix: P([
+          "Para evitar: no Teams, use o microfone do computador ou da câmera. Assim o fone fica em estéreo e nada muda no meio da reunião.",
+          "To avoid it: in Teams, use the computer or camera microphone. The headset then stays in stereo and nothing changes mid-meeting.",
+          "Pour l’éviter : dans Teams, utilisez le micro de l’ordinateur ou de la caméra. Le casque reste en stéréo.",
+        ]),
+      });
+    }
+  }
+  return checks;
+}
+
 function eventText(name, fields, lang) {
   const builder = EVENTS[name];
   if (!builder) return null;
@@ -180,4 +303,4 @@ function sourceLabel(source, lang) {
   return SOURCES[source] ? pick(lang, SOURCES[source]) : source;
 }
 
-module.exports = { EXPLAIN, ADVICE, pick, eventText, sourceLabel, providerName, cause };
+module.exports = { EXPLAIN, ADVICE, pick, eventText, sourceLabel, providerName, cause, captureChecks };

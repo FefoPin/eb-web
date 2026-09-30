@@ -645,6 +645,20 @@ async def send_audio(url, p=None, initial_output=None, initial_input=None, opene
                                     if appeared or vanished:
                                         change = ("endpoints", frozenset(appeared), frozenset(vanished))
                             if device_confirm.observe(change):
+                                # Tell the provider WHY before exiting, so the
+                                # Pipeline can show it (it used to live only in
+                                # this process's log file).
+                                try:
+                                    note = {"type": "pc_audio_device_change", "kind": change[0]}
+                                    if change[0] == "output":
+                                        note.update({"from": initial_output, "to": change[1]})
+                                    elif change[0] == "input":
+                                        note.update({"from": initial_input, "to": change[1]})
+                                    else:
+                                        note.update({"appeared": sorted(change[1]), "vanished": sorted(change[2])})
+                                    await ws.send(json.dumps(note))
+                                except Exception:
+                                    pass
                                 if change[0] == "output":
                                     print(f"[device] saída padrão mudou de '{initial_output}' para '{change[1]}'. "
                                           f"Saindo para o supervisor re-selecionar o loopback.", flush=True)
