@@ -9046,6 +9046,11 @@ function sttStreamingStatus() {
     lastTranscriptAt: streamingSttState.lastTranscriptAt,
     lastPartial: streamingSttState.lastPartial || null,
     lastPartialAt: streamingSttState.lastPartialAt,
+    // How far the recognised text trails the audio already sent (ms), and a
+    // smoothed version. This is the delay the user feels between speaking and
+    // seeing the words.
+    textLagMs: Number.isFinite(streamingSttState.textLagMs) ? streamingSttState.textLagMs : null,
+    textLagAvgMs: Number.isFinite(streamingSttState.textLagAvgMs) ? Math.round(streamingSttState.textLagAvgMs) : null,
     lastMessageAt: streamingSttState.lastMessageAt,
     lastAudioSentAt: streamingSttState.lastAudioSentAt,
     audioBytesSent: streamingSttState.audioBytesSent,
@@ -9533,6 +9538,13 @@ function closeStreamingSocket(reason = "close") {
   // characters of speech the provider had already committed to. That is the
   // "text disappears during long speech" bug in its purest form.
   try {
+    // The live line showed buffer + tail. The tail dies with this socket and
+    // the buffer is about to be committed: clear the line first, or the
+    // committed words would also stay on screen as "live".
+    if (streamingSttState.provider === "soniox") {
+      streamingSttState.sonioxNonFinalText = "";
+      try { transcriptStore.applyPartial("", { provider: "soniox", cumulativePartials: false }); } catch { /* display only */ }
+    }
     const flushed = flushSonioxFinalSegments(streamingSttState);
     if (flushed) logEvent({ event: "streaming_stt_flushed_before_close", reason, segments: flushed });
   } catch (error) {
@@ -9581,6 +9593,8 @@ function finishStreamingState(reason = "stopped") {
   streamingSttState.lastMessageAt = null;
   streamingSttState.lastAudioSentAt = null;
   streamingSttState.audioBytesSent = 0;
+  streamingSttState.textLagMs = null;
+  streamingSttState.textLagAvgMs = null;
   // The provider's clock restarts at zero here; stale anchors would map every
   // future timestamp to the wrong place, which is what made the drift permanent.
   streamingSttState.clockAnchors = [];
@@ -9588,6 +9602,7 @@ function finishStreamingState(reason = "stopped") {
   streamingSttState.lastSpeechSentAt = null;
   streamingSttState.finalChunks = 0;
   streamingSttState.sonioxFinalBuffer = "";
+  streamingSttState.sonioxNonFinalText = "";
   streamingSttState.sonioxFinalSpeakerGroups = [];
   streamingSttState.openaiRealtimePartial = "";
   streamingSttState.openaiRealtimeAudioBytesSinceCommit = 0;
@@ -9669,8 +9684,69 @@ function scheduleSonioxFinalFlush() {
   if (streamingSttState.sonioxFlushTimer) clearTimeout(streamingSttState.sonioxFlushTimer);
   streamingSttState.sonioxFlushTimer = setTimeout(() => {
     streamingSttState.sonioxFlushTimer = null;
-    flushSonioxFinalSegments(streamingSttState);
+    flushSonioxWithDisplay();
   }, Math.max(100, STREAMING_STT_SONIOX_FLUSH_MS));
+}
+
+// Commit the buffered finals and keep the live line consistent. The store's
+// live line is narrowed to the non-final tail BEFORE the commit, so the commit
+// broadcast (which carries the live line too) can never show the buffered
+// words twice; the refreshed tail is broadcast after.
+function flushSonioxWithDisplay() {
+  if (streamingSttState.provider === "soniox") {
+    const tail = String(streamingSttState.sonioxNonFinalText || "").replace(/\s+/g, " ").trim();
+    try { transcriptStore.applyPartial(tail, { provider: "soniox", cumulativePartials: false, elapsedMs: meetingClock.elapsedMs() }); } catch { /* display only */ }
+  }
+  flushSonioxFinalSegments(streamingSttState);
+  refreshSonioxPartialAfterFlush();
+}
+
+/**
+ * Text lag = audio already forwarded on this socket minus the end of the last
+ * word Soniox returned. Both are on the provider's own clock (it only ever sees
+ * the audio we forward), so the difference is exactly "how much of what you
+ * said has not come back as text yet". Only measured while speech is flowing:
+ * during silence the gate forwards keep-warm frames and the gap is meaningless.
+ */
+function noteSonioxTextLag(payload) {
+  const tokens = Array.isArray(payload?.tokens) ? payload.tokens : [];
+  let lastEnd = null;
+  for (const token of tokens) {
+    const end = Number(token?.end_ms);
+    if (Number.isFinite(end) && String(token?.text || "") !== "<end>") lastEnd = lastEnd == null ? end : Math.max(lastEnd, end);
+  }
+  if (lastEnd == null) return;
+  const lastSpeech = timestampMs(streamingSttState.lastSpeechSentAt);
+  if (!lastSpeech || Date.now() - lastSpeech > 1500) return;
+  const forwardedMs = streamingSttState.audioBytesSent / STREAMING_STT_BYTES_PER_MS;
+  const lag = Math.max(0, Math.round(forwardedMs - lastEnd));
+  if (lag > 60_000) return; // clock reset or a replayed socket; not a measurement
+  streamingSttState.textLagMs = lag;
+  streamingSttState.textLagAvgMs = Number.isFinite(streamingSttState.textLagAvgMs)
+    ? streamingSttState.textLagAvgMs * 0.85 + lag * 0.15
+    : lag;
+}
+
+/** Finalised-but-unflushed words, then the non-final tail. */
+function sonioxVisiblePartial(state = streamingSttState) {
+  const buffered = String(state.sonioxFinalBuffer || "");
+  const tail = String(state.sonioxNonFinalText || "");
+  return `${buffered}${buffered && tail && !/\s$/.test(buffered) ? " " : ""}${tail}`.replace(/\s+/g, " ").trim();
+}
+
+// After a flush the buffered words are committed text. The live line must drop
+// them at once, or they would sit on screen twice (committed + partial) until
+// Soniox's next message.
+function refreshSonioxPartialAfterFlush() {
+  if (streamingSttState.provider !== "soniox") return;
+  const visible = sonioxVisiblePartial(streamingSttState);
+  streamingSttState.lastPartial = visible;
+  if (visible) {
+    streamingSttState.lastPartialAt = new Date().toISOString();
+    broadcastStreamingPartial("soniox");
+  } else {
+    try { transcriptStore.applyPartial("", { provider: "soniox", cumulativePartials: false, elapsedMs: meetingClock.elapsedMs() }); } catch { /* display only */ }
+  }
 }
 
 function handleOpenAiRealtimeTranscriptionEvent(payload, state = streamingSttState) {
@@ -9779,15 +9855,29 @@ function handleStreamingMessage(raw, sourceWs = null) {
     const result = appendSonioxFinalTokens(payload, streamingSttState);
     if (result.detectedLanguage) streamingSttState.lastDetectedLanguage = result.detectedLanguage;
     if (Number.isFinite(Number(result.confidence))) streamingSttState.lastLanguageConfidence = Number(result.confidence);
-    if (result.partialText) {
-      streamingSttState.lastPartial = result.partialText.replace(/\s+/g, " ").trim();
-      streamingSttState.lastPartialRawSpeaker = result.partialGroups[0]?.rawSpeaker ?? null;
-      streamingSttState.lastPartialAt = new Date().toISOString();
-      broadcastStreamingPartial("soniox");
+    // What the screen shows while someone speaks = the words Soniox already
+    // FINALISED but that are still waiting in sonioxFinalBuffer for a sentence
+    // boundary, followed by the non-final tail. Until 2026-09-30 only the tail
+    // was shown, so during continuous speech the finalised words — up to 180
+    // characters, ~8 s at normal pace — were invisible until the buffer
+    // flushed, and the transcript arrived late and in bursts (reproduced: 24
+    // words spoken, 1 on screen, 23 hidden). Committing is unchanged: the
+    // buffer still reaches the transcript only through the final path and its
+    // hygiene gate; this only changes what is DISPLAYED meanwhile.
+    streamingSttState.sonioxNonFinalText = result.partialText ? result.partialText.replace(/\s+/g, " ").trim() : "";
+    noteSonioxTextLag(payload);
+    if (result.partialText || result.finalText) {
+      const visible = sonioxVisiblePartial(streamingSttState);
+      if (visible) {
+        streamingSttState.lastPartial = visible;
+        streamingSttState.lastPartialRawSpeaker = result.partialGroups[0]?.rawSpeaker ?? streamingSttState.lastPartialRawSpeaker ?? null;
+        streamingSttState.lastPartialAt = new Date().toISOString();
+        broadcastStreamingPartial("soniox");
+      }
     }
     if (streamingSttState.sonioxFinalBuffer) {
       if (/[.!?]\s*$/.test(streamingSttState.sonioxFinalBuffer) || streamingSttState.sonioxFinalBuffer.length > 180 || result.finished) {
-        flushSonioxFinalSegments(streamingSttState);
+        flushSonioxWithDisplay();
       } else {
         scheduleSonioxFinalFlush();
       }
@@ -9955,6 +10045,8 @@ function adoptStreamingSocket(handle) {
   streamingSttState.fallbackReason = null;
   streamingSttState.fallbackCause = null;
   streamingSttState.audioBytesSent = 0;
+  streamingSttState.textLagMs = null;
+  streamingSttState.textLagAvgMs = null;
   // The provider's clock restarts at zero here; stale anchors would map every
   // future timestamp to the wrong place, which is what made the drift permanent.
   streamingSttState.clockAnchors = [];
@@ -9966,6 +10058,7 @@ function adoptStreamingSocket(handle) {
   streamingSttState.lastMessageAt = null;
   streamingSttState.lastAudioSentAt = null;
   streamingSttState.sonioxFinalBuffer = "";
+  streamingSttState.sonioxNonFinalText = "";
   streamingSttState.sonioxFinalSpeakerGroups = [];
   streamingSttState.openaiRealtimePartial = "";
   streamingSttState.openaiRealtimeAudioBytesSinceCommit = 0;
@@ -10765,6 +10858,8 @@ if (require.main === module) {
 function resetStreamClockAnchors() {
   streamingSttState.clockAnchors = [];
   streamingSttState.audioBytesSent = 0;
+  streamingSttState.textLagMs = null;
+  streamingSttState.textLagAvgMs = null;
 }
 function streamingSttStateForTests() { return streamingSttState; }
 

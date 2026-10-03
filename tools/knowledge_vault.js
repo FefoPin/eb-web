@@ -1190,6 +1190,32 @@ async function callComplexLlm(query, context, manifestText, targetLang = "pt") {
   return null;
 }
 
+// An account-level failure (no credit, invalid key) cannot fix itself in the
+// next second, but it used to be retried on EVERY call. On 2026-09-30 the
+// Anthropic account had no credit: the meeting assistant and the interview
+// copilot both tried Haiku first on every answer, waited for the refusal, then
+// fell back — half of all interview answers went through a fallback. A provider
+// that answers with one of these is parked for 30 minutes, app-wide. Transient
+// errors (429, 5xx, timeouts, network) never park.
+const PROVIDER_PARK_MS = Number(process.env.EVEN_AI_PROVIDER_PARK_MS || 30 * 60_000);
+const PERMANENT_PROVIDER_FAILURE = /credit balance is too low|insufficient_quota|exceeded your current quota|no credits remaining|invalid[_ ]api[_ ]key|incorrect api key|api key not valid|authentication_error|HTTP 401\b/i;
+const providerParkedUntil = new Map();
+function providerParked(name, now = Date.now()) {
+  const until = providerParkedUntil.get(name);
+  return Boolean(until && until > now);
+}
+function noteProviderFailure(name, message, now = Date.now()) {
+  if (!PERMANENT_PROVIDER_FAILURE.test(String(message || ""))) return false;
+  if (!providerParked(name, now)) console.error(`[ai] ${name} parked for ${Math.round(PROVIDER_PARK_MS / 60000)} min: account or key problem (${String(message).replace(/\s+/g, " ").slice(0, 120)})`);
+  providerParkedUntil.set(name, now + PROVIDER_PARK_MS);
+  return true;
+}
+function aiProviderParking(now = Date.now()) {
+  const out = {};
+  for (const [name, until] of providerParkedUntil) if (until > now) out[name] = { parkedForMs: until - now };
+  return out;
+}
+
 // Generic single-shot text generation reusing the same provider chain
 // (Haiku → OpenAI → Gemini). Used by ingestion/maintenance tools (retitle,
 // extract) so they don't duplicate provider/credential logic.
@@ -1219,7 +1245,7 @@ async function generateText(systemPrompt, userPrompt, options = {}) {
   const callAttempts = Math.max(1, Number(options.retries ?? 4));
 
   // Primary provider: GLM (Zhipu). Claude/OpenAI/Gemini below are fallbacks.
-  if (glmKey && options.skipGlm !== true) {
+  if (glmKey && options.skipGlm !== true && !providerParked("glm")) {
     const attempts = Math.max(1, Number(options.retries ?? 4));
     let lastGlmError = null;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
@@ -1236,6 +1262,7 @@ async function generateText(systemPrompt, userPrompt, options = {}) {
         return JSON.parse(res.body).choices[0].message.content.trim();
       } catch (e) {
         lastGlmError = e;
+        if (noteProviderFailure("glm", e.message)) break;
         if (isTransient(e.message) && attempt < attempts - 1) { await sleep(800 * 2 ** attempt); continue; }
         console.error("GLM generateText failed:", e.message);
         break;
@@ -1244,7 +1271,7 @@ async function generateText(systemPrompt, userPrompt, options = {}) {
     if (options.onlyProvider === "glm") throw lastGlmError || new Error("GLM probe failed");
   }
   if (options.onlyProvider === "glm") throw new Error(glmKey ? "GLM probe failed" : "GLM key not configured");
-  if (anthropicKey && options.skipAnthropic !== true) {
+  if (anthropicKey && options.skipAnthropic !== true && !providerParked("anthropic")) {
     for (let attempt = 0; attempt < callAttempts; attempt += 1) {
       try {
         const payload = {
@@ -1262,49 +1289,53 @@ async function generateText(systemPrompt, userPrompt, options = {}) {
         }, payload), callTimeoutMs);
         return JSON.parse(res.body).content[0].text.trim();
       } catch (e) {
+        if (noteProviderFailure("anthropic", e.message)) break;
         if (isTransient(e.message) && attempt < callAttempts - 1) { await sleep(800 * 2 ** attempt); continue; }
         console.error("Anthropic (Haiku) generateText failed:", e.message);
         break;
       }
     }
   }
-  if (openaiKey && options.skipOpenai !== true) {
+  if (openaiKey && options.skipOpenai !== true && !providerParked("openai")) {
     try {
       if (/^gpt-5\./.test(openaiModel)) {
-        const res = await postRequest("https://api.openai.com/v1/responses", {
+        const res = await withTimeout(postRequest("https://api.openai.com/v1/responses", {
           "Authorization": `Bearer ${openaiKey}`
         }, {
           model: openaiModel,
           instructions: systemPrompt,
           input: userPrompt,
-          max_output_tokens: maxTokens,
-        });
+          // The Responses API rejects values below 16.
+          max_output_tokens: Math.max(16, maxTokens),
+        }), callTimeoutMs);
         const parsed = JSON.parse(res.body);
         const output = parsed.output_text || (parsed.output || []).flatMap((item) => item.content || []).find((item) => item.type === "output_text")?.text;
         if (output) return String(output).trim();
       } else {
-        const res = await postRequest("https://api.openai.com/v1/chat/completions", {
+        const res = await withTimeout(postRequest("https://api.openai.com/v1/chat/completions", {
           "Authorization": `Bearer ${openaiKey}`
         }, {
           model: openaiModel,
           messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }],
           max_tokens: maxTokens,
           temperature,
-        });
+        }), callTimeoutMs);
         return JSON.parse(res.body).choices[0].message.content.trim();
       }
     } catch (e) {
+      noteProviderFailure("openai", e.message);
       console.error("OpenAI generateText failed:", e.message);
     }
   }
-  if (geminiKey && options.skipGemini !== true) {
+  if (geminiKey && options.skipGemini !== true && !providerParked("gemini")) {
     try {
-      const res = await postRequest(`https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${geminiKey}`, {}, {
+      const res = await withTimeout(postRequest(`https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${geminiKey}`, {}, {
         contents: [{ role: "user", parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
         generationConfig: { maxOutputTokens: maxTokens, temperature },
-      });
+      }), callTimeoutMs);
       return JSON.parse(res.body).candidates[0].content.parts[0].text.trim();
     } catch (e) {
+      noteProviderFailure("gemini", e.message);
       console.error("Gemini generateText failed:", e.message);
     }
   }
@@ -1747,6 +1778,10 @@ module.exports = {
   touchIndexCache,
   buildManifest,
   generateText,
+  // Account-level provider failures (no credit, bad key) park that provider.
+  providerParked,
+  noteProviderFailure,
+  aiProviderParking,
   getApiKey,
   indexVault,
   isKnowledgeQuery,

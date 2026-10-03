@@ -19,8 +19,11 @@ const BALANCED_ROLES = Object.freeze({
   meetingSummary: { tier: "adaptive" },
   meetingTitle: { tier: "fast" },
   interviewPrimary: { provider: "anthropic", model: "claude-haiku-4-5-20251001" },
-  interviewSecondary: { provider: "gemini", model: "gemini-3.1-flash-lite" },
-  interviewTertiary: { provider: "openai", model: "gpt-5.6-luna" },
+  // Measured 2026-09-30 for a two-sentence answer: gpt-5.6-luna median 1.9 s,
+  // gemini-3.1-flash-lite 3.1 s. A tier with no key is skipped instantly, so a
+  // Gemini-only install still reaches Gemini without waiting.
+  interviewSecondary: { provider: "openai", model: "gpt-5.6-luna" },
+  interviewTertiary: { provider: "gemini", model: "gemini-3.1-flash-lite" },
 });
 
 const AI_PRESETS = Object.freeze({

@@ -69,6 +69,8 @@ const STR = {
   lastError: ["Último erro", "Last error", "Dernière erreur"],
   lastPartial: ["Último parcial", "Last partial", "Dernier partiel"],
   connectLatency: ["Latência de conexão", "Connect latency", "Latence de connexion"],
+  textLag: ["Atraso do texto (fala → tela)", "Text delay (speech → screen)", "Retard du texte (parole → écran)"],
+  textLagHigh: [(s) => `O texto está chegando ~${s} s depois da fala.`, (s) => `Text is arriving ~${s} s after the speech.`, (s) => `Le texte arrive ~${s} s après la parole.`],
   connectedFor: ["Conectado há", "Connected for", "Connecté depuis"],
   suppressed5: ["Descartados (5 min)", "Suppressed (5 min)", "Écartés (5 min)"],
   sanitized5: ["Limpos (5 min)", "Cleaned (5 min)", "Nettoyés (5 min)"],
@@ -389,7 +391,11 @@ class PipelineMonitor {
       : 0;
     const sttLive = streaming.status === "live";
     const sttError = recording && ((!sttLive && streaming.status !== "fallback") || speechWithoutTextMs >= 25_000);
-    const sttWarn = streaming.status === "fallback" || speechWithoutTextMs >= 10_000 || this.rate("streaming_stt_cooldown", 5 * 60_000) > 0;
+    // Smoothed speech-to-screen delay reported by the provider. Soniox is
+    // normally well under a second; 3 s sustained is worth a yellow box.
+    const textLagMs = Number.isFinite(streaming.textLagAvgMs) ? streaming.textLagAvgMs : null;
+    const textLagHigh = sttLive && textLagMs != null && textLagMs >= 3000;
+    const sttWarn = streaming.status === "fallback" || speechWithoutTextMs >= 10_000 || textLagHigh || this.rate("streaming_stt_cooldown", 5 * 60_000) > 0;
     const cooldowns = streaming.cooldowns || {};
     const providers = (streaming.providerOrder || []).map((id) => {
       const cd = cooldowns[id];
@@ -413,10 +419,12 @@ class PipelineMonitor {
       reason: speechWithoutTextMs >= 10_000
         ? L("noTextFor", Math.round(speechWithoutTextMs / 1000))
         : streaming.status === "fallback" ? L("fallback", streaming.fallbackReason || "—")
-          : recording && !sttLive ? L("noProvider") : "",
+          : recording && !sttLive ? L("noProvider")
+            : textLagHigh ? L("textLagHigh", Math.round(textLagMs / 100) / 10) : "",
       kpi: sttLive ? String(streaming.provider) : L.sttStatus(streaming.status),
       series: this.series("transcript_committed"),
       metrics: [
+        [L("textLag"), textLagMs != null ? `${Math.round(textLagMs / 100) / 10} s` : L("none")],
         [L("speechNoText"), `${Math.round(speechWithoutTextMs / 1000)} s`],
         [L("lastPartial"), ago(lastPartial)],
         [L("connectedFor"), streaming.connectedAt ? duration(age(ms(streaming.connectedAt))) : L("none")],
