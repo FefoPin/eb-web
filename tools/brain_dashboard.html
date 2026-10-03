@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <title>Even Brain Cockpit</title>
+  <title>Even Brain</title>
   <script src="/v1/instance-badge.js" defer></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -347,22 +347,22 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
       </div>
     </div>
 
-    <!-- Copilot — one panel, adapts by mode. QA cues in normal modes; the
+    <!-- Answer Assistant — one panel, adapts by mode. QA cues in normal modes; the
          interview answer view in Interview mode. -->
     <sc-if value="{{ qaPanelVisible }}">
     <div style="background:#0d1210;border:1px solid rgba(255,255,255,.07);border-radius:12px">
-      <div style="display:flex;align-items:center;justify-content:space-between;padding:11px 14px;border-bottom:1px solid rgba(255,255,255,.06);font-weight:600;font-size:12.5px"><span>QA Copilot</span><span style="font:500 10px 'IBM Plex Mono',monospace;color:#27e08a">{{ qaStateLabel }}</span></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:11px 14px;border-bottom:1px solid rgba(255,255,255,.06);font-weight:600;font-size:12.5px"><span>Answer Assistant</span><span style="font:500 10px 'IBM Plex Mono',monospace;color:#27e08a">{{ qaStateLabel }}</span></div>
       <pre style="padding:14px;font-size:12.5px;color:#e6ece8;white-space:pre-wrap;font-family:inherit;margin:0" id="qaBox">{{ qaText }}</pre>
       <div style="display:flex;gap:7px;flex-wrap:wrap;padding:0 14px 8px"><button onclick="{{ qaUseful }}" disabled="{{ qaButtonsDisabled }}" style="{{ qaUsefulStyle }}">{{ qaUsefulLabel }}</button><button onclick="{{ qaNotUseful }}" disabled="{{ qaButtonsDisabled }}" style="{{ qaNotUsefulStyle }}">{{ qaNotUsefulLabel }}</button><button onclick="{{ qaCreateAction }}" disabled="{{ qaButtonsDisabled }}" style="{{ qaActionStyle }}">{{ qaActionLabel }}</button><button onclick="{{ qaSaveDecision }}" disabled="{{ qaDecisionDisabled }}" style="{{ qaDecisionStyle }}">{{ qaDecisionLabel }}</button><button onclick="{{ qaDismiss }}" disabled="{{ qaButtonsDisabled }}" style="margin-left:auto;background:transparent;border:0;color:#7d8a83;padding:5px 9px;cursor:pointer">Dismiss</button></div>
       <sc-if value="{{ qaOperationMessage }}"><div style="padding:0 14px 12px;color:{{ qaOperationMessageColor }};font:500 11px 'IBM Plex Mono',monospace">{{ qaOperationMessage }}</div></sc-if>
     </div>
     </sc-if>
 
-    <!-- Interview mode: the same Copilot slot, showing the answer to help you speak -->
+    <!-- Interview mode: the same Answer Assistant slot, showing the answer to help you speak -->
     <sc-if value="{{ interviewPanelVisible }}">
     <div style="background:#0d1210;border:1px solid rgba(39,224,138,.22);border-radius:12px">
       <div style="display:flex;align-items:center;justify-content:space-between;padding:11px 14px;border-bottom:1px solid rgba(255,255,255,.06)">
-        <div style="display:flex;align-items:center;gap:8px"><span style="font-weight:600;font-size:12.5px">Copilot · Entrevista</span><span style="font:500 10px 'IBM Plex Mono',monospace;color:#5f6b65">{{ interviewStatusLabel }}</span></div>
+        <div style="display:flex;align-items:center;gap:8px"><span style="font-weight:600;font-size:12.5px">Assistente de Respostas · Entrevista</span><span style="font:500 10px 'IBM Plex Mono',monospace;color:#5f6b65">{{ interviewStatusLabel }}</span></div>
         <button title="Ajustes (cargo, empresa, frequência, tamanho da resposta, largura no G2)." onclick="{{ toggleInterviewSettings }}" style="background:transparent;border:1px solid rgba(255,255,255,.12);color:#7d8a83;border-radius:7px;padding:4px 10px;font-size:12px;cursor:pointer">⚙ Ajustes</button>
       </div>
       <!-- Collapsible settings — everything optional; prep notes are auto-processed on save -->
@@ -380,7 +380,7 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
           </div>
 
           <div>
-            <label style="display:block;font-size:11px;color:#c9efd9;font-weight:600;margin-bottom:3px">Dicas — quando o Copilot fala</label>
+            <label style="display:block;font-size:11px;color:#c9efd9;font-weight:600;margin-bottom:3px">Dicas — quando o Assistente de Respostas fala</label>
             <select value="{{ interviewFrequency }}" onchange="{{ changeInterviewFrequency }}" style="width:100%;background:#101614;border:1px solid rgba(255,255,255,.12);color:#e6ece8;border-radius:6px;padding:6px;font-size:11.5px"><option value="low">Poucas</option><option value="balanced">Equilibrado (padrão)</option><option value="high">Muitas</option></select>
             <div style="font-size:10.5px;color:#7d8a83;line-height:1.45;margin-top:4px">
               <b style="color:#a8b3ad">Poucas:</b> só perguntas óbvias (confiança ≥72%), 12s entre dicas, máx 4/min — menos ruído, pode perder pergunta.<br>
@@ -403,7 +403,7 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
 
         </div>
         <div style="font-size:10.5px;color:#7d8a83;line-height:1.5;margin-top:11px;padding-top:9px;border-top:1px solid rgba(255,255,255,.05)">
-          📎 <b style="color:#a8b3ad">Prep Notes viram o pacote ao salvar:</b> tudo que você escreve/anexa em Notas de Preparação é indexado e passa a fundamentar as respostas. O rodapé de cada resposta mostra a fonte usada — <b style="color:#a8b3ad">Prep Notes</b> (tirada das suas notas) ou <b style="color:#a8b3ad">modelo</b> (gerada na hora). Sem Prep Notes o Copilot ainda responde, mas genérico.
+          📎 <b style="color:#a8b3ad">Prep Notes viram o pacote ao salvar:</b> tudo que você escreve/anexa em Notas de Preparação é indexado e passa a fundamentar as respostas. O rodapé de cada resposta mostra a fonte usada — <b style="color:#a8b3ad">Prep Notes</b> (tirada das suas notas) ou <b style="color:#a8b3ad">modelo</b> (gerada na hora). Sem Prep Notes o Assistente de Respostas ainda responde, mas genérico.
         </div>
       </div>
       </sc-if>
@@ -637,7 +637,7 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
 <div style="padding:16px 20px 90px;max-width:1000px;margin:0 auto">
   <div style="background:#0d1210;border:1px solid rgba(255,255,255,.07);border-radius:12px;display:flex;flex-direction:column;height:calc(100vh - 200px);min-height:420px">
     <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid rgba(255,255,255,.06)">
-      <div style="font-weight:600;font-size:14px">Iris Chat Copilot <span style="font:400 11px 'IBM Plex Mono',monospace;color:#5f6b65">RAG · Vault + NotebookLM</span></div>
+      <div style="font-weight:600;font-size:14px">Iris Chat <span style="font:400 11px 'IBM Plex Mono',monospace;color:#5f6b65">RAG · Vault + NotebookLM</span></div>
       <button style="background:transparent;border:1px solid rgba(255,255,255,.12);color:#a8b3ad;border-radius:7px;padding:6px 12px;font:500 12px 'IBM Plex Sans',sans-serif;cursor:pointer" style-hover="color:#e6ece8" onclick="{{ clearChat }}">Limpar Conversa</button>
     </div>
     
@@ -999,6 +999,7 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
 <script type="text/x-dc" data-dc-script="" data-props='{{"accentColor":{"editor":"color","default":"#27e08a","tsType":"string","options":["#27e08a","#2ad4e0","#e0a827","#8b96d8"]},"compact":{"editor":"boolean","default":false,"tsType":"boolean"}}}'>
 
 const EVEN_BRAIN_I18N = [
+  ["Resumo", "Overview", "Aperçu"],
   ["Reuniões", "Meetings", "Réunions"], ["Ações", "Actions", "Actions"], ["Agenda", "Calendar", "Agenda"],
   ["Pesquisa", "Search", "Recherche"], ["Treino", "Workout", "Entraînement"], ["Sistema", "System", "Système"],
   ["Conversas", "Conversations", "Conversations"],
@@ -1027,7 +1028,7 @@ const EVEN_BRAIN_I18N = [
   ["Histórico de reuniões ·", "Meeting history ·", "Historique des réunions ·"],
   ["Close", "Close", "Fermer"], ["Boundary", "Boundary", "Limite"], ["Answer", "Answer", "Répondre"],
   ["Completo", "Full", "Complet"], ["Decisões e ações", "Decisions and actions", "Décisions et actions"],
-  ["QA Copilot — Respostas Automáticas", "QA Copilot — Automatic Answers", "Copilote QA — Réponses automatiques"],
+  ["Assistente de Respostas — Respostas Automáticas", "Answer Assistant — Automatic Answers", "Assistant de réponses — Réponses automatiques"],
   ["Notas de Preparação", "Preparation Notes", "Notes de préparation"], ["contexto p/ próxima gravação", "context for the next recording", "contexte pour le prochain enregistrement"],
   ["Salvar Notas", "Save Notes", "Enregistrer les notes"], ["Limpar", "Clear", "Effacer"],
   ["📎 Anexar (até 5 — TXT, PDF, Word)", "📎 Attach (up to 5 — TXT, PDF, Word)", "📎 Joindre (jusqu’à 5 — TXT, PDF, Word)"],
@@ -1081,7 +1082,7 @@ const PAGE_INTROS = {
     configure: ["Sistema → Configuração → Integrações: endereço e e-mail do Jira/Confluence; o token vai em Segredos.", "System → Configuration → Integrations: Jira/Confluence address and email; the token goes in Secrets.", "Système → Configuration → Intégrations : adresse et e-mail Jira/Confluence ; le jeton va dans Secrets."],
   },
   'Reuniões': {
-    purpose: ["Grava e transcreve a reunião ao vivo (seu microfone + o som dos outros na chamada), com Copilot, tradução e nota salva no fim.", "Records and transcribes the meeting live (your microphone + the others on the call), with Copilot, translation and a note saved at the end.", "Enregistre et transcrit la réunion en direct (votre micro + les autres dans l’appel), avec Copilot, traduction et note enregistrée à la fin."],
+    purpose: ["Grava e transcreve a reunião ao vivo (seu microfone + o som dos outros na chamada), com Assistente de Respostas, tradução e nota salva no fim.", "Records and transcribes the meeting live (your microphone + the others on the call), with Answer Assistant, translation and a note saved at the end.", "Enregistre et transcrit la réunion en direct (votre micro + les autres dans l’appel), avec Assistant de réponses, traduction et note enregistrée à la fin."],
     configure: ["Chaves de transcrição (Soniox/Deepgram) em Sistema → Segredos. Idioma e modo (conversa/entrevista) na própria tela. No Teams, use o microfone do computador ou da câmera para o fone Bluetooth não mudar de modo. Se algo falhar, abra 🧭 Pipeline.", "Transcription keys (Soniox/Deepgram) in System → Secrets. Language and mode (conversation/interview) on this screen. In Teams, use the computer or camera microphone so a Bluetooth headset does not switch mode. If something fails, open 🧭 Pipeline.", "Clés de transcription (Soniox/Deepgram) dans Système → Secrets. Langue et mode (conversation/entretien) sur cet écran. Dans Teams, utilisez le micro de l’ordinateur ou de la caméra pour que le casque Bluetooth ne change pas de mode. En cas de problème, ouvrez 🧭 Pipeline."],
   },
   'Ações': {
@@ -1110,7 +1111,7 @@ const PAGE_INTROS = {
   },
   'Sistema': {
     purpose: ["O estado de cada serviço do Even Brain e o lugar onde tudo se configura.", "The state of every Even Brain service, and the place where everything is configured.", "L’état de chaque service Even Brain, et l’endroit où tout se configure."],
-    configure: ["Abra o System Manager: Configuração (perfil, idioma, vault, integrações — inclusive Your role / Work context para o Copilot) e Segredos (todas as chaves de API, num só lugar).", "Open the System Manager: Configuration (profile, language, vault, integrations — including Your role / Work context for the Copilot) and Secrets (every API key, in one place).", "Ouvrez le System Manager : Configuration (profil, langue, vault, intégrations — y compris Your role / Work context pour le Copilot) et Secrets (toutes les clés d’API, au même endroit)."],
+    configure: ["Abra o System Manager: Configuração (perfil, idioma, vault, integrações — inclusive Your role / Work context para o Assistente de Respostas) e Segredos (todas as chaves de API, num só lugar).", "Open the System Manager: Configuration (profile, language, vault, integrations — including Your role / Work context for the Answer Assistant) and Secrets (every API key, in one place).", "Ouvrez le System Manager : Configuration (profil, langue, vault, intégrations — y compris Your role / Work context pour l’Assistant de réponses) et Secrets (toutes les clés d’API, au même endroit)."],
   },
 };
 const PAGE_INTRO_LABELS = {
@@ -2912,7 +2913,8 @@ class Component extends DCLogic {
     const workoutEnabled = systemConfig.config?.features?.workout === true;
     const tabNames = ['Cockpit',...(businessEnabled ? ['Business'] : []),'Reuniões','Ações','Agenda','Pesquisa',...(captureEnabled ? ['Conversas'] : []),...(workoutEnabled ? ['Treino'] : []),...(glassesEnabled ? ['G2 Simulator'] : []),'Sistema'];
     const tabs = tabNames.map(name => ({
-      label: name,
+      // 'Cockpit' stays the internal id; people see "Resumo" (translated below).
+      label: name === 'Cockpit' ? 'Resumo' : name,
       // Treino opens the dedicated workout app with the user's own profiles
       // in its own tab — it is a standalone module, not a cockpit template.
       go: () => this.setState({ tab: name }),
@@ -3138,7 +3140,7 @@ class Component extends DCLogic {
         : (this.state.interviewHint?.standardAnswer || this.state.interviewHint?.shortAnswer || this.state.interviewHint?.note
           || (this.state.recording
             ? 'Ouvindo… a resposta aparece aqui assim que o entrevistador fizer uma pergunta.\nCada nova pergunta substitui esta resposta automaticamente.'
-            : 'Inicie a gravação da reunião para o Copilot ouvir as perguntas.')),
+            : 'Inicie a gravação da reunião para o Assistente de Respostas ouvir as perguntas.')),
       interviewKeyPoints: this.state.interviewHintHidden ? '' : (this.state.interviewHint?.keyPoints || []).map((point, i) => `${i + 1}. ${point}`).join('\n'),
       interviewSourceLine: (() => {
         const hint = this.state.interviewHint;

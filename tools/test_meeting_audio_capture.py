@@ -201,5 +201,27 @@ class EndpointWatchTests(unittest.TestCase):
         self.assertFalse(c.observe(("output", "Speakers")))
 
 
+class CallSessionTests(unittest.TestCase):
+    """2026-10-03: which call app is playing, and on which output."""
+
+    def test_teams_on_hands_free_is_reported_with_its_endpoint(self):
+        rows = [
+            ("Headset (soundcore P31i Hands-Free)", "ms-teams.exe", 1),
+            ("Speakers (Realtek(R) Audio)", "chrome.exe", 1),
+        ]
+        state = cap.call_sessions_from(rows)
+        self.assertTrue(state["active"])
+        self.assertEqual(state["apps"], ["ms-teams.exe"])
+        self.assertEqual(state["endpoints"], ["Headset (soundcore P31i Hands-Free)"])
+
+    def test_inactive_or_non_call_sessions_are_not_a_call(self):
+        rows = [("Speakers", "ms-teams.exe", 0), ("Speakers", "spotify.exe", 1)]
+        self.assertFalse(cap.call_sessions_from(rows)["active"])
+        self.assertFalse(cap.call_sessions_from(None)["active"])
+
+    def test_process_name_case_does_not_matter(self):
+        self.assertTrue(cap.call_sessions_from([("Speakers", "Zoom.exe", 1)])["active"])
+
+
 if __name__ == "__main__":
     unittest.main()

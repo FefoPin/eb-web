@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Even Brain Conversation Capture
 // @namespace    even-brain.local
-// @version      0.11.1
+// @version      0.12.0
 // @description  Local-first capture of ChatGPT and Claude web conversations into the Even Brain Vault (live capture + configurable quick/full sweep + daily auto-sweep + health reporting). Sends only to http://127.0.0.1. No data leaves your machine.
 // @author       Even Brain
 // @match        https://chatgpt.com/*
@@ -522,6 +522,9 @@
         source_url: location.href.split("?")[0],
         created_at: convo.createdAt || "",
         updated_at: convo.updatedAt || new Date().toISOString(),
+        // The site's own project ("Primary 2026", "FEFO"…), or null outside one.
+        project_id: convo.projectId || null,
+        project_name: convo.projectName || null,
         messages,
       };
       try {
@@ -775,12 +778,19 @@
         chatgptTokenCache = { value: null, at: 0 }; // an expired token must not stick
         throw e;
       }
+      const projectId = chatgptProjectIdOf(d.gizmo_id);
+      let projectName = null;
+      if (projectId) {
+        try { projectName = (await chatgptProjects({ Authorization: `Bearer ${chatgptTokenCache.value}` })).get(projectId) || null; } catch { projectName = null; }
+      }
       return {
         title: (d.title || "").trim(),
         messages: parseChatgptMapping(d),
         incomplete: chatgptIncomplete(d),
         createdAt: toIso(d.create_time),
         updatedAt: toIso(d.update_time),
+        projectId,
+        projectName,
       };
     }
     if (!claudeOrgCache) claudeOrgCache = await claudeOrgId();
@@ -791,19 +801,87 @@
       claudeOrgCache = null;
       throw e;
     }
+    const project = d.project && d.project.name ? d.project : null;
+    const projectId = (project && project.uuid) || d.project_uuid || null;
+    let projectName = project ? String(project.name).trim() : null;
+    if (projectId && !projectName) {
+      try { projectName = (await claudeProjects(claudeOrgCache)).get(projectId) || null; } catch { projectName = null; }
+    }
     return {
       title: (d.name || "").trim(),
       messages: parseClaude(d),
       incomplete: false,
       createdAt: d.created_at || "",
       updatedAt: d.updated_at || "",
+      projectId,
+      projectName,
     };
   }
+
+  let claudeProjectCache = { at: 0, map: null };
+  async function claudeProjects(org) {
+    if (claudeProjectCache.map && Date.now() - claudeProjectCache.at < 10 * 60000) return claudeProjectCache.map;
+    const body = await jsonFetch(`/api/organizations/${org}/projects`);
+    const list = Array.isArray(body) ? body : (body && body.data) || [];
+    const map = new Map(list.filter((p) => p && p.uuid && p.name).map((p) => [p.uuid, String(p.name).trim()]));
+    claudeProjectCache = { at: Date.now(), map };
+    return map;
+  }
+
+  // ---- ChatGPT projects ----
+  // A project is a "gizmo" whose id starts with "g-p-". Its conversations are
+  // NOT returned by /backend-api/conversations: measured 2026-10-03, the main
+  // list held 0 of the conversations of three projects ("Primary 2026", "Secondary",
+  // "Valeria Pinto"), so every question asked inside them was never captured
+  // unless the chat happened to be open. Projects are listed by the sidebar
+  // endpoint and each has its own paged conversation list.
+  function chatgptProjectIdOf(gizmoId) {
+    const id = String(gizmoId || "");
+    return id.startsWith("g-p-") ? id : null;
+  }
+  let chatgptProjectCache = { at: 0, map: null };
+  async function chatgptProjects(auth) {
+    if (chatgptProjectCache.map && Date.now() - chatgptProjectCache.at < 10 * 60000) return chatgptProjectCache.map;
+    const map = new Map();
+    let cursor = null;
+    for (let page = 0; page < 20; page++) {
+      const url = `/backend-api/gizmos/snorlax/sidebar?conversations_per_gizmo=0${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
+      const body = await jsonFetch(url, auth);
+      for (const item of (body && body.items) || []) {
+        const g = item && item.gizmo && (item.gizmo.gizmo || item.gizmo);
+        const name = g && g.display && g.display.name;
+        if (g && g.id && name) map.set(g.id, String(name).trim());
+      }
+      cursor = body && body.cursor;
+      if (!cursor) break;
+    }
+    chatgptProjectCache = { at: Date.now(), map };
+    return map;
+  }
+  async function chatgptProjectConversations(projectId, sinceMs, auth, limit) {
+    const out = [];
+    let cursor = "0";
+    for (let page = 0; page < 40 && cursor != null && out.length < limit; page++) {
+      const body = await jsonFetch(`/backend-api/gizmos/${encodeURIComponent(projectId)}/conversations?cursor=${encodeURIComponent(cursor)}`, auth);
+      const items = (body && body.items) || [];
+      let older = false;
+      for (const it of items) {
+        const ut = Date.parse(it.update_time || it.create_time || "") || 0;
+        if (ut && ut < sinceMs) { older = true; continue; }
+        out.push({ id: it.id, title: it.title, ts: ut, gizmo_id: projectId });
+      }
+      cursor = body && body.cursor ? body.cursor : null;
+      if (older || !items.length) break;
+    }
+    return out;
+  }
+
   async function collectChatgpt(sinceMs, onProgress) {
     const at = await chatgptAccessToken();
     if (!at) throw new Error("no_session");
     const auth = { Authorization: `Bearer ${at}` };
     const wanted = [];
+    const seenIds = new Set();
     let offset = 0;
     const limit = 100;
     for (;;) {
@@ -814,11 +892,27 @@
       for (const it of items) {
         const ut = Date.parse(it.update_time || it.create_time || "") || 0;
         if (ut && ut < sinceMs) { stop = true; break; }
-        wanted.push({ id: it.id, title: it.title, ts: ut });
+        if (seenIds.has(it.id)) continue;
+        seenIds.add(it.id);
+        wanted.push({ id: it.id, title: it.title, ts: ut, gizmo_id: it.gizmo_id || null });
       }
       offset += items.length;
       if (stop || wanted.length >= cfg.sweepMaxConversations || offset >= (page.total || offset)) break;
     }
+    // Then every project's own list — the conversations the main list omits.
+    let projects = new Map();
+    try { projects = await chatgptProjects(auth); } catch { projects = new Map(); }
+    for (const projectId of projects.keys()) {
+      if (wanted.length >= cfg.sweepMaxConversations) break;
+      try {
+        for (const it of await chatgptProjectConversations(projectId, sinceMs, auth, cfg.sweepMaxConversations - wanted.length)) {
+          if (seenIds.has(it.id)) continue;
+          seenIds.add(it.id);
+          wanted.push(it);
+        }
+      } catch { /* one unreadable project must not stop the sweep */ }
+    }
+    wanted.sort((a, b) => b.ts - a.ts);
     let sent = 0;
     for (let i = 0; i < wanted.length; i++) {
       onProgress(i + 1, wanted.length);
@@ -826,6 +920,7 @@
         const detail = await jsonFetch(`/backend-api/conversation/${wanted[i].id}`, auth);
         const messages = parseChatgptMapping(detail);
         if (!messages.length) continue;
+        const projectId = chatgptProjectIdOf(detail.gizmo_id || wanted[i].gizmo_id);
         const res = await sendCapture({
           provider: "chatgpt",
           conversation_id: wanted[i].id,
@@ -833,6 +928,8 @@
           source_url: `https://chatgpt.com/c/${wanted[i].id}`,
           created_at: detail.create_time ? new Date(detail.create_time * 1000).toISOString() : "",
           updated_at: wanted[i].ts ? new Date(wanted[i].ts).toISOString() : "",
+          project_id: projectId,
+          project_name: projectId ? (projects.get(projectId) || null) : null,
           messages,
         });
         if (res.status >= 200 && res.status < 300) sent++;
@@ -877,7 +974,12 @@
     const org = await claudeOrgId();
     const list = await jsonFetch(`/api/organizations/${org}/chat_conversations`);
     const wanted = (Array.isArray(list) ? list : [])
-      .map((c) => ({ id: c.uuid, title: c.name, ts: Date.parse(c.updated_at || c.created_at || "") || 0 }))
+      .map((c) => ({
+        id: c.uuid, title: c.name, ts: Date.parse(c.updated_at || c.created_at || "") || 0,
+        // Claude's list carries the project inline: { uuid, name }.
+        projectId: (c.project && c.project.uuid) || c.project_uuid || null,
+        projectName: c.project && c.project.name ? String(c.project.name).trim() : null,
+      }))
       .filter((c) => !c.ts || c.ts >= sinceMs)
       .sort((a, b) => b.ts - a.ts)
       .slice(0, cfg.sweepMaxConversations);
@@ -894,6 +996,8 @@
           title: detail.name || wanted[i].title || "",
           source_url: `https://claude.ai/chat/${wanted[i].id}`,
           updated_at: wanted[i].ts ? new Date(wanted[i].ts).toISOString() : "",
+          project_id: (detail.project && detail.project.uuid) || detail.project_uuid || wanted[i].projectId || null,
+          project_name: (detail.project && detail.project.name ? String(detail.project.name).trim() : null) || wanted[i].projectName || null,
           messages,
         });
         if (res.status >= 200 && res.status < 300) sent++;

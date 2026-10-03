@@ -95,6 +95,34 @@ test("SYSTEM_AUDIO_VISIBLE: a lost system lane turns Capture red with a step-by-
   assert.ok(view.events.some((event) => event.name === "capture_device_change" && /Hands-Free/.test(event.plain)));
 });
 
+test("CALL_STATE_VISIBLE: Teams on an uncaptured output turns Capture red and names it", () => {
+  const { monitor } = monitorAt();
+  const health = {
+    ...LOST_HEALTH, loopback: "call_uncaptured", loopMsSinceBlock: 20, loopHasBlocks: true, pcLoopPeak: 0.1, loopFailedEndpoints: [],
+    callKnown: true, callActive: true, callApps: ["ms-teams.exe"], callUncaptured: ["Headset (soundcore P31i Hands-Free)"],
+  };
+  monitor.record({ event: "system_audio_call_uncaptured", apps: "ms-teams.exe", endpoints: "Headset (soundcore P31i Hands-Free)" });
+  const view = monitor.snapshot({ language: "pt", recording: true, health, routing: {}, vad: {} });
+  const capture = view.nodes.find((node) => node.id === "capture");
+  assert.equal(capture.status, "error");
+  assert.match(capture.reason, /ms-teams\.exe está tocando em Headset/);
+  const call = capture.checks.find((check) => check.label === "Chamada ativa (Teams, Zoom…)");
+  assert.equal(call.status, "error");
+  assert.match(call.fix, /No Teams/);
+  assert.ok(view.events.some((event) => event.name === "system_audio_call_uncaptured" && /não está sendo capturado/.test(event.plain)));
+});
+
+test("CALL_STATE_VISIBLE: an ended call says when the recording will stop by itself", () => {
+  const { monitor } = monitorAt();
+  const health = { ...LOST_HEALTH, loopback: "silent", loopFailedEndpoints: [], callKnown: true, callActive: false, callEndedForMs: 12 * 60_000 };
+  monitor.record({ event: "meeting_abandoned_finalised", reason: "call_ended", idleMinutes: 31 });
+  const view = monitor.snapshot({ language: "en", recording: true, health, routing: {}, vad: {} });
+  const call = view.nodes.find((node) => node.id === "capture").checks.find((check) => /Active call/.test(check.label));
+  assert.equal(call.status, "warn");
+  assert.match(call.detail, /ended 12 min ago/);
+  assert.ok(view.events.some((event) => /call ended 31 min ago/.test(event.plain)));
+});
+
 test("SYSTEM_AUDIO_VISIBLE: before the call plays anything, the system lane is neutral, not red", () => {
   const { monitor } = monitorAt();
   const health = { ...LOST_HEALTH, loopback: "silent", loopEverReceived: false, loopFailedEndpoints: [], loopMsSinceBlock: 30_000 };

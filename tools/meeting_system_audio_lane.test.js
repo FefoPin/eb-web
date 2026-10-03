@@ -156,6 +156,70 @@ test("SYSTEM_AUDIO_LOST: the saved report says how long the remote side was miss
   assert.equal(lost.msSinceBlock, 15_000);
 });
 
+// 2026-10-03: two recordings on 2026-09-30 kept running for hours after the
+// Teams call ended. The capture now reports which call apps are playing and
+// where; the provider uses that to name an uncaptured endpoint, to stop calling
+// a finished call "lost", and to end a recording 30 min after the call ended.
+const CALL = { active: true, apps: ["ms-teams.exe"], endpoints: ["Speakers (Realtek(R) Audio)"], uncaptured: [] };
+
+test("CALL_STATE: Teams playing on an uncaptured endpoint is named in the health", () => {
+  const fakeCapture = {};
+  try {
+    recording();
+    provider.audioCaptureSocketsForTests().add(fakeCapture);
+    provider.handlePcAudioState({ ...TELEMETRY, loopPeak: 0.2, loopMsSinceBlock: 20, callAudio: { ...CALL, endpoints: ["Headset (soundcore P31i Hands-Free)"], uncaptured: ["Headset (soundcore P31i Hands-Free)"] } });
+    assert.ok(pc.callUncapturedSince, "the episode is opened");
+    pc.callUncapturedSince = Date.now() - 6_000;
+    pc.lastPacketAt = Date.now();
+    const health = provider.computeMeetingHealth();
+    assert.equal(health.loopback, "call_uncaptured");
+    assert.match(health.message, /ms-teams\.exe está tocando em Headset \(soundcore P31i Hands-Free\)/);
+    assert.deepEqual(health.callUncaptured, ["Headset (soundcore P31i Hands-Free)"]);
+    // Teams moves to a captured output: the episode closes.
+    provider.handlePcAudioState({ ...TELEMETRY, loopPeak: 0.2, loopMsSinceBlock: 20, callAudio: CALL });
+    assert.equal(pc.callUncapturedSince, null);
+  } finally {
+    provider.audioCaptureSocketsForTests().delete(fakeCapture);
+    quiesce();
+  }
+});
+
+test("CALL_STATE: after the call ends, a quiet system lane is not 'lost'", () => {
+  try {
+    recording();
+    provider.handlePcAudioState({ ...TELEMETRY, loopPeak: 0.3, loopMsSinceBlock: 40, callAudio: CALL });
+    provider.handlePcAudioState({ ...TELEMETRY, loopMsSinceBlock: 60_000, callAudio: { active: false, apps: [], endpoints: [], uncaptured: [] } });
+    assert.equal(pc.loopLost, false, "the call is over; silence is expected");
+    // A restarted capture says nothing until its first session read: the last
+    // known state holds, so this is still "call ended", not "lost".
+    provider.handlePcAudioState({ ...TELEMETRY, loopMsSinceBlock: 60_000 });
+    assert.equal(pc.loopLost, false);
+    assert.equal(pc.callKnown, true);
+  } finally { quiesce(); }
+});
+
+test("CALL_STATE: the call-ended clock only runs once a call was seen in this meeting", () => {
+  try {
+    recording();
+    const idle = { active: false, apps: [], endpoints: [], uncaptured: [] };
+    provider.handlePcAudioState({ ...TELEMETRY, loopMsSinceBlock: 40, callAudio: idle });
+    assert.equal(provider.callEndedForMs(), null, "an in-person meeting never ends this way");
+    provider.handlePcAudioState({ ...TELEMETRY, loopMsSinceBlock: 40, callAudio: CALL });
+    assert.equal(provider.callEndedForMs(), 0);
+    provider.handlePcAudioState({ ...TELEMETRY, loopMsSinceBlock: 40, callAudio: idle });
+    pc.lastCallActiveAt = Date.now() - 31 * 60_000;
+    assert.ok(provider.callEndedForMs() > 30 * 60_000);
+    assert.ok(provider.computeMeetingHealth().callEndedForMs > 30 * 60_000);
+  } finally { quiesce(); }
+  assert.equal(provider.callEndedForMs(), null, "the next meeting starts clean");
+});
+
+test("CALL_STATE: the watchdog has a call_ended reason gated on a seen call", () => {
+  const source = fs.readFileSync(path.join(__dirname, "g2_static_provider.js"), "utf8");
+  assert.match(source, /callEndedMs > WATCHDOG_CALL_ENDED_MS/);
+  assert.match(source, /\? "call_ended"/);
+});
+
 test("NO_GENERIC_PERSON_LABELS: Deepgram does not request diarization by default", () => {
   const source = fs.readFileSync(path.join(__dirname, "g2_static_provider.js"), "utf8");
   assert.match(source, /diarize: DEEPGRAM_ENABLE_DIARIZATION \? "true" : "false"/);

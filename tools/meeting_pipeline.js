@@ -29,7 +29,7 @@ const STAGE_RULES = [
   [/^(qa_|interview|copilot_|mode_suggestion|ai_provider_|cue)/, "copilot"],
 ];
 
-const WARN_EVENTS = /cooldown|demoted|degraded|suppressed|sanitized|not_committed|slow|forced_restart|abandoned|closed|mode_suggestion|system_audio_lost|device_change/;
+const WARN_EVENTS = /cooldown|demoted|degraded|suppressed|sanitized|not_committed|slow|forced_restart|abandoned|closed|mode_suggestion|system_audio_lost|call_uncaptured|device_change/;
 const ERROR_EVENTS = /failed|error|unreadable/;
 
 // High-volume events worth counting but not worth showing one row each.
@@ -48,7 +48,7 @@ const STR = {
   stt: ["Transcrição (STT)", "Speech to text", "Transcription (STT)"],
   filters: ["Filtros de texto", "Text filters", "Filtres de texte"],
   transcript: ["Transcrição", "Transcript", "Transcription"],
-  copilot: ["Copilot", "Copilot", "Copilot"],
+  copilot: ["Assistente de Respostas", "Answer Assistant", "Assistant de réponses"],
   filtersSub: ["alucinação · repetição · eco", "hallucination · repetition · echo", "hallucination · répétition · écho"],
   gateOpen: ["aberto · fala", "open · speech", "ouvert · parole"],
   gateClosed: ["fechado · silêncio", "closed · silence", "fermé · silence"],
@@ -94,6 +94,11 @@ const STR = {
   aiDeg: ["Provedor de IA degradado.", "AI provider degraded.", "Fournisseur d’IA dégradé."],
   captureDown: ["Nenhum áudio chegou nos últimos segundos.", "No audio arrived in the last few seconds.", "Aucun audio reçu ces dernières secondes."],
   captureDeg: ["Captura degradada.", "Capture degraded.", "Capture dégradée."],
+  callUncaptured: [
+    (a, e) => `${a} está tocando em ${e}, que não está sendo capturado — o som dos outros não será transcrito.`,
+    (a, e) => `${a} is playing on ${e}, which is not being captured — the others will not be transcribed.`,
+    (a, e) => `${a} joue sur ${e}, non capturé — les autres ne seront pas transcrits.`,
+  ],
   systemLost: [
     (s) => `O som dos outros participantes parou de chegar há ${s} s. Seu microfone continua sendo transcrito.`,
     (s) => `The other participants' audio stopped arriving ${s} s ago. Your microphone is still transcribed.`,
@@ -326,6 +331,7 @@ class PipelineMonitor {
     // The system-audio (other people on the call) lane. "lost" = it HAD been
     // arriving in this meeting and stopped — the 2026-09-28 failure.
     const systemLost = recording && health.loopback === "lost";
+    const callUncaptured = recording && health.loopback === "call_uncaptured";
     // Only a device change during THIS meeting counts: the event history is
     // kept across meetings on purpose, and yesterday's Hands-Free switch must
     // not raise a warning today.
@@ -336,9 +342,10 @@ class PipelineMonitor {
       id: "capture",
       title: L("capture"),
       subtitle: health.audioSource || L("none"),
-      status: status(health.degraded || (health.forcedRestarts || 0) > 0, captureDown || systemLost),
+      status: status(health.degraded || (health.forcedRestarts || 0) > 0, captureDown || systemLost || callUncaptured),
       reason: captureDown ? L("captureDown")
         : systemLost ? L("systemLost", Math.round((health.loopMsSinceBlock || 0) / 1000))
+          : callUncaptured ? L("callUncaptured", (health.callApps || []).join(", ") || "?", (health.callUncaptured || []).join(", ") || "?")
           : health.degraded ? L("captureDeg") : "",
       kpi: `${pct(health.pcMicPeak)} · ${pct(health.pcLoopPeak)}`,
       levels: { mic: Math.min(1, Number(health.pcMicPeak) || 0), loop: Math.min(1, Number(health.pcLoopPeak) || 0) },

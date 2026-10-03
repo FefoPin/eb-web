@@ -499,6 +499,68 @@ def default_input_name(p=None):
     return None
 
 
+# Apps whose audio session means "a call is on". Browsers are not here: they
+# also play videos, so a browser session says nothing about a call by itself.
+CALL_APPS = {
+    "ms-teams.exe", "teams.exe", "msteams.exe", "zoom.exe", "cpthost.exe",
+    "webex.exe", "ciscocollabhost.exe", "webexmta.exe", "atmgr.exe",
+    "slack.exe", "discord.exe", "skype.exe", "lync.exe", "whatsapp.exe",
+}
+
+
+def call_sessions_from(rows):
+    """rows: [(endpoint_name, process_name, state)] with state 1 = active.
+    Returns {"active": bool, "apps": [...], "endpoints": [...]} for call apps."""
+    apps, endpoints = set(), set()
+    for endpoint, process, state in rows or []:
+        if state == 1 and str(process or "").lower() in CALL_APPS:
+            apps.add(str(process).lower())
+            endpoints.add(strip_loopback_suffix(endpoint))
+    return {"active": bool(apps), "apps": sorted(apps), "endpoints": sorted(endpoints)}
+
+
+def audio_session_rows():
+    """Every audio session on every active render endpoint, as
+    [(endpoint_name, process_name, state)], or None when Windows cannot be
+    asked. Reading this tells "a call is playing on the Hands-Free headset"
+    apart from "the call has ended" — the loopback lane alone cannot."""
+    try:
+        import comtypes
+        from comtypes import CLSCTX_ALL
+        from pycaw.pycaw import AudioUtilities, IAudioSessionManager2, IAudioSessionControl2
+        from pycaw.constants import EDataFlow, DEVICE_STATE
+        try:
+            comtypes.CoInitialize()
+        except Exception:
+            pass
+        try:
+            import psutil
+        except Exception:
+            psutil = None
+        rows = []
+        devices = AudioUtilities.GetAllDevices(
+            data_flow=EDataFlow.eRender.value, device_state=DEVICE_STATE.ACTIVE.value)
+        for device in devices:
+            try:
+                manager = device._dev.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None).QueryInterface(IAudioSessionManager2)
+                sessions = manager.GetSessionEnumerator()
+                for index in range(sessions.GetCount()):
+                    control = sessions.GetSession(index).QueryInterface(IAudioSessionControl2)
+                    pid = control.GetProcessId()
+                    name = ""
+                    if pid and psutil is not None:
+                        try:
+                            name = psutil.Process(pid).name()
+                        except Exception:
+                            name = ""
+                    rows.append((device.FriendlyName or "", name, int(control.GetState())))
+            except Exception:
+                continue
+        return rows
+    except Exception:
+        return None
+
+
 def status_url_for_audio_ws(url):
     parsed = urllib.parse.urlparse(url)
     scheme = "https" if parsed.scheme == "wss" else "http"
@@ -523,6 +585,7 @@ async def send_audio(url, p=None, initial_output=None, initial_input=None, opene
     opened_names = [d["name"] for d in (opened_loopbacks or [])]
     known_names = set(known_endpoints or []) | set(opened_names)
     failed_names = [strip_loopback_suffix(d["name"]) for d in (failed_loopbacks or [])]
+    call_state = None  # refreshed by the device watch, sent with the telemetry
     device_confirm = ChangeConfirmer()
     while True:
         try:
@@ -610,6 +673,12 @@ async def send_audio(url, p=None, initial_output=None, initial_input=None, opene
                                     # if Teams plays into one of these, nothing
                                     # here can hear it, and the report must say so.
                                     "loopFailedEndpoints": failed_names,
+                                    # Which call app is playing, on which endpoint,
+                                    # and whether that endpoint is one we capture.
+                                    "callAudio": None if call_state is None else {
+                                        **call_state,
+                                        "uncaptured": sorted(set(call_state["endpoints"]) - {strip_loopback_suffix(n) for n in opened_names}),
+                                    },
                                     "loopSamplesDropped": mixer.loop_samples_dropped(),
                                 }))
                             except Exception:
@@ -629,6 +698,9 @@ async def send_audio(url, p=None, initial_output=None, initial_input=None, opene
                         # Every change must survive one more check (~3 s) so a
                         # profile switch in flight is not captured half-done.
                         if p is not None and ticks % 30 == 0:
+                            rows = await asyncio.to_thread(audio_session_rows)
+                            if rows is not None:
+                                call_state = call_sessions_from(rows)
                             change = None
                             if initial_output is not None:
                                 cur_out = await asyncio.to_thread(default_output_name, p)

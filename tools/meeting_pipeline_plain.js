@@ -87,14 +87,14 @@ const ADVICE = {
     "Ne changez pas de fournisseur : le son des autres n’arrive pas, donc tout fournisseur paraîtra muet. Réglez d’abord l’étape Capture.",
   ],
   copilotSuggestion: [
-    "Parece uma entrevista: escolha “Sou o entrevistador” ou “Sou o candidato” no aviso do Copilot.",
-    "Looks like an interview: pick “I am the interviewer” or “I am the candidate” in the Copilot notice.",
-    "On dirait un entretien : choisissez « Je suis le recruteur » ou « Je suis le candidat » dans l’avis du Copilot.",
+    "Parece uma entrevista: escolha “Sou o entrevistador” ou “Sou o candidato” no aviso do Assistente de Respostas.",
+    "Looks like an interview: pick “I am the interviewer” or “I am the candidate” in the Answer Assistant notice.",
+    "On dirait un entretien : choisissez « Je suis le recruteur » ou « Je suis le candidat » dans l’avis de l’Assistant de réponses.",
   ],
   copilotAi: [
-    "Um dos provedores de IA está fora (por exemplo, a rede da empresa bloqueia o Groq). O Copilot usa os outros — não precisa fazer nada.",
-    "One of the AI providers is unavailable (for example, the company network blocks Groq). The Copilot uses the others — nothing to do.",
-    "Un des fournisseurs d’IA est indisponible (par ex. le réseau de l’entreprise bloque Groq). Le Copilot utilise les autres — rien à faire.",
+    "Um dos provedores de IA está fora (por exemplo, a rede da empresa bloqueia o Groq). O Assistente de Respostas usa os outros — não precisa fazer nada.",
+    "One of the AI providers is unavailable (for example, the company network blocks Groq). The Answer Assistant uses the others — nothing to do.",
+    "Un des fournisseurs d’IA est indisponible (par ex. le réseau de l’entreprise bloque Groq). L’Assistant de réponses utilise les autres — rien à faire.",
   ],
 };
 
@@ -189,14 +189,23 @@ const EVENTS = {
   transcript_segment_preserved_for_review: () => ["Trecho mantido, mas o idioma parecia incerto", "Segment kept, but its language looked uncertain", "Segment conservé, langue incertaine"],
   transcript_stable_prefix_committed: () => ["Frase longa gravada em partes para não se perder", "Long sentence saved in parts so it is not lost", "Longue phrase enregistrée en parties"],
   ai_provider_degraded: (f) => [
-    `Um provedor de IA está fora${f.headline ? `: ${f.headline}` : ""} — o Copilot usa os outros`,
-    `An AI provider is unavailable${f.headline ? `: ${f.headline}` : ""} — the Copilot uses the others`,
-    `Un fournisseur d’IA est indisponible${f.headline ? ` : ${f.headline}` : ""} — le Copilot utilise les autres`,
+    `Um provedor de IA está fora${f.headline ? `: ${f.headline}` : ""} — o Assistente de Respostas usa os outros`,
+    `An AI provider is unavailable${f.headline ? `: ${f.headline}` : ""} — the Answer Assistant uses the others`,
+    `Un fournisseur d’IA est indisponible${f.headline ? ` : ${f.headline}` : ""} — l’Assistant de réponses utilise les autres`,
   ],
   mode_suggestion: () => ["Parece uma entrevista — sugerido trocar o modo", "Looks like an interview — mode switch suggested", "On dirait un entretien — changement de mode suggéré"],
   capture_forced_restart: () => ["A captura de áudio foi reiniciada", "Audio capture was restarted", "La capture audio a été redémarrée"],
   capture_degraded: () => ["A captura de áudio ficou instável", "Audio capture became unstable", "La capture audio est devenue instable"],
-  meeting_abandoned_finalised: () => ["Reunião esquecida aberta foi encerrada sozinha", "A forgotten open meeting was closed automatically", "Une réunion oubliée a été fermée automatiquement"],
+  system_audio_call_uncaptured: (f) => [
+    `${f.apps || "A chamada"} está tocando em ${f.endpoints || "?"}, que não está sendo capturado (veja a etapa Captura)`,
+    `${f.apps || "The call"} is playing on ${f.endpoints || "?"}, which is not being captured (see the Capture stage)`,
+    `${f.apps || "L’appel"} joue sur ${f.endpoints || "?"}, non capturé (voir l’étape Capture)`,
+  ],
+  meeting_abandoned_finalised: (f) => (f.reason === "call_ended" ? [
+    `A chamada terminou há ${f.idleMinutes || 30} min — a gravação foi encerrada e salva sozinha`,
+    `The call ended ${f.idleMinutes || 30} min ago — the recording was stopped and saved automatically`,
+    `L’appel s’est terminé il y a ${f.idleMinutes || 30} min — l’enregistrement a été arrêté et sauvegardé`,
+  ] : ["Reunião esquecida aberta foi encerrada sozinha", "A forgotten open meeting was closed automatically", "Une réunion oubliée a été fermée automatiquement"]),
   vault_autosave_committed: (f) => [`Salvo no histórico (${f.files} arquivo(s))`, `Saved to history (${f.files} file(s))`, `Enregistré dans l’historique (${f.files} fichier(s))`],
   vault_autosave_failed: () => ["Não conseguiu salvar no histórico agora (tenta de novo)", "Could not save to history now (will retry)", "Impossible d’enregistrer maintenant (nouvel essai)"],
 };
@@ -256,6 +265,29 @@ function captureChecks({ health = {}, recording = false, lastDevice = null } = {
           : P(["nada tocando ainda (normal antes da chamada começar)", "nothing playing yet (normal before the call starts)", "rien ne joue encore (normal avant l’appel)"]),
       fix: lost ? pick(lang, ADVICE.systemLost) : null,
     });
+
+    // 3b. Is a call app (Teams, Zoom…) playing, and on a captured output?
+    if (health.callKnown) {
+      const apps = (health.callApps || []).join(", ");
+      const uncaptured = health.callUncaptured || [];
+      const endedMin = Math.round((Number(health.callEndedForMs) || 0) / 60000);
+      checks.push({
+        label: P(["Chamada ativa (Teams, Zoom…)", "Active call (Teams, Zoom…)", "Appel actif (Teams, Zoom…)"]),
+        status: idle ? "idle" : health.callActive ? (uncaptured.length ? "error" : "ok") : health.callEndedForMs ? "warn" : "idle",
+        detail: health.callActive
+          ? (uncaptured.length
+            ? P([`${apps} toca em ${uncaptured.join(", ")} — não capturado`, `${apps} plays on ${uncaptured.join(", ")} — not captured`, `${apps} joue sur ${uncaptured.join(", ")} — non capturé`])
+            : P([`${apps} tocando numa saída capturada`, `${apps} playing on a captured output`, `${apps} joue sur une sortie capturée`]))
+          : health.callEndedForMs
+            ? P([`a chamada terminou há ${endedMin} min (a gravação encerra sozinha aos 30 min)`, `the call ended ${endedMin} min ago (recording stops by itself at 30 min)`, `l’appel s’est terminé il y a ${endedMin} min (arrêt automatique à 30 min)`])
+            : P(["nenhum app de chamada tocando som (normal em reunião presencial)", "no call app playing sound (normal for an in-person meeting)", "aucune app d’appel ne joue (normal en présentiel)"]),
+        fix: health.callActive && uncaptured.length ? P([
+          `No Teams, troque o alto-falante para uma saída normal (ou use o microfone do computador, para o fone não entrar em Hands-Free).`,
+          `In Teams, switch the speaker to a normal output (or use the computer microphone so the headset does not go Hands-Free).`,
+          `Dans Teams, choisissez une sortie normale (ou le micro de l’ordinateur pour que le casque ne passe pas en mains libres).`,
+        ]) : null,
+      });
+    }
 
     // 4. Which outputs are being listened to.
     const endpoints = health.loopEndpoints || [];

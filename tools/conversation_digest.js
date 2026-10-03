@@ -28,12 +28,20 @@ const VAULT_ROOT = require("./runtime_paths").vaultRoot();
 const DIGEST_DIR = path.join(VAULT_ROOT, "99_Config", "capture-digests");
 const DIGEST_STORE_FILE = path.join(DIGEST_DIR, "digests.json");
 
-// Keep prompts (and cost) bounded — the tail of a long conversation carries the
-// conclusions, the head carries the question, so we keep both ends.
-const LLM_TRANSCRIPT_CHARS = 7000;
-const MAX_ASKED = 400;
-const MAX_ANSWERED = 700;
-const MAX_CONSIDERATION = 240;
+// Digest v2 (2026-10-03). v1 summarised a whole conversation as ONE "asked /
+// answered" pair clipped to 400 / 700 characters, and showed the model only the
+// first 55% and last 40% of 7 000 characters — so a chat with six questions
+// lost five answers, and anything asked in the middle was never even read.
+// v2 keeps one entry per real question, reads the WHOLE conversation (split
+// into parts when it is very long, never cut in the middle) and does not clip
+// what the model writes. The guards below only stop a runaway output.
+const DIGEST_VERSION = 2;
+const LLM_PART_CHARS = 60000;
+const MAX_FIELD_CHARS = 6000;
+const MAX_EXCHANGES = 60;
+const MAX_ASKED = MAX_FIELD_CHARS;
+const MAX_ANSWERED = MAX_FIELD_CHARS;
+const MAX_CONSIDERATION = 1200;
 
 let knowledgeVault = null;
 function llmModule() {
@@ -174,10 +182,38 @@ function extractiveDigest(input) {
   return {
     asked,
     answered,
-    considerations: considerations.slice(0, 4),
+    summary: answered,
+    exchanges: extractiveExchanges(messages),
+    considerations: considerations.slice(0, 6),
     mode: "extractive",
     model: "",
   };
+}
+
+// Small follow-ups ("ok", "obrigado", "e agora?") are not questions of their
+// own: they belong to the exchange before them.
+const TRIVIAL_TURN = /^(ok(ay)?|obrigad[oa]|valeu|thanks?( you)?|merci|perfeito|ótimo|otimo|top|show|beleza|certo|sim|não|nao|yes|no|continue|continua|go on|e agora\??)[.!? ]*$/i;
+
+/**
+ * Every real question with the answer that followed it, in order. Offline and
+ * deterministic: the fallback when no model is reachable, and never clipped
+ * beyond the runaway guard.
+ */
+function extractiveExchanges(messages) {
+  const exchanges = [];
+  let current = null;
+  for (const m of messages || []) {
+    const text = cleanText(m.text);
+    if (!text) continue;
+    if (m.role === "user") {
+      if (current && TRIVIAL_TURN.test(text)) continue;
+      current = { question: clip(text, MAX_FIELD_CHARS), answer: "" };
+      exchanges.push(current);
+    } else if (current) {
+      current.answer = clip(current.answer ? `${current.answer} ${text}` : text, MAX_FIELD_CHARS);
+    }
+  }
+  return exchanges.filter((e) => e.question).slice(0, MAX_EXCHANGES);
 }
 
 // ---------------------------------------------------------------------------
@@ -186,14 +222,36 @@ function extractiveDigest(input) {
 
 const LANGUAGE_NAMES = { pt: "português", en: "English", fr: "français" };
 
-function transcriptForLlm(messages, limit = LLM_TRANSCRIPT_CHARS) {
-  const lines = messages.map((m) => `${m.role === "user" ? "PERGUNTA" : "RESPOSTA"}: ${cleanText(m.text)}`);
-  const joined = lines.join("\n\n");
-  if (joined.length <= limit) return joined;
-  // Keep the head (the question + first answer) and the tail (the conclusion).
-  const head = joined.slice(0, Math.floor(limit * 0.55));
-  const tail = joined.slice(-Math.floor(limit * 0.4));
-  return `${head}\n\n[… trecho intermediário omitido …]\n\n${tail}`;
+/**
+ * The conversation as model input, in parts of at most `partChars`, each part
+ * starting at a question. Nothing is dropped: a very long conversation simply
+ * becomes several parts, digested one after the other.
+ */
+function transcriptParts(messages, partChars = LLM_PART_CHARS) {
+  const parts = [];
+  let current = "";
+  for (const m of messages || []) {
+    const line = `${m.role === "user" ? "PERGUNTA" : "RESPOSTA"}: ${cleanText(m.text)}`;
+    const startsQuestion = m.role === "user";
+    if (current && current.length + line.length + 2 > partChars && startsQuestion) {
+      parts.push(current);
+      current = "";
+    }
+    // A single turn larger than a part is split on its own.
+    if (line.length > partChars) {
+      if (current) { parts.push(current); current = ""; }
+      for (let i = 0; i < line.length; i += partChars) parts.push(line.slice(i, i + partChars));
+      continue;
+    }
+    current = current ? `${current}\n\n${line}` : line;
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
+// Kept for callers that want one string (tests, diagnostics).
+function transcriptForLlm(messages) {
+  return transcriptParts(messages, Number.MAX_SAFE_INTEGER).join("\n\n");
 }
 
 function parseLlmJson(raw) {
@@ -211,44 +269,79 @@ function parseLlmJson(raw) {
   }
 }
 
+function digestSystemPrompt(language, part, totalParts) {
+  return [
+    "Você resume conversas de IA (ChatGPT/Claude) para o segundo cérebro pessoal de quem as teve.",
+    "Responda SOMENTE com um objeto JSON válido, sem markdown, no formato:",
+    '{"summary":"...","exchanges":[{"question":"...","answer":"..."}],"considerations":["..."]}',
+    "- exchanges: UM item para CADA pergunta ou pedido real da pessoa, na ordem em que aconteceram. Junte ao item anterior os acompanhamentos triviais (\"ok\", \"obrigado\", \"continue\").",
+    "- question: o que a pessoa perguntou ou pediu, reescrito de forma clara e completa (sem perder detalhes importantes do pedido).",
+    "- answer: o que a IA respondeu DE FATO para essa pergunta, completo e concreto: números, nomes, passos, código explicado em palavras, recomendações e conclusões. Não resuma a ponto de perder a resposta; não escreva \"a IA explicou\".",
+    "- summary: 2 a 5 frases sobre o que a conversa toda resolveu ou produziu.",
+    "- considerations: ressalvas, riscos, decisões tomadas, próximos passos e o que ficou em aberto (pode ser vazio).",
+    `- Escreva em ${language}. Não invente nada que não esteja na conversa.`,
+    totalParts > 1 ? `- Esta é a parte ${part} de ${totalParts} de uma conversa longa: inclua só as perguntas desta parte.` : "",
+  ].filter(Boolean).join("\n");
+}
+
+function cleanExchanges(list) {
+  return (Array.isArray(list) ? list : [])
+    .map((e) => ({ question: clip(e && (e.question || e.asked), MAX_FIELD_CHARS), answer: clip(e && (e.answer || e.answered), MAX_FIELD_CHARS) }))
+    .filter((e) => e.question || e.answer);
+}
+
 async function llmDigest(input, options = {}) {
   const vault = llmModule();
   if (!vault || typeof vault.generateText !== "function") return null;
 
   const language = LANGUAGE_NAMES[input.language] || LANGUAGE_NAMES.pt;
-  const systemPrompt =
-    `Você resume conversas de IA (ChatGPT/Claude) para um segundo cérebro pessoal. ` +
-    `Responda SOMENTE com um objeto JSON válido, sem markdown, no formato: ` +
-    `{"asked":"...","answered":"...","considerations":["...","..."]}. ` +
-    `"asked" = o que a pessoa pediu/queria, 1-2 frases. ` +
-    `"answered" = o que a IA respondeu de fato, 2-4 frases, com os números, nomes e conclusões concretas. ` +
-    `"considerations" = 2 a 4 itens curtos: ressalvas, riscos, decisões tomadas, próximos passos ou o que ficou em aberto. ` +
-    `Escreva em ${language}. Seja específico e factual: nada de "a IA explicou o assunto". ` +
-    `Não invente nada que não esteja na conversa.`;
-  const userPrompt = `Título: ${input.title || "(sem título)"}\nFonte: ${input.provider || ""}\n\nConversa:\n${transcriptForLlm(input.messages || [])}`;
-
-  let raw;
-  try {
-    raw = await vault.generateText(systemPrompt, userPrompt, {
-      maxTokens: options.maxTokens || 500,
-      temperature: 0.2,
-      timeoutMs: options.timeoutMs || 25000,
-      retries: options.retries != null ? options.retries : 1,
-    });
-  } catch {
-    return null;
+  const parts = transcriptParts(input.messages || [], options.partChars || LLM_PART_CHARS);
+  if (!parts.length) return null;
+  const exchanges = [];
+  const sumexamples = [];
+  const considerations = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const questions = (parts[i].match(/^PERGUNTA:/gm) || []).length;
+    const userPrompt = `Título: ${input.title || "(sem título)"}\nFonte: ${input.provider || ""}\n\nConversa:\n${parts[i]}`;
+    let raw;
+    try {
+      raw = await vault.generateText(digestSystemPrompt(language, i + 1, parts.length), userPrompt, {
+        // Enough room for every question to get a real answer.
+        maxTokens: options.maxTokens || Math.min(8000, 600 + 450 * Math.max(1, questions)),
+        temperature: 0.2,
+        timeoutMs: options.timeoutMs || 60000,
+        retries: options.retries != null ? options.retries : 1,
+      });
+    } catch {
+      raw = null;
+    }
+    const parsed = parseLlmJson(raw);
+    // One unreadable part must not throw away the others; it falls back to
+    // the deterministic exchanges of that part.
+    if (!parsed) {
+      if (parts.length === 1) return null;
+      exchanges.push(...extractiveExchanges(parseTranscript(`## Transcricao normalizada\n${parts[i].replace(/^PERGUNTA: /gm, "**Usuario:** ").replace(/^RESPOSTA: /gm, "**IA:** ")}`)));
+      continue;
+    }
+    exchanges.push(...cleanExchanges(parsed.exchanges));
+    if (parsed.summary || parsed.answered) sumexamples.push(clip(parsed.summary || parsed.answered, MAX_FIELD_CHARS));
+    for (const c of Array.isArray(parsed.considerations) ? parsed.considerations : []) {
+      const text = clip(c, MAX_CONSIDERATION);
+      if (text && !considerations.includes(text)) considerations.push(text);
+    }
   }
-  const parsed = parseLlmJson(raw);
-  if (!parsed) return null;
-
-  const considerations = Array.isArray(parsed.considerations)
-    ? parsed.considerations.map((c) => clip(c, MAX_CONSIDERATION)).filter(Boolean).slice(0, 4)
-    : [];
-  const asked = clip(parsed.asked, MAX_ASKED);
-  const answered = clip(parsed.answered, MAX_ANSWERED);
-  if (!asked && !answered) return null;
-
-  return { asked, answered, considerations, mode: "llm", model: "" };
+  if (!exchanges.length && !sumexamples.length) return null;
+  const summary = sumexamples.join(" ");
+  return {
+    // asked/answered stay for every surface that still reads them.
+    asked: (exchanges[0] && exchanges[0].question) || clip(input.title || "", MAX_ASKED),
+    answered: summary || (exchanges[0] && exchanges[0].answer) || "",
+    summary,
+    exchanges: exchanges.slice(0, MAX_EXCHANGES),
+    considerations: considerations.slice(0, 12),
+    mode: "llm",
+    model: "",
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -292,6 +385,8 @@ function cachedDigest(store, note) {
   if (!entry) return null;
   // A conversation that grew gets a new content_hash => the digest is stale.
   if (note.content_hash && entry.content_hash && entry.content_hash !== note.content_hash) return null;
+  // A v1 digest (one clipped pair per conversation) is rebuilt once.
+  if (Number(entry.version || 1) < DIGEST_VERSION) return null;
   return entry;
 }
 
@@ -341,6 +436,7 @@ async function buildDigest(note, options = {}) {
 
   const entry = {
     ...digest,
+    version: DIGEST_VERSION,
     provider: note.provider,
     conversation_id: note.conversation_id,
     title: note.title,
@@ -410,7 +506,11 @@ module.exports = {
   cacheKey,
   cleanText,
   clip,
+  DIGEST_VERSION,
   extractiveDigest,
+  extractiveExchanges,
+  transcriptParts,
+  transcriptForLlm,
   digestInputFromNote,
   loadStore,
   parseLlmJson,

@@ -30,7 +30,7 @@ const DEFAULT_MEETING_RELAY_STATUS_URL = 'https://even-g2-meeting-relay.example.
 const DEFAULT_MOBILE_MEETING_WS_URL =
   (import.meta as any).env?.VITE_MOBILE_MEETING_WS_URL ||
   'wss://even-brain-mobile-meetings.example.workers.dev/v1/mobile-meeting/stream'
-const APP_VERSION = '0.12.13'
+const APP_VERSION = '0.12.14'
 const SEARCH_SOURCE_ORDER = [
   '1. Dados diretos: pessoas, treinos e calendario',
   '2. Reuniao atual ou recente',
@@ -118,7 +118,7 @@ app.innerHTML = `
       <!-- VIEW: MEETING -->
       <section class="view active" data-view="meeting">
         <div class="mobile-product" id="mobileCockpit" aria-live="polite">
-          <div class="product-loading">Loading Cockpit…</div>
+          <div class="product-loading">Loading Overview…</div>
         </div>
         <div style="display:flex; align-items:center; gap:10px; margin-bottom:6px;">
           <div style="font-weight:700; font-size:15px; color:#eef4f1;">Hoje</div>
@@ -438,7 +438,7 @@ app.innerHTML = `
 
     <!-- Bottom tab bar navigation -->
     <nav class="tabs" aria-label="Areas">
-      <button class="tab active" id="tab-meeting" data-tab="meeting" type="button">Cockpit</button>
+      <button class="tab active" id="tab-meeting" data-tab="meeting" type="button">Overview</button>
       <button class="tab" id="tab-search" data-tab="search" type="button">Search</button>
       <button class="tab" id="tab-workout" data-tab="workout" type="button">Workout</button>
       <button class="tab" id="tab-system" data-tab="system" type="button">System</button>
@@ -762,7 +762,7 @@ let activePage = 0
 // This literal is only the cold-start fallback and must stay in step with
 // g2_display_core.cjs PAGE_IDS.
 const G2_PAGE_FALLBACK_IDS = ['cockpit', 'search', 'workout', 'system', 'mobile_meetings']
-const G2_PAGE_FALLBACK_TITLES = ['Cockpit', 'Search', 'Workout', 'System', 'Meetings']
+const G2_PAGE_FALLBACK_TITLES = ['Overview', 'Search', 'Workout', 'System', 'Meetings']
 let G2_PAGE_IDS: string[] = [...G2_PAGE_FALLBACK_IDS]
 let G2_PAGE_INDEX: Record<string, number> = Object.fromEntries(G2_PAGE_FALLBACK_IDS.map((id, i) => [id, i]))
 let selectedItemIndex = 0
@@ -1247,9 +1247,18 @@ function summaryChips(summary: any) {
 // through to the first question every time. See SUMMARY_WEB_REFERENCE.md.
 function summaryDigest(topic: any) {
   const digest = topic?.digest && typeof topic.digest === 'object' ? topic.digest : {}
+  // Digest v2 (2026-10-03): every question with its own answer. A v1 digest
+  // has no `exchanges`, so the single asked/answered pair is shown instead.
+  const exchanges = Array.isArray(digest.exchanges)
+    ? digest.exchanges
+      .filter((e: any) => e && (e.question || e.answer))
+      .map((e: any) => ({ question: String(e.question || ''), answer: String(e.answer || '') }))
+    : []
   return {
     asked: String(digest.asked || topic?.firstQuestion || topic?.question || ''),
     answered: String(digest.answered || ''),
+    summary: String(digest.summary || ''),
+    exchanges,
     considerations: Array.isArray(digest.considerations) ? digest.considerations.filter(Boolean) : [],
     mode: String(digest.mode || ''),
   }
@@ -1260,6 +1269,7 @@ function summaryDigest(topic: any) {
 // used to open with the question, which is the part the user already knows.
 function summaryRowSubtitle(topic: any) {
   const digest = summaryDigest(topic)
+  if (digest.exchanges.length > 1) return `${digest.exchanges.length} questions · ${digest.summary || digest.exchanges[0].answer}`
   if (digest.answered) return digest.answered
   if (digest.asked) return digest.asked
   return String(topic?.provider || 'Summary pending')
@@ -1287,7 +1297,16 @@ function summaryTopicMarkup(topic: any) {
     ? `<div class="product-section-label" style="margin-top:18px">Considerations</div><ul class="summary-considerations">${digest.considerations.map((item: any) => `<li>${escapeHtml(String(item))}</li>`).join('')}</ul>`
     : ''
 
-  return `<div class="answer-block"><div class="product-section-label">Asked</div>${escapeHtml(digest.asked || '—')}${section('Answer', digest.answered)}${considerations}${meta ? `<div class="product-muted" style="margin-top:18px">${escapeHtml(meta)}</div>` : ''}</div>`
+  const metaLine = meta ? `<div class="product-muted" style="margin-top:18px">${escapeHtml(meta)}</div>` : ''
+  if (digest.exchanges.length) {
+    const many = digest.exchanges.length > 1
+    const overview = many && digest.summary ? `${section('In short', digest.summary)}` : ''
+    const pairs = digest.exchanges.map((e: any, index: number) =>
+      `${section(many ? `Question ${index + 1} of ${digest.exchanges.length}` : 'Asked', e.question || '—')}${section('Answer', e.answer)}`,
+    ).join('')
+    return `<div class="answer-block">${overview}${pairs}${considerations}${metaLine}</div>`
+  }
+  return `<div class="answer-block"><div class="product-section-label">Asked</div>${escapeHtml(digest.asked || '—')}${section('Answer', digest.answered)}${considerations}${metaLine}</div>`
 }
 
 function mobileHeader(kicker: string, title: string, freshness = '') {
@@ -1339,13 +1358,13 @@ function renderMobileCockpit() {
   const alertBanner = healthAlertMarkup()
 
   if (mobileCockpitRoute === 'meetings') {
-    host.innerHTML = `${mobileHeader('Cockpit', agendaTitle, mobileFreshness('today'))}${rec}${alertBanner}<div class="product-section">${agendaItems.length ? agendaItems.map((meeting: any, index: number) => `
-      <button class="product-row" data-mobile-meeting="${index}" type="button"><span class="product-row-main"><span class="product-row-title">${escapeHtml(meetingStartLabel(meeting))} · ${escapeHtml(meeting.title || 'Untitled meeting')}</span><span class="product-row-sub">${escapeHtml([meeting.durationLabel || meeting.duration_label, meetingParticipantCount(meeting)].filter(Boolean).join(' · '))}</span></span><span class="product-row-value">›</span></button>`).join('') : '<div class="product-empty">No upcoming meetings.</div>'}</div><div class="product-actions"><button data-mobile-cockpit-back type="button">Back to Cockpit</button></div>`
+    host.innerHTML = `${mobileHeader('Overview', agendaTitle, mobileFreshness('today'))}${rec}${alertBanner}<div class="product-section">${agendaItems.length ? agendaItems.map((meeting: any, index: number) => `
+      <button class="product-row" data-mobile-meeting="${index}" type="button"><span class="product-row-main"><span class="product-row-title">${escapeHtml(meetingStartLabel(meeting))} · ${escapeHtml(meeting.title || 'Untitled meeting')}</span><span class="product-row-sub">${escapeHtml([meeting.durationLabel || meeting.duration_label, meetingParticipantCount(meeting)].filter(Boolean).join(' · '))}</span></span><span class="product-row-value">›</span></button>`).join('') : '<div class="product-empty">No upcoming meetings.</div>'}</div><div class="product-actions"><button data-mobile-cockpit-back type="button">Back to Overview</button></div>`
   } else if (mobileCockpitRoute === 'daily' || mobileCockpitRoute === 'weekly') {
     const period = mobileCockpitRoute === 'weekly' ? 'week' : 'day'
     const summary = mobileSumexamples?.[period]
     const projects = Array.isArray(summary?.projects) ? summary.projects : []
-    host.innerHTML = `${mobileHeader('Cockpit', period === 'week' ? 'Weekly summary' : 'Daily summary', mobileFreshness('sumexamples'))}${rec}${alertBanner}<div class="hero-block"><div class="hero-time">${Number(summary?.total || 0)}</div><div class="hero-title">conversations</div><div class="summary-chips">${summaryChips(summary)}</div></div><div class="product-section"><div class="product-section-label">Projects & topics</div>${summaryStatusMarkup()}${mobileSummaryFreshness?.lastCaptureAt ? `<div class="product-muted">Last capture ${escapeHtml(relativeSince(mobileSummaryFreshness.lastCaptureAt))} · timezone ${escapeHtml(String(mobileSummaryFreshness.timezone || 'Europe/Paris'))}</div>` : ''}${projects.length ? projects.map((project: any, index: number) => `<button class="product-row" data-mobile-summary-project="${period}:${index}" type="button"><span class="product-row-main"><span class="product-row-title">${escapeHtml(project.project || project.name || 'Other')}</span><span class="product-row-sub">${Number(project.count || project.conversations?.length || 0)} topics</span></span><span class="product-row-value">›</span></button>`).join('') : `<div class="product-empty">${escapeHtml(mobileSummaryHealth === 'ok' || mobileSummaryHealth === 'no_data' ? 'No conversations in this period.' : summaryStatusLine() || 'Summary not available yet.')}</div>`}</div><div class="product-actions"><button data-mobile-cockpit-back type="button">Back to Cockpit</button></div>`
+    host.innerHTML = `${mobileHeader('Overview', period === 'week' ? 'Weekly summary' : 'Daily summary', mobileFreshness('sumexamples'))}${rec}${alertBanner}<div class="hero-block"><div class="hero-time">${Number(summary?.total || 0)}</div><div class="hero-title">conversations</div><div class="summary-chips">${summaryChips(summary)}</div></div><div class="product-section"><div class="product-section-label">Projects & topics</div>${summaryStatusMarkup()}${mobileSummaryFreshness?.lastCaptureAt ? `<div class="product-muted">Last capture ${escapeHtml(relativeSince(mobileSummaryFreshness.lastCaptureAt))} · timezone ${escapeHtml(String(mobileSummaryFreshness.timezone || 'Europe/Paris'))}</div>` : ''}${projects.length ? projects.map((project: any, index: number) => `<button class="product-row" data-mobile-summary-project="${period}:${index}" type="button"><span class="product-row-main"><span class="product-row-title">${escapeHtml(project.project || project.name || 'Other')}</span><span class="product-row-sub">${Number(project.count || project.conversations?.length || 0)} topics</span></span><span class="product-row-value">›</span></button>`).join('') : `<div class="product-empty">${escapeHtml(mobileSummaryHealth === 'ok' || mobileSummaryHealth === 'no_data' ? 'No conversations in this period.' : summaryStatusLine() || 'Summary not available yet.')}</div>`}</div><div class="product-actions"><button data-mobile-cockpit-back type="button">Back to Overview</button></div>`
   } else if (mobileCockpitRoute === 'summary-project') {
     const projects = Array.isArray(mobileSumexamples?.[mobileSummaryPeriod]?.projects) ? mobileSumexamples[mobileSummaryPeriod].projects : []
     const project = projects[mobileSummaryProjectIndex] || {}
@@ -1357,7 +1376,7 @@ function renderMobileCockpit() {
     const topic = topics[mobileSummaryTopicIndex] || {}
     host.innerHTML = `${mobileHeader(project.project || project.name || 'Summary', topic.title || topic.name || 'Topic')}${summaryTopicMarkup(topic)}<div class="product-actions"><button data-mobile-summary-project-back type="button">Back to topics</button></div>`
   } else {
-    host.innerHTML = `${mobileHeader('Even Brain', 'Cockpit', mobileFreshness('today'))}${rec}${alertBanner}<div class="hero-block"><div class="product-section-label">Next meeting · ${escapeHtml(next ? mobileMeetingDayLabel(next) : 'Upcoming')}</div>${next ? `<div class="hero-time">${escapeHtml(meetingStartLabel(next))}</div><div class="hero-title">${escapeHtml(next.title || 'Untitled meeting')}</div><div class="hero-meta">${escapeHtml([meetingRelativeLabel(next), next.durationLabel || next.duration_label, meetingParticipantCount(next)].filter(Boolean).join(' · '))}</div><button class="product-link" data-mobile-cockpit="meetings" type="button">View ${escapeHtml(mobileMeetingDayLabel(next).toLowerCase())}’s meetings →</button>` : '<div class="hero-title">No upcoming meetings</div>'}</div><div class="product-section"><div class="product-section-label">Today</div>${summaryStatusMarkup()}<button class="product-row" data-mobile-cockpit="daily" type="button"><span class="product-row-main"><span class="product-row-title">Daily summary</span><span class="product-row-sub">${Number(day?.total || 0)} conversations</span><span class="summary-chips">${summaryChips(day)}</span></span><span class="product-row-value">›</span></button></div><div class="product-section"><div class="product-section-label">This week</div>${summaryStatusMarkup()}<button class="product-row" data-mobile-cockpit="weekly" type="button"><span class="product-row-main"><span class="product-row-title">Weekly summary</span><span class="product-row-sub">${Number(week?.total || 0)} conversations</span><span class="summary-chips">${summaryChips(week)}</span></span><span class="product-row-value">›</span></button></div><div class="product-actions"><button data-goto="mobile-meetings" type="button">Open Mobile Meetings</button></div>`
+    host.innerHTML = `${mobileHeader('Even Brain', 'Overview', mobileFreshness('today'))}${rec}${alertBanner}<div class="hero-block"><div class="product-section-label">Next meeting · ${escapeHtml(next ? mobileMeetingDayLabel(next) : 'Upcoming')}</div>${next ? `<div class="hero-time">${escapeHtml(meetingStartLabel(next))}</div><div class="hero-title">${escapeHtml(next.title || 'Untitled meeting')}</div><div class="hero-meta">${escapeHtml([meetingRelativeLabel(next), next.durationLabel || next.duration_label, meetingParticipantCount(next)].filter(Boolean).join(' · '))}</div><button class="product-link" data-mobile-cockpit="meetings" type="button">View ${escapeHtml(mobileMeetingDayLabel(next).toLowerCase())}’s meetings →</button>` : '<div class="hero-title">No upcoming meetings</div>'}</div><div class="product-section"><div class="product-section-label">Today</div>${summaryStatusMarkup()}<button class="product-row" data-mobile-cockpit="daily" type="button"><span class="product-row-main"><span class="product-row-title">Daily summary</span><span class="product-row-sub">${Number(day?.total || 0)} conversations</span><span class="summary-chips">${summaryChips(day)}</span></span><span class="product-row-value">›</span></button></div><div class="product-section"><div class="product-section-label">This week</div>${summaryStatusMarkup()}<button class="product-row" data-mobile-cockpit="weekly" type="button"><span class="product-row-main"><span class="product-row-title">Weekly summary</span><span class="product-row-sub">${Number(week?.total || 0)} conversations</span><span class="summary-chips">${summaryChips(week)}</span></span><span class="product-row-value">›</span></button></div><div class="product-actions"><button data-goto="mobile-meetings" type="button">Open Mobile Meetings</button></div>`
   }
 }
 
@@ -1572,7 +1591,7 @@ function diagnosticsMarkup() {
   const g2 = [
     row('Current view', String(g2Route), `page ${activePage + 1}/${G2_PAGE_IDS.length}`),
     row('Transcript display', mobileMeetingTranscriptVisible ? 'ON' : 'OFF'),
-    row('Copilot layout', mobileMeetingDisplayMode === 'wide' ? 'Wide' : 'Focus'),
+    row('Answer Assistant layout', mobileMeetingDisplayMode === 'wide' ? 'Wide' : 'Focus'),
     row('Relay link', mobileMeetingConnection, mobileMeetingEngineAttached === false ? 'engine not attached' : ''),
   ].join('')
 
@@ -1796,7 +1815,7 @@ function mobileAnswerActionLabel(mode: string) {
 function mobileManualPrompt(mode: string) {
   if (mode === 'interviewer') return 'What did the candidate just say? (leave empty to use the latest transcript)'
   if (mode === 'interview') return 'Which interview question should I answer as you?'
-  return 'What should Copilot answer for this meeting?'
+  return 'What should Answer Assistant answer for this meeting?'
 }
 
 // Source chips make the routing visible: the user can see whether an answer
@@ -1896,8 +1915,8 @@ function renderMobileMeetings() {
       const hintIntent = currentHint?.kind === 'interviewer_question' ? 'ASK THIS' : (currentHint?.kind === 'candidate_answer' ? 'SAY THIS' : 'ANSWER')
       const hintText = currentHint
         ? `<div class="answer-block"><strong>${hintIntent}</strong><br>${escapeHtml(currentHint.answer)}${Array.isArray(currentHint.keyPoints) && currentHint.keyPoints.length ? `<br><br>${currentHint.keyPoints.map((point: string) => `• ${escapeHtml(point)}`).join('<br>')}` : ''}</div><div class="product-muted">${escapeHtml(currentHint.category || 'COPILOT')} · ${escapeHtml(currentHint.manual ? 'manual' : 'automatic')} · ${escapeHtml(String(currentHint.sourceType || 'unknown'))} · stable until ${escapeHtml(new Date(currentHint.minVisibleUntil || currentHint.expiresAt).toLocaleTimeString())}${currentHint.why ? `<br>${escapeHtml(String(currentHint.why))}` : ''}</div>`
-        : '<div class="product-empty">Listening in the background. A useful Copilot hint will appear automatically.</div>'
-      content = `<div class="product-section"><div class="product-section-label">G2 DISPLAY</div><div class="product-row"><span class="product-row-main"><span class="product-row-title">Mode</span><span class="product-row-sub">Focus is narrow and discreet; Wide shows more context.</span></span><span class="product-row-value">${escapeHtml(mobileMeetingDisplayMode === 'focus' ? 'Focus' : 'Wide')}</span></div><div class="product-actions"><button class="${mobileMeetingDisplayMode === 'focus' ? '' : 'ghost'}" data-mm-display-mode="focus" type="button">Focus</button><button class="${mobileMeetingDisplayMode === 'wide' ? '' : 'ghost'}" data-mm-display-mode="wide" type="button">Wide</button></div><div class="product-row"><span class="product-row-main"><span class="product-row-title">Transcript display</span><span class="product-row-sub">Display only — speech recognition, saving and Copilot keep running either way.</span></span><span class="product-row-value">${mobileMeetingTranscriptVisible ? 'ON' : 'OFF'}</span></div><div class="product-actions"><button class="${mobileMeetingTranscriptVisible ? '' : 'ghost'}" data-mm-transcript="on" type="button">Transcript ON</button><button class="${mobileMeetingTranscriptVisible ? 'ghost' : ''}" data-mm-transcript="off" type="button">Transcript OFF</button></div><div class="product-row"><span class="product-row-main"><span class="product-row-title">Prep Notes</span></span><span class="product-row-value">${active.prepNotes ? 'Available' : 'Not set'}</span></div><div class="product-row"><span class="product-row-main"><span class="product-row-title">Language</span></span><span class="product-row-value">${escapeHtml(mobileEffectiveLanguage(active))}</span></div><div class="product-row"><span class="product-row-main"><span class="product-row-title">Elapsed</span></span><span class="product-row-value">${mobileElapsed(active.elapsedMs)}</span></div></div><div class="product-section"><div class="product-section-label">Current hint</div>${hintText}</div>${mobileModeSwitcher(active)}<div class="product-actions"><button data-mm-action="answer" type="button">${escapeHtml(mobileAnswerActionLabel(active.mode))}</button></div>`
+        : '<div class="product-empty">Listening in the background. A useful Answer Assistant hint will appear automatically.</div>'
+      content = `<div class="product-section"><div class="product-section-label">G2 DISPLAY</div><div class="product-row"><span class="product-row-main"><span class="product-row-title">Mode</span><span class="product-row-sub">Focus is narrow and discreet; Wide shows more context.</span></span><span class="product-row-value">${escapeHtml(mobileMeetingDisplayMode === 'focus' ? 'Focus' : 'Wide')}</span></div><div class="product-actions"><button class="${mobileMeetingDisplayMode === 'focus' ? '' : 'ghost'}" data-mm-display-mode="focus" type="button">Focus</button><button class="${mobileMeetingDisplayMode === 'wide' ? '' : 'ghost'}" data-mm-display-mode="wide" type="button">Wide</button></div><div class="product-row"><span class="product-row-main"><span class="product-row-title">Transcript display</span><span class="product-row-sub">Display only — speech recognition, saving and Answer Assistant keep running either way.</span></span><span class="product-row-value">${mobileMeetingTranscriptVisible ? 'ON' : 'OFF'}</span></div><div class="product-actions"><button class="${mobileMeetingTranscriptVisible ? '' : 'ghost'}" data-mm-transcript="on" type="button">Transcript ON</button><button class="${mobileMeetingTranscriptVisible ? 'ghost' : ''}" data-mm-transcript="off" type="button">Transcript OFF</button></div><div class="product-row"><span class="product-row-main"><span class="product-row-title">Prep Notes</span></span><span class="product-row-value">${active.prepNotes ? 'Available' : 'Not set'}</span></div><div class="product-row"><span class="product-row-main"><span class="product-row-title">Language</span></span><span class="product-row-value">${escapeHtml(mobileEffectiveLanguage(active))}</span></div><div class="product-row"><span class="product-row-main"><span class="product-row-title">Elapsed</span></span><span class="product-row-value">${mobileElapsed(active.elapsedMs)}</span></div></div><div class="product-section"><div class="product-section-label">Current hint</div>${hintText}</div>${mobileModeSwitcher(active)}<div class="product-actions"><button data-mm-action="answer" type="button">${escapeHtml(mobileAnswerActionLabel(active.mode))}</button></div>`
     }
     host.innerHTML = `${mobileHeader('Meetings', active.title || 'Mobile meeting', connection)}<div class="recording-banner">● ${escapeHtml(String(active.phase || active.status || 'LISTENING'))} · ${mobileElapsed(active.elapsedMs)} · ${escapeHtml(mobileEffectiveLanguage(active))} · ${escapeHtml(mobileMeetingModeLabel(active.mode))}</div>${nav}${content}<div class="product-actions">${['PAUSED', 'PAUSING'].includes(active.phase) ? '<button data-mm-action="resume" type="button">Resume</button>' : '<button data-mm-action="pause" type="button">Pause</button>'}<button class="destructive" data-mm-action="finish" type="button">Save & Finish</button></div>`
     return
@@ -2743,7 +2762,7 @@ g2GestureRouter = new G2GestureRouter({
 })
 bridge.onLaunchSource((source: any) => {
   if (source === 'glassesMenu') {
-    setText('phoneStatus', 'Aberto pelos oculos. Deslize entre Cockpit, Search, Workout, System e Meetings.')
+    setText('phoneStatus', 'Aberto pelos oculos. Deslize entre Overview, Search, Workout, System e Meetings.')
   } else if (source === 'appMenu') {
     setText('phoneStatus', 'Aberto pelo app.')
   }

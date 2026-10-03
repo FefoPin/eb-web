@@ -182,7 +182,7 @@ function focusWrap(value, width = FOCUS_WIDTH_CHARS) {
 const BODY_NEVER_EMPTY = "Even Brain";
 
 const PAGE_IDS = Object.freeze(["cockpit", "search", "workout", "system", "mobile_meetings"]);
-const PAGE_TITLES = Object.freeze(["Cockpit", "Search", "Workout", "System", "Meetings"]);
+const PAGE_TITLES = Object.freeze(["Overview", "Search", "Workout", "System", "Meetings"]);
 const PAGE_COUNT = PAGE_IDS.length;
 const PAGE_INDEX = Object.freeze({ cockpit: 0, home: 0, search: 1, pesquisa: 1, workout: 2, system: 3, mobile_meetings: 4 });
 const PRIMARY_PAGE_IDS = PAGE_IDS;
@@ -962,7 +962,7 @@ function contextualMenu(inputState, inputContext = {}) {
   }
   add(MENU_ACTIONS.SUMMARY_DAILY, "Daily summary");
   add(MENU_ACTIONS.SUMMARY_WEEKLY, "Weekly summary");
-  if (!isProductRoot(state.route)) add(MENU_ACTIONS.HOME, "Back to Cockpit");
+  if (!isProductRoot(state.route)) add(MENU_ACTIONS.HOME, "Back to Overview");
   return { items };
 }
 
@@ -1227,9 +1227,27 @@ function summaryTopicPages(topic) {
   const asked = clean(digest.asked) || clean(value.firstQuestion || value.question);
   const answered = clean(digest.answered);
   const considerations = contextArray(digest.considerations).map((item) => clean(item)).filter(Boolean);
+  // Digest v2 (2026-10-03): every question with its own answer, in order. The
+  // glasses page through them ("Q 2/6", "A 2/6"); a v1 digest falls back to the
+  // single Asked/Answer pair.
+  const exchanges = contextArray(digest.exchanges)
+    .map((item) => safeObject(item))
+    .map((item) => ({ question: clean(item.question), answer: clean(item.answer) }))
+    .filter((item) => item.question || item.answer);
   const pages = [];
-  if (asked) pages.push(...labelledPages("Asked", asked, { rows: 5 }));
-  if (answered) pages.push(...labelledPages("Answer", answered, { rows: 5 }));
+  if (exchanges.length) {
+    const total = exchanges.length;
+    const overview = clean(digest.summary);
+    if (total > 1 && overview) pages.push(...labelledPages("In short", overview, { rows: 5 }));
+    exchanges.forEach((item, index) => {
+      const n = total > 1 ? ` ${index + 1}/${total}` : "";
+      if (item.question) pages.push(...labelledPages(`Q${n}`, item.question, { rows: 5 }));
+      if (item.answer) pages.push(...labelledPages(`A${n}`, item.answer, { rows: 5 }));
+    });
+  } else {
+    if (asked) pages.push(...labelledPages("Asked", asked, { rows: 5 }));
+    if (answered) pages.push(...labelledPages("Answer", answered, { rows: 5 }));
+  }
   if (considerations.length) {
     // One consideration per page keeps each one readable and gives the wearer a
     // real count in the status line instead of a wall of bullets.
@@ -1553,7 +1571,7 @@ function renderState(inputState, inputContext = {}) {
       } else {
         rows = unconfirmed
           ? ["NO LINK TO EVEN BRAIN", "This meeting cannot be confirmed", "Press actions to finish it"]
-          : (paused ? ["PAUSED", "Nothing is being captured"] : ["Listening", "Copilot is on standby"]);
+          : (paused ? ["PAUSED", "Nothing is being captured"] : ["Listening", "Answer Assistant is on standby"]);
       }
       body = rows.join("\n");
       // The page counter goes in the status line, never in the body: Focus's

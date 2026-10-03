@@ -3779,17 +3779,24 @@ function createServer(options = {}) {
       fs.writeFileSync(prepFile, textToSave, "utf8");
       
       meetingSession.extractedTopics = [];
+      meetingSession.prepTopicsToken = null;
       const hasKeys = getApiKey("glm") || getApiKey("anthropic") || getApiKey("openai") || getApiKey("gemini");
       if (textToSave.trim() && hasKeys) {
-        try {
-          const sysPrompt = "Você é um extrator de tópicos. Extraia uma lista em JSON com até 15 palavras-chave ou tópicos importantes (ex: ['orçamento', 'prazo', 'migração']) do texto de preparação fornecido. Retorne APENAS um array JSON de strings, sem formatação markdown.";
-          const response = await generateText(sysPrompt, textToSave.slice(0, 4000), { maxTokens: 100 });
-          const cleanedJson = response.replace(/```json|```/g, "").trim();
-          meetingSession.extractedTopics = JSON.parse(cleanedJson);
-          console.log("[Prep Notes] Tópicos extraídos:", meetingSession.extractedTopics);
-        } catch (e) {
-          console.error("Falha ao extrair tópicos das notas de preparação:", e.message);
-        }
+        // In the background (2026-10-03): the save used to wait for this
+        // optional LLM call, and with GLM out of balance the cascade made every
+        // prep-notes save take ~10 s. The topics land on the session when ready
+        // (GET returns them); a late answer for older notes is dropped.
+        const extractionToken = Symbol("prep-topics");
+        meetingSession.prepTopicsToken = extractionToken;
+        const sysPrompt = "Você é um extrator de tópicos. Extraia uma lista em JSON com até 15 palavras-chave ou tópicos importantes (ex: ['orçamento', 'prazo', 'migração']) do texto de preparação fornecido. Retorne APENAS um array JSON de strings, sem formatação markdown.";
+        generateText(sysPrompt, textToSave.slice(0, 4000), { maxTokens: 100 })
+          .then((response) => {
+            if (meetingSession.prepTopicsToken !== extractionToken) return;
+            const parsed = JSON.parse(String(response || "").replace(/```json|```/g, "").trim());
+            meetingSession.extractedTopics = Array.isArray(parsed) ? parsed.slice(0, 15).map(String) : [];
+            console.log("[Prep Notes] Tópicos extraídos:", meetingSession.extractedTopics);
+          })
+          .catch((e) => console.error("Falha ao extrair tópicos das notas de preparação:", e.message));
       }
       
       // Auto-build the correct perspective-specific knowledge pack. Candidate
@@ -3850,6 +3857,7 @@ function createServer(options = {}) {
         if (fs.existsSync(candidatePack)) fs.unlinkSync(candidatePack);
       }
       meetingSession.extractedTopics = [];
+      meetingSession.prepTopicsToken = null;
       meetingSession.attachments = [];
       return sendJson(res, 200, { ok: true, perspective });
     }
@@ -5119,6 +5127,12 @@ const WATCHDOG_ABANDON_NO_AUDIO_MS = Number(process.env.G2_WATCHDOG_ABANDON_MS |
 // only the far side is talking all still register as speech, because the gate
 // listens to the loopback mix as well as the microphone.
 const WATCHDOG_ABANDON_NO_SPEECH_MS = Number(process.env.G2_WATCHDOG_ABANDON_NO_SPEECH_MS || 45 * 60_000);
+// A call app was playing earlier in this meeting and has been silent this long.
+const WATCHDOG_CALL_ENDED_MS = Number(process.env.G2_WATCHDOG_CALL_ENDED_MS || 30 * 60_000);
+// Optional extra condition: nobody spoke for this long either. Off by default:
+// the 2026-09-30 sessions ran on with family conversation and videos the
+// whole time, so "silence" would never have come — the call is the signal.
+const WATCHDOG_CALL_ENDED_QUIET_MS = Number(process.env.G2_WATCHDOG_CALL_ENDED_QUIET_MS || 0);
 // Ceiling: no meeting anybody actually attends runs twelve hours. Deliberately
 // far above the longest real session in this vault (5 h 16 m on 2026-09-02) so
 // it can only ever catch a session nobody ended. Without it, a laptop left open
@@ -5273,6 +5287,9 @@ function audioSourceSnapshot(stats, now = Date.now()) {
     loopSamplesDropped: stats.loopSamplesDropped || 0,
     loopLost: stats.loopLost === true,
     loopFailedEndpoints: Array.isArray(stats.loopFailedEndpoints) ? stats.loopFailedEndpoints.slice() : [],
+    callActive: stats.callActive === true,
+    callApps: Array.isArray(stats.callApps) ? stats.callApps.slice() : [],
+    callUncaptured: Array.isArray(stats.callUncaptured) ? stats.callUncaptured.slice() : [],
     usedForStt: stats.usedForStt !== false,
     lastPacketAt: stats.lastPacketAt ? new Date(stats.lastPacketAt).toISOString() : null,
     lastTelemetryAt: stats.lastTelemetryAt ? new Date(stats.lastTelemetryAt).toISOString() : null,
@@ -5390,6 +5407,28 @@ function handlePcAudioState(payload = {}) {
   // Older captures do not send the flag; treat them as before.
   stats.loopHasBlocks = payload.loopHasBlocks !== false;
   if (Array.isArray(payload.loopFailedEndpoints)) stats.loopFailedEndpoints = payload.loopFailedEndpoints.map((name) => String(name).slice(0, 120)).slice(0, 12);
+  // Which call app is playing, where, and whether we capture that endpoint.
+  // null = this capture cannot tell (older capture, or Windows did not answer).
+  const call = payload.callAudio && typeof payload.callAudio === "object" ? payload.callAudio : null;
+  const names = (list) => (Array.isArray(list) ? list.slice(0, 8).map((name) => String(name).slice(0, 120)) : []);
+  // A restarted capture sends null until its first session read (~30 s). Keep
+  // the last known call state through that gap: "unknown" must not read as
+  // "the call ended", nor close an open uncaptured episode.
+  if (!call && meetingSession.recording && stats.callKnown) {
+    stats.lastTelemetryAt = Date.now();
+    stats.usedForStt = true;
+    updateSystemAudioLane(stats);
+    return audioSourceSnapshot(stats);
+  }
+  stats.callKnown = Boolean(call);
+  stats.callActive = Boolean(call && call.active);
+  stats.callApps = call ? names(call.apps) : [];
+  stats.callEndpoints = call ? names(call.endpoints) : [];
+  stats.callUncaptured = call ? names(call.uncaptured) : [];
+  if (meetingSession.recording && stats.callActive) {
+    stats.lastCallActiveAt = Date.now();
+    if (!stats.callSeenAt) stats.callSeenAt = stats.lastCallActiveAt;
+  }
   stats.lastTelemetryAt = Date.now();
   stats.usedForStt = true;
   updateSystemAudioLane(stats);
@@ -5409,7 +5448,22 @@ function updateSystemAudioLane(stats) {
   if (!meetingSession.recording) {
     stats.loopEverReceived = false;
     stats.loopLost = false;
+    stats.callSeenAt = null;
+    stats.lastCallActiveAt = null;
+    stats.callUncapturedSince = null;
     return;
+  }
+  // Teams (or another call app) is playing into an endpoint the capture does
+  // not hear: the most precise diagnosis there is, so it is tracked on its own.
+  if (stats.callActive && stats.callUncaptured.length) {
+    if (!stats.callUncapturedSince) {
+      stats.callUncapturedSince = Date.now();
+      const detail = { apps: stats.callApps, endpoints: stats.callUncaptured };
+      sttJournal.record("call_audio_uncaptured", detail);
+      logEvent({ event: "system_audio_call_uncaptured", apps: stats.callApps.join(", "), endpoints: stats.callUncaptured.join(", ") });
+    }
+  } else {
+    stats.callUncapturedSince = null;
   }
   const since = stats.loopMsSinceBlock;
   // "Ever received" needs a real block. The capture measures silence from its
@@ -5418,12 +5472,22 @@ function updateSystemAudioLane(stats) {
   // which is exactly how the 2026-09-28 restart that never got a block is
   // still recognised as a lost lane.
   if (stats.loopHasBlocks && Number.isFinite(since) && since < SYSTEM_AUDIO_LOST_MS) stats.loopEverReceived = true;
-  const lost = stats.loopEverReceived && Number.isFinite(since) && since >= SYSTEM_AUDIO_LOST_MS;
+  // With the call state known, silence after the call has ENDED is not a loss
+  // (2026-09-30: hours of "lost" alarms in a recording left on at home).
+  const callOngoing = !stats.callKnown || stats.callActive;
+  const lost = stats.loopEverReceived && Number.isFinite(since) && since >= SYSTEM_AUDIO_LOST_MS && callOngoing;
   if (lost === stats.loopLost) return;
   stats.loopLost = lost;
   const detail = { endpoints: stats.loopEndpoints, failedEndpoints: stats.loopFailedEndpoints || [], msSinceBlock: since };
   sttJournal.record(lost ? "system_audio_lost" : "system_audio_restored", detail);
   logEvent({ event: lost ? "system_audio_lost" : "system_audio_restored", ...detail });
+}
+
+/** Ms since a call app last played in THIS meeting, or null if none ever did. */
+function callEndedForMs(now = Date.now()) {
+  if (!meetingSession.recording || !pcAudioState.callSeenAt) return null;
+  if (pcAudioState.callActive) return 0;
+  return Math.max(0, now - (pcAudioState.lastCallActiveAt || pcAudioState.callSeenAt));
 }
 
 function systemAudioLaneLost() {
@@ -5526,16 +5590,27 @@ function meetingWatchdogTick() {
   const silentMs = meetingSession.firstSpeechAt && meetingSession.lastSpeechAt
     ? now - meetingSession.lastSpeechAt
     : 0;
+  // Case 4 (2026-10-03): the CALL ended and the recording was left running.
+  // Two sessions of 3 h 53 and 5 h 40 on 2026-09-30 kept recording home
+  // conversation and videos long after the call. Only a meeting in which a
+  // call app (Teams, Zoom…) was seen playing can end this way — an in-person
+  // meeting never shows one — and only when nobody has spoken for a while too.
+  const callEndedMs = callEndedForMs(now);
+  const callEnded = callEndedMs != null
+    && callEndedMs > WATCHDOG_CALL_ENDED_MS
+    && (!WATCHDOG_CALL_ENDED_QUIET_MS || !meetingSession.lastSpeechAt || now - meetingSession.lastSpeechAt > WATCHDOG_CALL_ENDED_QUIET_MS);
   const abandonReason = (lastAudioMs && now - lastAudioMs > WATCHDOG_ABANDON_NO_AUDIO_MS)
     ? "no_audio"
     : (silentMs > WATCHDOG_ABANDON_NO_SPEECH_MS)
       ? "no_speech"
-      : (elapsedMs > WATCHDOG_MEETING_CEILING_MS)
-        ? "duration_ceiling"
-        : null;
+      : callEnded
+        ? "call_ended"
+        : (elapsedMs > WATCHDOG_MEETING_CEILING_MS)
+          ? "duration_ceiling"
+          : null;
   if (abandonReason) {
     const idleMin = Math.round(
-      (abandonReason === "no_speech" ? silentMs : abandonReason === "duration_ceiling" ? elapsedMs : now - lastAudioMs) / 60000,
+      (abandonReason === "no_speech" ? silentMs : abandonReason === "duration_ceiling" ? elapsedMs : abandonReason === "call_ended" ? callEndedMs : now - lastAudioMs) / 60000,
     );
     console.warn(`[Watchdog] Reuniao encerrada (${abandonReason}, ${idleMin} min); sessao abandonada.`);
     logEvent({
@@ -5708,6 +5783,7 @@ function computeMeetingHealth() {
   let loopback;
   if (!recording) loopback = "idle";
   else if (!pcSocketUp) loopback = "unavailable";
+  else if (pcAudioState.callUncapturedSince && now - pcAudioState.callUncapturedSince >= 5000) loopback = "call_uncaptured";
   else if (pcAudioState.loopLost) loopback = "lost";
   else if (pcLoopPeak > 0.001) loopback = "receiving";
   else if (pcMicPeak > 0.005) loopback = "silent";
@@ -5803,6 +5879,10 @@ function computeMeetingHealth() {
     // so it outranks any STT symptom it causes: with no system audio the
     // provider "stalls" on silence, and blaming it sent 2026-09-28 through 44
     // provider switches while the real problem was the loopback endpoint.
+    else if (loopback === "call_uncaptured") {
+      overall = "degraded";
+      message = `${(pcAudioState.callApps || []).join(", ") || "A chamada"} está tocando em ${(pcAudioState.callUncaptured || []).join(", ")}, que não está sendo capturado — o som dos outros não será transcrito.`;
+    }
     else if (loopback === "lost") {
       overall = "degraded";
       message = `Áudio do sistema (Teams/Meet) sem sinal há ${Math.round((pcAudioState.loopMsSinceBlock || 0) / 1000)}s — confira o fone/saída de áudio.`;
@@ -5835,6 +5915,12 @@ function computeMeetingHealth() {
     loopMsSinceBlock: pcAudioState.loopMsSinceBlock,
     loopEndpoints: pcAudioState.loopEndpoints || [],
     loopFailedEndpoints: pcAudioState.loopFailedEndpoints || [],
+    callKnown: pcAudioState.callKnown === true,
+    callActive: pcAudioState.callActive === true,
+    callApps: pcAudioState.callApps || [],
+    callEndpoints: pcAudioState.callEndpoints || [],
+    callUncaptured: pcAudioState.callUncaptured || [],
+    callEndedForMs: callEndedForMs(now),
     loopHasBlocks: pcAudioState.loopHasBlocks === true,
     loopEverReceived: pcAudioState.loopEverReceived === true,
     // A telemetry-only source (the Windows capture) knows its endpoints; the
@@ -7121,6 +7207,7 @@ function resetMeetingSession() {
   meetingSession.calendarEvent = null;
   meetingSession.attachments = [];
   meetingSession.extractedTopics = [];
+  meetingSession.prepTopicsToken = null;
   meetingState.transcriptText = "";
   meetingState.translationText = "";
   meetingState.fullTranscriptText = "";
@@ -10868,6 +10955,7 @@ module.exports = {
   // the transcript that "worked fine and then suddenly stopped", and it must
   // stay testable without standing up a meeting.
   meetingWatchdogTick,
+  callEndedForMs,
   // The watchdog reads a module-local timestamp; the suite needs to place it.
   setLastAudioChunkAtForTests(value) { lastAudioChunkAt = value; },
   recordStreamClockAnchor,

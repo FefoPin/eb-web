@@ -269,6 +269,24 @@ function summarizeWeek(endDateStr, notes = loadCaptureNotes(), options = {}) {
  * an already-summarized conversation costs nothing. With useLlm:false it stays
  * fully offline (deterministic extraction).
  */
+// What every surface (note, EB-App, EB-Glasses) gets for one conversation.
+// `exchanges` is every question with its own answer (digest v2); `summary` is
+// what the whole conversation produced. asked/answered stay for older readers.
+function digestView(entry) {
+  const exchanges = Array.isArray(entry.exchanges)
+    ? entry.exchanges.filter((e) => e && (e.question || e.answer)).map((e) => ({ question: String(e.question || ""), answer: String(e.answer || "") }))
+    : [];
+  return {
+    asked: entry.asked || (exchanges[0] && exchanges[0].question) || "",
+    answered: entry.answered || entry.summary || "",
+    summary: entry.summary || entry.answered || "",
+    exchanges,
+    considerations: Array.isArray(entry.considerations) ? entry.considerations : [],
+    mode: entry.mode || "extractive",
+    version: Number(entry.version || 1),
+  };
+}
+
 async function attachDigests(summary, options = {}) {
   const conversations = summary.projects.flatMap((p) => p.conversations);
   if (!conversations.length) return summary;
@@ -281,7 +299,7 @@ async function attachDigests(summary, options = {}) {
   });
   for (const c of conversations) {
     const d = digests.get(digester.cacheKey(c));
-    if (d) c.digest = { asked: d.asked, answered: d.answered, considerations: d.considerations || [], mode: d.mode };
+    if (d) c.digest = digestView(d);
   }
   summary.digest_modes = conversations.reduce((acc, c) => {
     const mode = (c.digest && c.digest.mode) || "none";
@@ -323,12 +341,7 @@ function attachCachedDigests(summary, options = {}) {
     if (!entry) continue;
     if (c.content_hash && entry.content_hash && entry.content_hash !== c.content_hash) continue;
     if (!entry.asked && !entry.answered) continue;
-    c.digest = {
-      asked: entry.asked || "",
-      answered: entry.answered || "",
-      considerations: Array.isArray(entry.considerations) ? entry.considerations : [],
-      mode: entry.mode || "extractive",
-    };
+    c.digest = digestView(entry);
     withDigest += 1;
     if (entry.mode === "llm") llm += 1;
   }
@@ -365,13 +378,24 @@ function renderConversation(n) {
   const when = n.time ? `, ${n.time}` : "";
   const lines = [`- **${n.title}** _(${n.provider}, ${n.message_count} msgs${when})_ — [[${n.note_base}]]`];
   const digest = n.digest || {};
-  const asked = digest.asked || n.firstQuestion;
-  if (asked) lines.push(`    - Perguntei: ${asked}`);
-  if (digest.answered) lines.push(`    - Resposta: ${digest.answered}`);
+  const exchanges = Array.isArray(digest.exchanges) ? digest.exchanges : [];
+  if (exchanges.length) {
+    // Every question with its own answer — not only the first one.
+    if (digest.summary && exchanges.length > 1) lines.push(`    - Em resumo: ${digest.summary}`);
+    exchanges.forEach((e, index) => {
+      const label = exchanges.length > 1 ? ` ${index + 1}` : "";
+      if (e.question) lines.push(`    - Pergunta${label}: ${e.question}`);
+      if (e.answer) lines.push(`        - Resposta: ${e.answer}`);
+    });
+  } else {
+    const asked = digest.asked || n.firstQuestion;
+    if (asked) lines.push(`    - Perguntei: ${asked}`);
+    if (digest.answered) lines.push(`    - Resposta: ${digest.answered}`);
+  }
   const considerations = digest.considerations || [];
   if (considerations.length) {
     lines.push(`    - Considerações:`);
-    for (const c of considerations.slice(0, 4)) lines.push(`        - ${c}`);
+    for (const c of considerations) lines.push(`        - ${c}`);
   } else {
     for (const a of n.actions.slice(0, 2)) lines.push(`    - ▸ Ação: ${a}`);
     for (const d of n.decisions.slice(0, 2)) lines.push(`    - ✓ Decisão: ${d}`);

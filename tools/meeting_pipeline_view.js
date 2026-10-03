@@ -54,9 +54,9 @@
     whatToDo: ["O que fazer", "What to do", "Que faire"],
     introPurpose: ["Para que serve", "What it is for", "À quoi ça sert"],
     introPurposeText: [
-      "Mostra, ao vivo, cada etapa do caminho da sua voz e da voz dos outros até virar texto: captura → filtro de voz → transcrição → filtros de texto → transcrição salva → Copilot. A etapa vermelha ou amarela é onde está o problema.",
-      "Shows, live, every step your voice and the others' voices take to become text: capture → voice gate → speech-to-text → text filters → saved transcript → Copilot. The red or yellow stage is where the problem is.",
-      "Montre, en direct, chaque étape que votre voix et celle des autres suivent pour devenir du texte : capture → filtre vocal → transcription → filtres de texte → transcription enregistrée → Copilot. L’étape rouge ou jaune est celle qui pose problème.",
+      "Mostra, ao vivo, cada etapa do caminho da sua voz e da voz dos outros até virar texto: captura → filtro de voz → transcrição → filtros de texto → transcrição salva → Assistente de Respostas. A etapa vermelha ou amarela é onde está o problema.",
+      "Shows, live, every step your voice and the others' voices take to become text: capture → voice gate → speech-to-text → text filters → saved transcript → Answer Assistant. The red or yellow stage is where the problem is.",
+      "Montre, en direct, chaque étape que votre voix et celle des autres suivent pour devenir du texte : capture → filtre vocal → transcription → filtres de texte → transcription enregistrée → Assistant de réponses. L’étape rouge ou jaune est celle qui pose problème.",
     ],
     introHow: ["Como usar", "How to use it", "Comment l’utiliser"],
     introHowText: [
@@ -79,9 +79,9 @@
     fix: ["Resolver", "Fix", "Résoudre"],
     technical: ["técnico", "technical", "technique"],
     stageNames: [
-      { capture: "Captura", gate: "Filtro de voz", stt: "STT", filters: "Filtros", transcript: "Transcrição", copilot: "Copilot" },
-      { capture: "Capture", gate: "Voice gate", stt: "STT", filters: "Filters", transcript: "Transcript", copilot: "Copilot" },
-      { capture: "Capture", gate: "Filtre vocal", stt: "STT", filters: "Filtres", transcript: "Transcription", copilot: "Copilot" },
+      { capture: "Captura", gate: "Filtro de voz", stt: "STT", filters: "Filtros", transcript: "Transcrição", copilot: "Assistente de Respostas" },
+      { capture: "Capture", gate: "Voice gate", stt: "STT", filters: "Filters", transcript: "Transcript", copilot: "Answer Assistant" },
+      { capture: "Capture", gate: "Filtre vocal", stt: "STT", filters: "Filtres", transcript: "Transcription", copilot: "Assistant de réponses" },
     ],
   };
   const LANG = { pt: 0, en: 1, fr: 2 };

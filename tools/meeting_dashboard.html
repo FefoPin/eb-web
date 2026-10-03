@@ -479,7 +479,7 @@
 <body>
     <div class="eb-topbar">
         <div class="eb-topbar-left">
-            <a class="back-link" href="/v1/dashboard">← Cockpit</a>
+            <a class="back-link" href="/v1/dashboard">← Overview</a>
             <div class="eb-logo">G2</div>
             <h1>Meeting Assistant <span>— Dashboard</span></h1>
         </div>
@@ -611,8 +611,8 @@
             </div>
             <div class="eb-panel">
                 <div class="setup-panel-body">
-                <h3 id="prepTitle">Preparation notes<span id="prepSubtitle">context for the Copilot</span></h3>
-                <textarea id="prepNotesText" class="field" style="margin-top:10px;" placeholder="Add observations, documents or context the Copilot should use…"></textarea>
+                <h3 id="prepTitle">Preparation notes<span id="prepSubtitle">context for the Answer Assistant</span></h3>
+                <textarea id="prepNotesText" class="field" style="margin-top:10px;" placeholder="Add observations, documents or context the Answer Assistant should use…"></textarea>
                 <div class="prep-actions">
                     <button class="btn btn-primary btn-sm" onclick="savePrepNotes()">Save notes</button>
                     <button class="btn btn-outline btn-sm" onclick="triggerPrepAttach()">📎 Attach</button>
@@ -669,7 +669,7 @@
 
             <div class="eb-panel panel-flex" id="copilotPanel">
                 <div class="panel-topbar">
-                    <h2><span>💡</span><span id="copilotTitle">QA Copilot</span></h2>
+                    <h2><span>💡</span><span id="copilotTitle">Answer Assistant</span></h2>
                     <div class="toolbar">
                         <div class="toggle-group" id="copilotFontSizeGroup" title="Answer text size">
                             <button data-v="sm" onclick="setCopilotSetting('fontSize','sm')">A</button>
@@ -680,12 +680,12 @@
                             <button data-v="comfortable" class="active" onclick="setCopilotSetting('width','comfortable')">Column</button>
                             <button data-v="wide" onclick="setCopilotSetting('width','wide')">Wide</button>
                         </div>
-                        <!-- The one surviving quick action lives with the Copilot
+                        <!-- The one surviving quick action lives with the Answer Assistant
                              it drives, instead of a separate Quick Actions row. -->
                         <span id="answerActionSlot"></span>
                         <span class="eb-badge idle" id="copilotStatusBadge"><span class="dot"></span><span id="copilotStatusText">Idle</span></span>
-                        <button class="btn btn-ghost btn-sm" id="copilotFocusBtn" onclick="toggleFocus('copilot')" title="Give the Copilot the whole assistant">⤢ Focus</button>
-                        <button class="btn btn-ghost btn-sm panel-collapse-btn" id="copilotCollapseBtn" onclick="togglePanelCollapse('copilot')" title="Collapse the Copilot" aria-expanded="true">▾</button>
+                        <button class="btn btn-ghost btn-sm" id="copilotFocusBtn" onclick="toggleFocus('copilot')" title="Give the Answer Assistant the whole screen">⤢ Focus</button>
+                        <button class="btn btn-ghost btn-sm panel-collapse-btn" id="copilotCollapseBtn" onclick="togglePanelCollapse('copilot')" title="Collapse the Answer Assistant" aria-expanded="true">▾</button>
                     </div>
                 </div>
                 <div class="divider"></div>
@@ -693,7 +693,7 @@
                      Only a suggestion: which side of the table the user is on
                      stays the user's call. -->
                 <div class="mode-suggest" id="modeSuggest" hidden role="status">
-                    <span class="ms-text">This looks like an interview. Switch the mode so the Copilot suggests the right questions:</span>
+                    <span class="ms-text">This looks like an interview. Switch the mode so the Answer Assistant suggests the right questions:</span>
                     <button class="btn btn-sm" data-mode="interviewer" onclick="acceptModeSuggestion('interviewer')">I am the interviewer</button>
                     <button class="btn btn-sm" data-mode="interview" onclick="acceptModeSuggestion('interview')">I am the candidate</button>
                     <button class="btn btn-ghost btn-sm" onclick="dismissModeSuggestion()">Dismiss</button>
@@ -769,7 +769,7 @@
     <div class="modal-overlay" id="resetOverlay">
         <div class="modal-box">
             <h3>Reset this session?</h3>
-            <p>The current transcript, translation and Copilot hints will be discarded. Saved meetings are not affected.</p>
+            <p>The current transcript, translation and Answer Assistant hints will be discarded. Saved meetings are not affected.</p>
             <div class="modal-actions">
                 <button class="btn btn-outline" onclick="closeResetConfirm()">Cancel</button>
                 <button class="btn btn-danger" onclick="confirmReset()">Reset session</button>
@@ -1394,10 +1394,10 @@
         function updatePrepNotesLabels(mode) {
             const interviewer = mode === "interviewer";
             document.getElementById("prepTitle").childNodes[0].nodeValue = interviewer ? "Candidate context" : "Preparation notes";
-            document.getElementById("prepSubtitle").innerText = interviewer ? "CV · role · criteria" : "context for the Copilot";
+            document.getElementById("prepSubtitle").innerText = interviewer ? "CV · role · criteria" : "context for the Answer Assistant";
             document.getElementById("prepNotesText").placeholder = interviewer
                 ? "Paste candidate info or attach CV and job description…"
-                : "Add observations, documents or context the Copilot should use…";
+                : "Add observations, documents or context the Answer Assistant should use…";
         }
         async function loadPrepNotes(mode) {
             updatePrepNotesLabels(mode);
@@ -1767,13 +1767,13 @@
                 btn.setAttribute("aria-expanded", String(!isOn));
             };
             label(document.getElementById("focusModeBtn"), focus === "transcript", "⤡ Exit focus", "⤢ Focus",
-                focus === "transcript" ? "Show the Copilot again" : "Give the transcript the whole assistant");
+                focus === "transcript" ? "Show the Answer Assistant again" : "Give the transcript the whole assistant");
             label(document.getElementById("copilotFocusBtn"), focus === "copilot", "⤡ Exit focus", "⤢ Focus",
-                focus === "copilot" ? "Show the transcript again" : "Give the Copilot the whole assistant");
+                focus === "copilot" ? "Show the transcript again" : "Give the Answer Assistant the whole screen");
             label(document.getElementById("transcriptCollapseBtn"), collapsed === "transcript", "▸", "▾",
                 collapsed === "transcript" ? "Expand the transcript" : "Collapse the transcript");
             label(document.getElementById("copilotCollapseBtn"), collapsed === "copilot", "▸", "▾",
-                collapsed === "copilot" ? "Expand the Copilot" : "Collapse the Copilot");
+                collapsed === "copilot" ? "Expand the Answer Assistant" : "Collapse the Answer Assistant");
 
             document.querySelectorAll("#layoutGroup button").forEach(b => b.classList.toggle("active", b.dataset.v === transcriptSettings.layout));
             applyPanelHeights();
@@ -1919,7 +1919,7 @@
 
         function updateCopilotTitleForMode(mode) {
             document.getElementById("copilotTitle").innerText =
-                mode === "interview" ? "Interview Copilot" : mode === "interviewer" ? "Interviewer Copilot" : "QA Copilot";
+                mode === "interview" ? "Interview Answer Assistant" : mode === "interviewer" ? "Interviewer Answer Assistant" : "Answer Assistant";
         }
 
         // Only the newest QA response may win. An older in-flight request that
@@ -2048,15 +2048,15 @@
         // Explicit Copilot phases: the panel says what it is doing instead of
         // permanently reading "Listening".
         const PHASE_META = {
-            off:       { cls: "idle", label: "Off",        title: "Copilot off",         desc: "Enable cues to get live suggestions." },
-            idle:      { cls: "idle", label: "Idle",       title: "Not recording",       desc: "Start the meeting and the Copilot begins listening." },
+            off:       { cls: "idle", label: "Off",        title: "Answer Assistant off",         desc: "Enable cues to get live suggestions." },
+            idle:      { cls: "idle", label: "Idle",       title: "Not recording",       desc: "Start the meeting and the Answer Assistant begins listening." },
             listening: { cls: "ok",   label: "Listening",  title: "Listening",           desc: "Watching for questions, decisions, risks and actions." },
             detecting: { cls: "busy", label: "Detecting",  title: "Question detected",   desc: "Collecting enough finalized context to answer." },
             insufficient_context: { cls: "warn", label: "Need context", title: "Waiting for context", desc: "Too little finalized speech so far to answer usefully." },
             generating:{ cls: "busy", label: "Generating", title: "Generating",          desc: "Building an answer from the meeting and your notes." },
             ready:     { cls: "ok",   label: "Ready",      title: "No active suggestion", desc: "The latest suggestion is shown above." },
             held:      { cls: "ok",   label: "Held",       title: "Answer held",         desc: "Keeping this suggestion while you answer. A new interviewer question replaces it." },
-            error:     { cls: "err",  label: "Error",      title: "Copilot unavailable", desc: "The Copilot could not be reached. The transcript is unaffected." },
+            error:     { cls: "err",  label: "Error",      title: "Answer Assistant unavailable", desc: "The Answer Assistant could not be reached. The transcript is unaffected." },
         };
         let copilotPhase = "idle";
         function copilotPhaseCopy() { return PHASE_META[copilotPhase] || PHASE_META.idle; }
@@ -2542,7 +2542,7 @@
                         diagRow("Characters", data.transcript?.chars ?? 0),
                         diagRow("Rendered rows", renderedRows.size),
                     ]),
-                    diagGroup("QA Copilot", [
+                    diagGroup("Answer Assistant", [
                         diagRow("Phase", p.qa?.phase || "—", p.qa?.phase === "ready" ? "good" : p.qa?.phase === "generating" ? "warn" : ""),
                         diagRow("Queue depth", p.qa?.queueDepth ?? 0),
                         diagRow("Last answer age", fmtAge(p.qa?.lastEventAgeMs)),
