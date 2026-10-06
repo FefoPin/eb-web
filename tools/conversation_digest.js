@@ -114,11 +114,58 @@ function parseTranscript(noteBody) {
   const messages = [];
   for (let i = 1; i + 1 < parts.length; i += 2) {
     const label = parts[i].trim();
-    const text = parts[i + 1].trim();
+    let text = parts[i + 1].trim();
+    // Note format 2: "<!--t:ISO-->" says when this turn was written.
+    let ts = 0;
+    const marker = text.match(/^<!--t:([^>]+?)-->\s*/);
+    if (marker) {
+      ts = Date.parse(marker[1]) || 0;
+      text = text.slice(marker[0].length).trim();
+    }
     if (!text) continue;
-    messages.push({ role: USER_LABELS.has(label.toLowerCase()) ? "user" : "assistant", label, text });
+    messages.push({ role: USER_LABELS.has(label.toLowerCase()) ? "user" : "assistant", label, text, ts });
   }
   return messages;
+}
+
+/**
+ * Only the part of a conversation that happened inside a summary's window.
+ * The daily summary is about the last 36 h and the weekly about the last 7
+ * days. A chat started months ago and continued yesterday must contribute
+ * yesterday's discussion only, never its whole history (2026-10-06).
+ *
+ * - Turns with a time: kept when from <= ts <= to. If the window opens on an
+ *   answer, the question it answers is kept with it.
+ * - A note without times (written before format 2): its last two exchanges,
+ *   the closest honest approximation of "recent", flagged `approximate`.
+ */
+const UNTIMED_TAIL = 4;
+function windowMessages(messages, window) {
+  const all = Array.isArray(messages) ? messages : [];
+  if (!window || !Number.isFinite(window.from)) return { messages: all, approximate: false, total: all.length };
+  const to = Number.isFinite(window.to) ? window.to : Infinity;
+  if (!all.some((m) => m.ts > 0)) {
+    return { messages: all.slice(-UNTIMED_TAIL), approximate: all.length > UNTIMED_TAIL, total: all.length };
+  }
+  const keep = new Set();
+  all.forEach((m, i) => {
+    if (m.ts > 0 && m.ts >= window.from && m.ts <= to) keep.add(i);
+  });
+  // An untimed turn between two kept ones belongs to the same stretch.
+  all.forEach((m, i) => {
+    if (!(m.ts > 0) && keep.has(i - 1)) keep.add(i);
+  });
+  const first = Math.min(...keep);
+  if (keep.size && all[first].role !== "user" && first > 0 && all[first - 1].role === "user") keep.add(first - 1);
+  const kept = all.filter((_, i) => keep.has(i));
+  return { messages: kept, approximate: false, total: all.length };
+}
+
+// A stable signature of exactly which turns a window kept, so a digest is
+// cached per (conversation, stretch) and reused while the stretch is unchanged.
+function windowSignature(messages) {
+  const crypto = require("crypto");
+  return crypto.createHash("sha256").update(messages.map((m) => `${m.ts || 0}\u0000${m.role}\u0000${m.text}`).join("\u0001")).digest("hex").slice(0, 16);
 }
 
 // Section bullets ("## Decisoes candidatas" etc.), minus the "[msg N]" prefix.
@@ -269,15 +316,16 @@ function parseLlmJson(raw) {
   }
 }
 
-function digestSystemPrompt(language, part, totalParts) {
+function digestSystemPrompt(language, part, totalParts, period) {
   return [
     "Você resume conversas de IA (ChatGPT/Claude) para o segundo cérebro pessoal de quem as teve.",
+    period ? `Você recebe SÓ as mensagens de ${period}. A conversa pode ter começado antes: resuma apenas o que está aqui.` : "",
     "Responda SOMENTE com um objeto JSON válido, sem markdown, no formato:",
     '{"summary":"...","exchanges":[{"question":"...","answer":"..."}],"considerations":["..."]}',
     "- exchanges: UM item para CADA pergunta ou pedido real da pessoa, na ordem em que aconteceram. Junte ao item anterior os acompanhamentos triviais (\"ok\", \"obrigado\", \"continue\").",
     "- question: o que a pessoa perguntou ou pediu, reescrito de forma clara e completa (sem perder detalhes importantes do pedido).",
     "- answer: o que a IA respondeu DE FATO para essa pergunta, completo e concreto: números, nomes, passos, código explicado em palavras, recomendações e conclusões. Não resuma a ponto de perder a resposta; não escreva \"a IA explicou\".",
-    "- summary: 2 a 5 frases sobre o que a conversa toda resolveu ou produziu.",
+    "- summary: 2 a 5 frases sobre o que foi discutido NESTES trechos (o período do resumo), não sobre a conversa inteira.",
     "- considerations: ressalvas, riscos, decisões tomadas, próximos passos e o que ficou em aberto (pode ser vazio).",
     `- Escreva em ${language}. Não invente nada que não esteja na conversa.`,
     totalParts > 1 ? `- Esta é a parte ${part} de ${totalParts} de uma conversa longa: inclua só as perguntas desta parte.` : "",
@@ -305,7 +353,7 @@ async function llmDigest(input, options = {}) {
     const userPrompt = `Título: ${input.title || "(sem título)"}\nFonte: ${input.provider || ""}\n\nConversa:\n${parts[i]}`;
     let raw;
     try {
-      raw = await vault.generateText(digestSystemPrompt(language, i + 1, parts.length), userPrompt, {
+      raw = await vault.generateText(digestSystemPrompt(language, i + 1, parts.length, input.period), userPrompt, {
         // Enough room for every question to get a real answer.
         maxTokens: options.maxTokens || Math.min(8000, 600 + 450 * Math.max(1, questions)),
         temperature: 0.2,
@@ -368,6 +416,12 @@ function saveStore(store, file = DIGEST_STORE_FILE) {
   const onDisk = loadStore(file);
   const merged = { ...onDisk, ...store, digests: { ...onDisk.digests, ...store.digests } };
   merged.generated_at = new Date().toISOString();
+  // Window digests ("key#signature") are only useful while their window is: the
+  // weekly one is the longest at 7 days, so 21 days is a generous retention.
+  const cutoff = Date.now() - 21 * 86400000;
+  for (const [key, entry] of Object.entries(merged.digests)) {
+    if (key.includes("#") && (Date.parse(entry && entry.generated_at) || 0) < cutoff) delete merged.digests[key];
+  }
   // Keep the caller's object in sync so it doesn't re-drop entries on a later save.
   store.digests = merged.digests;
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -380,8 +434,15 @@ function cacheKey(note) {
   return `${note.provider}:${note.conversation_id}`;
 }
 
-function cachedDigest(store, note) {
-  const entry = store.digests[cacheKey(note)];
+// The store key: the whole conversation (no window), or one stretch of it.
+function storeKey(note, signature) {
+  return signature ? `${cacheKey(note)}#${signature}` : cacheKey(note);
+}
+
+function cachedDigest(store, note, signature = null) {
+  const entry = store.digests[storeKey(note, signature)];
+  // A windowed entry is keyed by exactly the turns it covers: always current.
+  if (entry && signature) return Number(entry.version || 1) >= DIGEST_VERSION ? entry : null;
   if (!entry) return null;
   // A conversation that grew gets a new content_hash => the digest is stale.
   if (note.content_hash && entry.content_hash && entry.content_hash !== note.content_hash) return null;
@@ -403,13 +464,18 @@ function readNoteBody(note) {
   }
 }
 
-function digestInputFromNote(note) {
+function digestInputFromNote(note, window = null) {
   const body = readNoteBody(note);
+  const scoped = windowMessages(parseTranscript(body), window);
   return {
     title: note.title,
     provider: note.provider,
     language: note.language || "pt",
-    messages: parseTranscript(body),
+    messages: scoped.messages,
+    approximate: scoped.approximate,
+    totalMessages: scoped.total,
+    period: window && window.label ? window.label : "",
+    signature: windowSignature(scoped.messages),
     decisions: note.decisions && note.decisions.length ? note.decisions : sectionBullets(body, "Decisoes candidatas"),
     commitments: sectionBullets(body, "Compromissos candidatos"),
     actions: note.actions && note.actions.length ? note.actions : sectionBullets(body, "Acoes candidatas"),
@@ -422,11 +488,12 @@ function digestInputFromNote(note) {
  */
 async function buildDigest(note, options = {}) {
   const store = options.store || loadStore(options.storeFile);
-  const cached = options.refresh ? null : cachedDigest(store, note);
+  const input = digestInputFromNote(note, options.window || null);
+  const signature = options.window ? input.signature : null;
+  const cached = options.refresh ? null : cachedDigest(store, note, signature);
   // A cached extractive digest is upgraded once the LLM becomes reachable again.
   if (cached && (cached.mode === "llm" || options.useLlm === false)) return cached;
 
-  const input = digestInputFromNote(note);
   let digest = null;
   if (options.useLlm !== false && input.messages.length) {
     digest = await llmDigest(input, options);
@@ -444,8 +511,9 @@ async function buildDigest(note, options = {}) {
     content_hash: note.content_hash || "",
     output_file: note.output_file,
     generated_at: new Date().toISOString(),
+    ...(signature ? { window_signature: signature, window_messages: input.messages.length, total_messages: input.totalMessages, approximate: input.approximate } : {}),
   };
-  store.digests[cacheKey(note)] = entry;
+  store.digests[storeKey(note, signature)] = entry;
   if (!options.deferSave) {
     try {
       saveStore(store, options.storeFile);
@@ -504,6 +572,9 @@ module.exports = {
   buildDigest,
   buildDigests,
   cacheKey,
+  storeKey,
+  windowMessages,
+  windowSignature,
   cleanText,
   clip,
   DIGEST_VERSION,

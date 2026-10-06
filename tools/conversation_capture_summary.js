@@ -287,10 +287,21 @@ function digestView(entry) {
   };
 }
 
+// The summary's own window: a daily digest covers the last 36 h of each chat,
+// a weekly one the last 7 days — never the chat's whole history.
+function summaryWindow(summary) {
+  const from = Date.parse(summary && summary.from_iso);
+  if (!Number.isFinite(from)) return null;
+  const to = Date.parse(summary.to_iso);
+  const label = summary.period === "week" ? "os últimos 7 dias" : `as últimas ${summary.window_hours || DAY_WINDOW_HOURS} horas`;
+  return { from, to: Number.isFinite(to) ? to : Date.now(), label };
+}
+
 async function attachDigests(summary, options = {}) {
   const conversations = summary.projects.flatMap((p) => p.conversations);
   if (!conversations.length) return summary;
   const digests = await digester.buildDigests(conversations, {
+    window: options.window === undefined ? summaryWindow(summary) : options.window,
     useLlm: options.useLlm !== false,
     refresh: options.refresh === true,
     concurrency: options.concurrency || 3,
@@ -333,8 +344,13 @@ function attachCachedDigests(summary, options = {}) {
   const store = options.store || digester.loadStore(options.storeFile);
   let withDigest = 0;
   let llm = 0;
+  const window = options.window === undefined ? summaryWindow(summary) : options.window;
   for (const c of conversations) {
-    const entry = store.digests[digester.cacheKey(c)];
+    let key = digester.cacheKey(c);
+    if (window) {
+      try { key = digester.storeKey(c, digester.digestInputFromNote(c, window).signature); } catch { /* fall back to the whole-chat entry */ }
+    }
+    const entry = store.digests[key];
     // A conversation that grew since it was digested gets a new content_hash;
     // showing the old digest for it would be quietly wrong, so it counts as
     // pending instead.

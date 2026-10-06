@@ -268,7 +268,24 @@ function candidateLines(messages, expression, max = 8) {
   return found;
 }
 
-function buildTranscript(messages, providerLabel, limit = MAX_TRANSCRIPT_CHARS) {
+// When each message was written, as an ISO string or "" (ChatGPT sends seconds,
+// Claude milliseconds).
+function messageIso(ts) {
+  const n = Number(ts) || 0;
+  if (n <= 0) return "";
+  const d = new Date(n < 1e12 ? n * 1000 : n);
+  return Number.isNaN(d.getTime()) ? "" : d.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+// Note format 2 (2026-10-06): every turn starts with a hidden `<!--t:ISO-->`
+// marker (invisible in Obsidian's reading view) so the daily/weekly sumexamples
+// can keep only what was said inside their window. A note written in an older
+// format is rewritten on its next capture even when the chat did not change.
+const NOTE_FORMAT = 2;
+const TIME_MARKER = (iso) => (iso ? `<!--t:${iso}--> ` : "");
+
+function buildTranscript(rawMessages, providerLabel, limit = MAX_TRANSCRIPT_CHARS) {
+  const messages = rawMessages.map((m) => ({ ...m, text: `${TIME_MARKER(messageIso(m.ts))}${m.text}` }));
   if (typeof importer.buildTranscript === "function") {
     try {
       return importer.buildTranscript(messages, limit);
@@ -588,6 +605,23 @@ function ingestCapture(rawPayload, options = {}) {
   const model = payload.model || payload.messages.map((m) => m.model).find(Boolean) || "";
 
   const messageHashes = payload.messages.map(messageHash);
+  // When each message was written. The API sweep sends it; a live page capture
+  // does not. Remember it per message so a live capture never erases a known
+  // time, and stamp "now" on a turn that is genuinely new in an already
+  // tracked chat (it is being written right now). A first capture without
+  // times stays untimed rather than pretending its history happened today.
+  const knownTimes = (existing && existing.message_times) || {};
+  const knownHashes = new Set((existing && existing.message_hashes) || []);
+  const messageTimes = {};
+  payload.messages.forEach((m, i) => {
+    const hash = messageHashes[i];
+    let iso = messageIso(m.ts) || knownTimes[hash] || "";
+    if (!iso && existing && !knownHashes.has(hash)) iso = messageIso(Date.parse(nowIso));
+    if (iso) {
+      m.ts = Date.parse(iso);
+      messageTimes[hash] = iso;
+    }
+  });
   const contentHash = sha256(messageHashes.join("|"));
 
   // Where this conversation belongs. With the site's project known, that is
@@ -599,7 +633,10 @@ function ingestCapture(rawPayload, options = {}) {
   const projectChanged = Boolean(payload.ai_project_known && existing && (existing.ai_project || null) !== (payload.ai_project || NO_PROJECT_FOLDER));
 
   // Idempotency: identical content AND already filed in the right project => no write.
-  if (existing && existing.content_hash === contentHash && existingAbs && fs.existsSync(existingAbs) && !misfiled && !projectChanged) {
+  const oldFormat = Boolean(existing && Number(existing.note_format || 1) < NOTE_FORMAT)
+    // Times learnt since the note was written (live capture first, API sweep later).
+    || Boolean(existing && Object.keys(messageTimes).some((hash) => knownTimes[hash] !== messageTimes[hash]));
+  if (existing && existing.content_hash === contentHash && existingAbs && fs.existsSync(existingAbs) && !misfiled && !projectChanged && !oldFormat) {
     existing.last_synced_at = nowIso;
     saveState(stateFile, state);
     return { status: "unchanged", provider, conversation_id: payload.conversation_id, output_file: existing.output_file, redactions: payload.redactions };
@@ -648,6 +685,8 @@ function ingestCapture(rawPayload, options = {}) {
     content_hash: contentHash,
     message_count: payload.messages.length,
     message_hashes: messageHashes,
+    note_format: NOTE_FORMAT,
+    message_times: messageTimes,
     first_captured_at: (existing && existing.first_captured_at) || nowIso,
     last_synced_at: nowIso,
   };
@@ -668,6 +707,8 @@ module.exports = {
   PROVIDERS,
   VAULT_ROOT,
   NO_PROJECT_FOLDER,
+  NOTE_FORMAT,
+  messageIso,
   projectFolderName,
   captureNoteIndex,
   ingestCapture,

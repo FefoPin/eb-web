@@ -374,6 +374,7 @@ class SttSessionJournal {
     this.captureRestarts = 0;
     this.systemAudioLosses = 0;
     this.systemAudioLostMs = 0;
+    this.textLagSamples = [];
     this.systemAudioLostSince = null;
     return this;
   }
@@ -515,6 +516,26 @@ class SttSessionJournal {
     return totals;
   }
 
+  /**
+   * How far the text on screen trails the speech, sampled live (Soniox token
+   * end vs audio forwarded). Kept so a meeting's report can say whether the
+   * transcript was slow — on 2026-10-06 "the transcript waits 5 s" could not
+   * be checked afterwards because this was only ever shown live.
+   */
+  noteTextLag(ms) {
+    const value = Math.round(Number(ms));
+    if (!Number.isFinite(value) || value < 0 || value > 60_000) return;
+    this.textLagSamples.push(value);
+    if (this.textLagSamples.length > 4000) this.textLagSamples.splice(0, this.textLagSamples.length - 4000);
+  }
+
+  textLagStats() {
+    const list = (this.textLagSamples || []).slice().sort((a, b) => a - b);
+    if (!list.length) return null;
+    const at = (p) => list[Math.min(list.length - 1, Math.floor(p * list.length))];
+    return { samples: list.length, p50Ms: at(0.5), p95Ms: at(0.95), maxMs: list[list.length - 1] };
+  }
+
   snapshot(now = Date.now()) {
     const at = this.measuredAt(now);
     return {
@@ -535,6 +556,7 @@ class SttSessionJournal {
       captureRestarts: this.captureRestarts,
       systemAudioLosses: this.systemAudioLosses,
       systemAudioLostMs: this.systemAudioLostMs + (this.systemAudioLostSince != null ? Math.max(0, at - this.systemAudioLostSince) : 0),
+      textLag: this.textLagStats(),
     };
   }
 
@@ -667,6 +689,7 @@ class SttSessionJournal {
         systemAudioLosses: snap.systemAudioLosses,
         systemAudioLostMs: snap.systemAudioLostMs,
         eventsDropped: snap.eventsDropped,
+        textLag: snap.textLag,
       },
       context,
       timeline: snap.events,
@@ -688,7 +711,7 @@ const REPORT_STRINGS = {
     providersTitle: "Providers", timelineTitle: "Timeline", countersTitle: "Counters",
     colProvider: "Provider", colShare: "Share", colConnects: "Connects", colFails: "Failures", colFinals: "Segments",
     finals: "Committed segments", suppressions: "Suppressed segments", audioGaps: "Audio gaps",
-    captureRestarts: "Capture restarts", truncated: "older events omitted",
+    captureRestarts: "Capture restarts", truncated: "older events omitted", textLag: "Text delay behind speech (median / p95 / max)",
     noEvents: "No provider events were recorded for this conversation.",
     seen: "seen", times: "times", firstAt: "first at", lastAt: "last at",
   },
@@ -701,7 +724,7 @@ const REPORT_STRINGS = {
     providersTitle: "Provedores", timelineTitle: "Linha do tempo", countersTitle: "Contadores",
     colProvider: "Provedor", colShare: "Fatia", colConnects: "Conexões", colFails: "Falhas", colFinals: "Segmentos",
     finals: "Segmentos gravados", suppressions: "Segmentos suprimidos", audioGaps: "Lacunas de áudio",
-    captureRestarts: "Reinícios da captura", truncated: "eventos antigos omitidos",
+    captureRestarts: "Reinícios da captura", truncated: "eventos antigos omitidos", textLag: "Atraso do texto em relação à fala (mediana / p95 / máx.)",
     noEvents: "Nenhum evento de provedor foi registrado nesta conversa.",
     seen: "visto", times: "vezes", firstAt: "primeiro em", lastAt: "último em",
   },
@@ -800,6 +823,8 @@ function formatReportMarkdown(report) {
   lines.push(`- ${T.suppressions}: ${report.counters.suppressions}`);
   lines.push(`- ${T.audioGaps}: ${report.counters.audioGaps}`);
   lines.push(`- ${T.captureRestarts}: ${report.counters.captureRestarts}`);
+  const lag = report.counters.textLag;
+  if (lag) lines.push(`- ${T.textLag}: ${(lag.p50Ms / 1000).toFixed(1)} s / ${(lag.p95Ms / 1000).toFixed(1)} s / ${(lag.maxMs / 1000).toFixed(1)} s (${lag.samples})`);
   lines.push("");
 
   lines.push(`## ${T.timelineTitle}`);

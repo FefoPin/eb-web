@@ -9809,6 +9809,8 @@ function noteSonioxTextLag(payload) {
   const lag = Math.max(0, Math.round(forwardedMs - lastEnd));
   if (lag > 60_000) return; // clock reset or a replayed socket; not a measurement
   streamingSttState.textLagMs = lag;
+  // Kept per meeting, so "the transcript was slow" can be checked afterwards.
+  try { sttJournal.noteTextLag(lag); } catch { /* diagnostics only */ }
   streamingSttState.textLagAvgMs = Number.isFinite(streamingSttState.textLagAvgMs)
     ? streamingSttState.textLagAvgMs * 0.85 + lag * 0.15
     : lag;
