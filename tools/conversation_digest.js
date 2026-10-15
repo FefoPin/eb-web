@@ -37,11 +37,23 @@ const DIGEST_STORE_FILE = path.join(DIGEST_DIR, "digests.json");
 // what the model writes. The guards below only stop a runaway output.
 const DIGEST_VERSION = 2;
 const LLM_PART_CHARS = 60000;
-const MAX_FIELD_CHARS = 6000;
-const MAX_EXCHANGES = 60;
+// 2026-10-14: 6 000 still cut the longest answers ("os resumos estão
+// cortados"); the user asked for no limit. These only stop a runaway output.
+const MAX_FIELD_CHARS = 30000;
+const MAX_EXCHANGES = 120;
 const MAX_ASKED = MAX_FIELD_CHARS;
 const MAX_ANSWERED = MAX_FIELD_CHARS;
-const MAX_CONSIDERATION = 1200;
+const MAX_CONSIDERATION = 6000;
+// A digest written under the old 6 000 / 1 200 caps that actually hit one is
+// rebuilt once; every other cached digest stays valid.
+const OLD_FIELD_CAP = 6000;
+const OLD_CONSIDERATION_CAP = 1200;
+function hitOldCaps(entry) {
+  const near = (text, cap) => String(text || "").length >= cap - 20;
+  return (entry.exchanges || []).some((e) => near(e && e.answer, OLD_FIELD_CAP) || near(e && e.question, OLD_FIELD_CAP))
+    || (entry.considerations || []).some((c) => near(c, OLD_CONSIDERATION_CAP))
+    || near(entry.summary, OLD_FIELD_CAP);
+}
 
 let knowledgeVault = null;
 function llmModule() {
@@ -355,7 +367,7 @@ async function llmDigest(input, options = {}) {
     try {
       raw = await vault.generateText(digestSystemPrompt(language, i + 1, parts.length, input.period), userPrompt, {
         // Enough room for every question to get a real answer.
-        maxTokens: options.maxTokens || Math.min(8000, 600 + 450 * Math.max(1, questions)),
+        maxTokens: options.maxTokens || Math.min(8000, 600 + 600 * Math.max(1, questions)),
         temperature: 0.2,
         timeoutMs: options.timeoutMs || 60000,
         retries: options.retries != null ? options.retries : 1,
@@ -442,7 +454,7 @@ function storeKey(note, signature) {
 function cachedDigest(store, note, signature = null) {
   const entry = store.digests[storeKey(note, signature)];
   // A windowed entry is keyed by exactly the turns it covers: always current.
-  if (entry && signature) return Number(entry.version || 1) >= DIGEST_VERSION ? entry : null;
+  if (entry && signature) return Number(entry.version || 1) >= DIGEST_VERSION && !(entry.mode === "llm" && !entry.uncapped && hitOldCaps(entry)) ? entry : null;
   if (!entry) return null;
   // A conversation that grew gets a new content_hash => the digest is stale.
   if (note.content_hash && entry.content_hash && entry.content_hash !== note.content_hash) return null;
@@ -504,6 +516,7 @@ async function buildDigest(note, options = {}) {
   const entry = {
     ...digest,
     version: DIGEST_VERSION,
+    uncapped: true,
     provider: note.provider,
     conversation_id: note.conversation_id,
     title: note.title,

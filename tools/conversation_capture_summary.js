@@ -71,9 +71,59 @@ function sectionBullets(text, heading) {
     .filter((l) => l && !/^Nenhum candidato/i.test(l));
 }
 
+// Note format 2 hides "<!--t:ISO-->" at the start of each turn. It must never
+// reach a reader: on 2026-10-14 the phone and glasses showed it verbatim.
+const TIME_MARKER = /<!--t:[^>]*-->\s*/g;
+function stripTimeMarkers(value) {
+  return String(value || "").replace(TIME_MARKER, "").trim();
+}
+
 function firstUserQuestion(text) {
   const m = text.match(/\*\*Usuario:\*\*\s*(.+)/);
-  return m ? m[1].trim().slice(0, 240) : "";
+  return m ? stripTimeMarkers(m[1]).slice(0, 240) : "";
+}
+
+/**
+ * Narrow one conversation to what happened inside a summary's window.
+ *
+ * The list line, the actions and the decisions used to come from the WHOLE
+ * chat: "Breakfast Follow-up", continued on 2026-10-13, was listed under a
+ * question from 2026-07-03, and its July action items were shown as today's.
+ * Turns carry their time (note format 2); "[msg N]" bullets point at a turn.
+ * A note without times keeps its last two exchanges, like the digest does.
+ */
+const UNTIMED_TAIL_TURNS = 4;
+function scopeNoteToWindow(note, startMs, endMs) {
+  let body = typeof note.body === "string" ? note.body : "";
+  if (!body) {
+    try { body = fs.readFileSync(path.join(VAULT_ROOT, note.output_file), "utf8"); } catch { return note; }
+  }
+  const messages = digester.parseTranscript(body);
+  if (!messages.length) return note;
+  const timed = messages.some((m) => m.ts > 0);
+  const inside = new Set();
+  if (timed) {
+    messages.forEach((m, i) => { if (m.ts > 0 && m.ts >= startMs && m.ts <= endMs) inside.add(i); });
+    // An answer inside the window keeps the question it answers.
+    const first = inside.size ? Math.min(...inside) : -1;
+    if (first > 0 && messages[first].role !== "user" && messages[first - 1].role === "user") inside.add(first - 1);
+  } else {
+    for (let i = Math.max(0, messages.length - UNTIMED_TAIL_TURNS); i < messages.length; i += 1) inside.add(i);
+  }
+  if (!inside.size) return note;
+  const byTurn = (line) => {
+    const m = String(line).match(/^\[msg (\d+)\]\s*/);
+    return !m || inside.has(Number(m[1]) - 1);
+  };
+  const question = messages.find((m, i) => inside.has(i) && m.role === "user");
+  return {
+    ...note,
+    firstQuestion: question ? stripTimeMarkers(question.text).slice(0, 240) : note.firstQuestion,
+    actions: (note.actions || []).filter(byTurn),
+    decisions: (note.decisions || []).filter(byTurn),
+    window_turns: inside.size,
+    window_approximate: !timed,
+  };
 }
 
 // Convert an ISO timestamp to the YYYY-MM-DD calendar day in Europe/Paris.
@@ -222,7 +272,7 @@ function summarizeDay(dateStr, notes = loadCaptureNotes(), options = {}) {
   const dayEnd = parisDayEndMs(dateStr);
   const end = Math.min(Number.isNaN(dayEnd) ? nowMs : dayEnd, nowMs);
   const start = end - windowHours * 3600 * 1000;
-  const windowNotes = inWindow(notes, start, end);
+  const windowNotes = inWindow(notes, start, end).map((note) => scopeNoteToWindow(note, start, end));
   return {
     period: "day",
     date: dateStr,
@@ -246,7 +296,7 @@ function summarizeWeek(endDateStr, notes = loadCaptureNotes(), options = {}) {
   // week as starting a day late.
   const startDay = shiftDay(endDateStr, -(days - 1));
   const start = parisDayStartMs(startDay);
-  const windowNotes = inWindow(notes, start, end);
+  const windowNotes = inWindow(notes, start, end).map((note) => scopeNoteToWindow(note, start, end));
   return {
     period: "week",
     date: endDateStr,
@@ -751,6 +801,9 @@ function summaryFreshness(options = {}) {
 }
 
 module.exports = {
+  scopeNoteToWindow,
+  stripTimeMarkers,
+  firstUserQuestion,
   SUMMARY_DIR,
   HISTORY_DIR,
   HISTORY_INDEX,

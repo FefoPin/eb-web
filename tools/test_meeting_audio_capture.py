@@ -201,6 +201,69 @@ class EndpointWatchTests(unittest.TestCase):
         self.assertFalse(c.observe(("output", "Speakers")))
 
 
+class SenderStallTests(unittest.TestCase):
+    """2026-10-14: from 2026-09-30 on, meetings reached the provider with 53-79%
+    of their audio. Anything that held the sender up for more than 0.5 s (the
+    provider's status call took 3.7 s while busy) overflowed the mic lane and the
+    audio was thrown away. The lanes must ride out a stall and stay aligned."""
+
+    def test_mic_lane_survives_a_five_second_stall(self):
+        mixer = cap.AudioMixer(clock=lambda: 0.0)
+        blocks = int(5.0 / cap.BLOCK_SECONDS)
+        for _ in range(blocks):  # nobody consumes for 5 s
+            mixer.push_mic(np.full(cap.BLOCK_SIZE, 0.1, dtype=np.float32))
+            mixer.push_loopback(np.full(cap.BLOCK_SIZE, 0.2, dtype=np.float32), key="call")
+        self.assertEqual(mixer.mic_samples_dropped(), 0)
+        self.assertEqual(mixer.loop_samples_dropped(), 0, "the call lane grows with the mic, it is not trimmed")
+        out = [mixer.get_mixed_chunk(wait=0) for _ in range(blocks)]
+        self.assertEqual(len(out), blocks)
+        self.assertTrue(all(np.frombuffer(b, dtype=np.int16).min() > 0 for b in out), "no silence holes after the stall")
+
+    def test_loopback_running_ahead_of_the_mic_is_still_bounded(self):
+        mixer = cap.AudioMixer(clock=lambda: 0.0)
+        for _ in range(100):  # 6.4 s of call audio, no mic at all
+            mixer.push_loopback(np.full(cap.BLOCK_SIZE, 0.2, dtype=np.float32), key="call")
+        self.assertLessEqual(mixer.loops["call"].buf.size, cap.MAX_LANE_BACKLOG)
+
+    def test_a_stall_longer_than_the_cap_drops_the_oldest_audio_only(self):
+        mixer = cap.AudioMixer(clock=lambda: 0.0)
+        for _ in range(int(12.0 / cap.BLOCK_SECONDS)):
+            mixer.push_mic(np.full(cap.BLOCK_SIZE, 0.1, dtype=np.float32))
+        self.assertEqual(mixer.mic.buf.size, cap.MAX_MIC_BACKLOG)
+        self.assertGreater(mixer.mic_samples_dropped(), 0)
+
+
+class AudioPumpStaysLeanTests(unittest.TestCase):
+    """The loop that sends audio must never wait for anything slow again."""
+
+    def test_the_pump_only_mixes_and_sends(self):
+        import inspect
+        source = inspect.getsource(cap.send_audio)
+        pump = source.split("# The audio pump", 1)[1].split("finally:", 1)[0]
+        for slow in ("fetch_provider_recording", "audio_session_rows", "default_output_name",
+                     "default_input_name", "active_render_endpoints", "json.dumps"):
+            self.assertNotIn(slow, pump, f"{slow} is back on the audio path")
+        self.assertIn("get_mixed_chunk", pump)
+
+
+class OutputSwitchTests(unittest.TestCase):
+    """Every active output is looped back, so switching the default between two
+    of them must not restart the capture (7-13 s of audio lost each time)."""
+
+    def test_switch_between_captured_outputs_is_not_a_device_change(self):
+        opened = ["Headphones (soundcore P31i) [Loopback]", "Speakers (Realtek(R) Audio) [Loopback]"]
+        self.assertTrue(cap.output_already_captured("Speakers (Realtek(R) Audio)", opened))
+        self.assertTrue(cap.output_already_captured("Headphones (soundcore P31i)", opened))
+
+    def test_a_new_output_still_restarts(self):
+        opened = ["Speakers (Realtek(R) Audio) [Loopback]"]
+        self.assertFalse(cap.output_already_captured("Headset (soundcore P31i Hands-Free)", opened))
+        self.assertFalse(cap.output_already_captured("", opened))
+
+    def test_truncated_names_still_match(self):
+        self.assertTrue(cap.output_already_captured("Speakers (Realtek(R) Audio)", ["Speakers (Realtek(R) Au [Loopback]"]))
+
+
 class CallSessionTests(unittest.TestCase):
     """2026-10-03: which call app is playing, and on which output."""
 

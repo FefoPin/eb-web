@@ -220,6 +220,29 @@ test("CALL_STATE: the watchdog has a call_ended reason gated on a seen call", ()
   assert.match(source, /\? "call_ended"/);
 });
 
+// 2026-10-14: every glasses/app context build re-read the whole vault (13-20 s,
+// synchronous) about once a minute and froze the provider; meetings lost up to
+// half their audio. The vault half of the context is now built once and shared.
+test("PROVIDER_NEVER_FREEZES: the glasses/app context reads the vault once, not on every call", async () => {
+  provider.invalidateSnapshotContextForTests();
+  const first = await provider.g2HeavyContextForTests("primary");
+  const t0 = Date.now();
+  const again = await provider.g2HeavyContextForTests("primary");
+  assert.equal(again, first, "a second call is served from the cache");
+  assert.ok(Date.now() - t0 < 50, "and costs nothing");
+  provider.invalidateSnapshotContextForTests(); // what every action write does
+  const rebuilt = await provider.g2HeavyContextForTests("primary");
+  assert.notEqual(rebuilt, first, "an action change is visible on the next call");
+});
+
+test("PROVIDER_NEVER_FREEZES: the context builder no longer reads actions or chats itself", () => {
+  const source = fs.readFileSync(path.join(__dirname, "g2_static_provider.js"), "utf8");
+  const body = source.split("async function buildG2SimulatorContext(")[1].split("\nasync function ")[0].split("\nfunction ")[0];
+  for (const heavy of ["listActions(", "businessOverview(", "todayDigestCached(", "brainStatus(", "buildTodayPayload("]) {
+    assert.ok(!body.includes(heavy), `${heavy} is back in the per-call path`);
+  }
+});
+
 test("NO_GENERIC_PERSON_LABELS: Deepgram does not request diarization by default", () => {
   const source = fs.readFileSync(path.join(__dirname, "g2_static_provider.js"), "utf8");
   assert.match(source, /diarize: DEEPGRAM_ENABLE_DIARIZATION \? "true" : "false"/);

@@ -112,6 +112,19 @@ test("CALL_STATE_VISIBLE: Teams on an uncaptured output turns Capture red and na
   assert.ok(view.events.some((event) => event.name === "system_audio_call_uncaptured" && /não está sendo capturado/.test(event.plain)));
 });
 
+// 2026-10-14: meetings reached the provider with 53-79% of their audio for two
+// weeks while every other check said "ok". The share that arrived is now a line.
+test("AUDIO_RECEIVED_VISIBLE: missing audio turns the capture check red with the percentage", () => {
+  const { monitor } = monitorAt();
+  const health = { ...LOST_HEALTH, loopback: "receiving", loopMsSinceBlock: 20, loopHasBlocks: true, pcLoopPeak: 0.2, loopFailedEndpoints: [], audioReceivedPct: 53 };
+  const view = monitor.snapshot({ language: "pt", recording: true, health, routing: {}, vad: {} });
+  const line = view.nodes.find((node) => node.id === "capture").checks.find((check) => check.label === "Áudio chegando completo");
+  assert.equal(line.status, "error");
+  assert.match(line.detail, /53% da reunião chegou/);
+  const ok = monitor.snapshot({ language: "en", recording: true, health: { ...health, audioReceivedPct: 99 }, routing: {}, vad: {} });
+  assert.equal(ok.nodes.find((node) => node.id === "capture").checks.find((check) => /All the audio/.test(check.label)).status, "ok");
+});
+
 test("CALL_STATE_VISIBLE: an ended call says when the recording will stop by itself", () => {
   const { monitor } = monitorAt();
   const health = { ...LOST_HEALTH, loopback: "silent", loopFailedEndpoints: [], callKnown: true, callActive: false, callEndedForMs: 12 * 60_000 };

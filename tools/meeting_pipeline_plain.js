@@ -237,6 +237,22 @@ function captureChecks({ health = {}, recording = false, lastDevice = null } = {
     ]),
   });
 
+  // 1b. Is ALL the audio arriving? (2026-10-14: 53-79% of it, for two weeks,
+  // while every other line here said "ok".)
+  if (Number.isFinite(health.audioReceivedPct)) {
+    const pct = health.audioReceivedPct;
+    checks.push({
+      label: P(["Áudio chegando completo", "All the audio is arriving", "Tout l’audio arrive"]),
+      status: idle ? "idle" : pct >= 90 ? "ok" : pct >= 75 ? "warn" : "error",
+      detail: P([`${pct}% da reunião chegou à transcrição`, `${pct}% of the meeting reached transcription`, `${pct}% de la réunion est arrivé à la transcription`]),
+      fix: idle || pct >= 90 ? null : P([
+        "Parte da fala nunca chegou ao provedor. Se acontecer de novo, feche e abra o Even Brain e avise — o relatório da reunião mostra quando.",
+        "Part of the speech never reached the provider. If it happens again, close and reopen Even Brain and report it — the meeting report shows when.",
+        "Une partie de la parole n’est jamais arrivée au fournisseur. Si cela se reproduit, fermez et rouvrez Even Brain et signalez-le.",
+      ]),
+    });
+  }
+
   // 2. Your microphone.
   const micOk = (Number(health.pcMicPeak) || 0) > 0.003;
   checks.push({

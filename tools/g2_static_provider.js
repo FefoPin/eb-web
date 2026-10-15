@@ -711,16 +711,27 @@ function meetingStartMs(meeting, timezone = "Europe/Paris") {
   }
 }
 
+// The meeting status is polled every ~1.3 s by the capture alone, and this
+// parsed every calendar entry (900+) with Intl on each call: ~0.7 s of every
+// 70 s on the live provider. The calendar changes a few times a day.
+const UPCOMING_MEETINGS_TTL_MS = 30_000;
+let upcomingMeetingsCache = { at: 0, list: null };
 function upcomingMeetings(limit = 3) {
   try {
-    const loaded = loadDefaultMeetings();
-    const timezone = loaded?.timezone || "Europe/Paris";
-    const all = normalizeMeetings(loaded);
     const now = Date.now();
-    return all
-      .filter((meeting) => meetingStartMs(meeting, timezone) >= now - 5 * 60 * 1000)
-      .sort((a, b) => meetingStartMs(a, timezone) - meetingStartMs(b, timezone))
-      .slice(0, limit);
+    if (!upcomingMeetingsCache.list || now - upcomingMeetingsCache.at > UPCOMING_MEETINGS_TTL_MS) {
+      const loaded = loadDefaultMeetings();
+      const timezone = loaded?.timezone || "Europe/Paris";
+      const list = normalizeMeetings(loaded)
+        .map((meeting) => ({ meeting, startMs: meetingStartMs(meeting, timezone) }))
+        .filter((entry) => entry.startMs >= now - 5 * 60 * 1000)
+        .sort((a, b) => a.startMs - b.startMs);
+      upcomingMeetingsCache = { at: now, list };
+    }
+    return upcomingMeetingsCache.list
+      .filter((entry) => entry.startMs >= now - 5 * 60 * 1000)
+      .slice(0, limit)
+      .map((entry) => entry.meeting);
   } catch {
     return [];
   }
@@ -921,6 +932,7 @@ function completeActionForSimulator(effect = {}) {
   const target = effect.file || effect.id || "";
   if (!target) return null;
   const result = completeAction(target);
+  invalidateSnapshotContext(); // the glasses must not show the completed action again
   if (result.metadata && result.metadata.todoist_task_id) {
     closeTodoistTask(result.metadata.todoist_task_id)
       .catch((err) => console.error(`[Todoist] Falha ao fechar via simulador: ${err.message}`));
@@ -928,11 +940,67 @@ function completeActionForSimulator(effect = {}) {
   return result;
 }
 
+// The vault-reading half of the glasses/app context, cached and shared.
+//
+// 2026-10-14: every call to buildG2SimulatorContext() re-read every action note
+// (twice), every captured AI chat, the brain sync state and the calendar —
+// 13-20 s of synchronous file reads on the OneDrive-backed vault, measured on
+// the live provider. It ran on every /v1/meeting/stream connection, every
+// simulator read and every glasses gesture, about once a minute, and froze the
+// whole process each time: audio queued up in the capture and was thrown away,
+// Deepgram's KeepAlive timer missed its 10 s window, Soniox lagged 3 s, and
+// meetings reached the provider with 53-79% of their audio. Live meeting state
+// is NOT in here; it is read fresh on every call below.
+const G2_HEAVY_CONTEXT_TTL_MS = Number(process.env.G2_HEAVY_CONTEXT_TTL_MS || 60_000);
+const G2_HEAVY_CONTEXT_TTL_RECORDING_MS = Number(process.env.G2_HEAVY_CONTEXT_TTL_RECORDING_MS || 10 * 60_000);
+let g2HeavyContextCache = { at: 0, profile: "", value: null, inFlight: null };
+
+function invalidateG2HeavyContext() {
+  g2HeavyContextCache = { at: 0, profile: "", value: null, inFlight: null };
+}
+
+async function g2HeavyContext(profile) {
+  const ttl = meetingSession.recording ? G2_HEAVY_CONTEXT_TTL_RECORDING_MS : G2_HEAVY_CONTEXT_TTL_MS;
+  const cache = g2HeavyContextCache;
+  if (cache.value && cache.profile === profile && Date.now() - cache.at < ttl) return cache.value;
+  if (cache.inFlight && cache.profile === profile) return cache.inFlight;
+  const inFlight = (async () => {
+    const brain = safeRun(() => brainStatus({ fast: true, includeInlineTasks: false }), { error: "brain_status_unavailable", state: {} });
+    const today = safeRun(() => buildTodayPayload(profile), null);
+    const calendarLoaded = safeRun(() => loadDefaultMeetings(), null);
+    const actionList = safeRun(() => listActions({ status: "open", includeInlineTasks: false }), []);
+    const notebook = await notebookLmStatus({ timeoutMs: 1000 })
+      .catch((error) => ({ ready: false, reason: safeError(error) || "offline" }));
+    const meetingBrief = safeRun(() => businessWorkspaceTools.buildMeetingBrief(), null);
+    const businessOverview = safeRun(() => businessWorkspaceTools.businessOverview({ notebookHealth: notebook }), {});
+    const jira = safeRun(() => businessWorkspaceTools.jiraFocus(), { counts: {}, health: { status: "unavailable" } });
+    const decisions = safeRun(() => businessWorkspaceTools.listDecisions({ limit: 3 }), []);
+    const todoist = safeRun(() => todoistHealth(), { status: "unknown", counts: { active: 0, today: 0 } });
+    const conversationsToday = (() => {
+      try { return captureSummary ? captureSummary.todayDigestCached() : { total: 0, grandTotal: 0, projects: [] }; }
+      catch { return { total: 0, grandTotal: 0, projects: [] }; }
+    })();
+    const conversationsSummary = safeRun(() => conversationSummaryCached(), null);
+    const systemHealth = safeRun(() => collectSystemHealth(), null);
+    return { brain, today, calendarLoaded, actionList, notebook, meetingBrief, businessOverview, jira, decisions, todoist, conversationsToday, conversationsSummary, systemHealth };
+  })();
+  g2HeavyContextCache = { at: 0, profile, value: null, inFlight };
+  try {
+    const value = await inFlight;
+    if (g2HeavyContextCache.inFlight === inFlight) g2HeavyContextCache = { at: Date.now(), profile, value, inFlight: null };
+    return value;
+  } catch (error) {
+    if (g2HeavyContextCache.inFlight === inFlight) invalidateG2HeavyContext();
+    throw error;
+  }
+}
+
 async function buildG2SimulatorContext(stateOverride = null) {
   const state = stateOverride || g2SimulatorState || g2DisplayCore.defaultState();
-  const brain = safeRun(() => brainStatus({ fast: true, includeInlineTasks: false }), { error: "brain_status_unavailable", state: {} });
-  const today = safeRun(() => buildTodayPayload(state.workoutProfileSelected || "primary"), null);
-  const calendarLoaded = safeRun(() => loadDefaultMeetings(), null);
+  const heavy = await g2HeavyContext(state.workoutProfileSelected || "primary");
+  const brain = heavy.brain;
+  const today = heavy.today;
+  const calendarLoaded = heavy.calendarLoaded;
   const allMeetings = normalizeMeetings(calendarLoaded).filter(isInformativeMeeting);
   const listDate = today?.nextMeeting?.date || today?.dateKey || "";
   const meetings = listDate
@@ -946,22 +1014,21 @@ async function buildG2SimulatorContext(stateOverride = null) {
     ? new Date(new Date(`${tomorrowKey}T12:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10)
     : "";
   const meetingListLabel = listDate === today?.dateKey ? "Today" : (listDate === nextDayKey ? "Tomorrow" : listDate);
-  const actions = safeRun(() => listActions({ status: "open", includeInlineTasks: false }), [])
+  const actions = (heavy.actionList || [])
     .map((action) => ({
       file: action.file,
       title: action.metadata?.title || action.title || "",
       status: action.metadata?.status || action.status || "open",
       metadata: action.metadata || {},
     }));
-  const notebook = await notebookLmStatus({ timeoutMs: 1000 })
-    .catch((error) => ({ ready: false, reason: safeError(error) || "offline" }));
+  const notebook = heavy.notebook;
   const workout = safeRun(() => loadWorkoutSnapshot(state.workoutProfileSelected || "primary"), null);
-  const meetingBrief = safeRun(() => businessWorkspaceTools.buildMeetingBrief(), null);
-  const businessOverview = safeRun(() => businessWorkspaceTools.businessOverview({ notebookHealth: notebook }), {});
+  const meetingBrief = heavy.meetingBrief;
+  const businessOverview = heavy.businessOverview || {};
   const qaCurrent = safeRun(() => qaEngine?.getCurrent?.() || businessOverview.currentQaCue || null, null);
-  const jira = safeRun(() => businessWorkspaceTools.jiraFocus(), { counts: {}, health: { status: "unavailable" } });
-  const decisions = safeRun(() => businessWorkspaceTools.listDecisions({ limit: 3 }), []);
-  const todoist = safeRun(() => todoistHealth(), { status: "unknown", counts: { active: 0, today: 0 } });
+  const jira = heavy.jira;
+  const decisions = heavy.decisions;
+  const todoist = heavy.todoist;
   const displaySettings = readDisplaySettings();
   const order = Array.isArray(displaySettings.menu_order) ? displaySettings.menu_order.join(" > ") : "default";
   const startedAtMs = meetingSession?.startedAt ? new Date(meetingSession.startedAt).getTime() : 0;
@@ -997,15 +1064,12 @@ async function buildG2SimulatorContext(stateOverride = null) {
     openActions: actions,
     // Compact ChatGPT/Claude capture digest for the G2 "Conversas" page. Never
     // let a capture-side hiccup break the whole HUD context.
-    conversationsToday: (() => {
-      try { return captureSummary ? captureSummary.todayDigestCached() : { total: 0, grandTotal: 0, projects: [] }; }
-      catch { return { total: 0, grandTotal: 0, projects: [] }; }
-    })(),
+    conversationsToday: heavy.conversationsToday,
     // Day and week digests for the Resumo page, grouped by project with each
     // conversation's opening question. Cached, because loadCaptureNotes() reads
     // every captured note off the vault.
-    conversationsSummary: conversationSummaryCached(),
-    systemHealth: collectSystemHealth(),
+    conversationsSummary: heavy.conversationsSummary,
+    systemHealth: heavy.systemHealth,
     meetingBrief,
     meetingBriefCompact: businessWorkspaceTools.compactMeetingBrief(meetingBrief),
     businessOverview,
@@ -1125,6 +1189,7 @@ async function snapshotContext(profile) {
 // refresh, not up to a TTL later.
 function invalidateSnapshotContext() {
   snapshotContextCache = { at: 0, context: null, profile: "", inFlight: null };
+  invalidateG2HeavyContext();
 }
 
 function leanAction(action) {
@@ -1930,6 +1995,7 @@ async function executeQuickAction(id, body = {}) {
       source: body.source || "quick_action",
       tags: ["quick-action", "todoist", ...(Array.isArray(body.tags) ? body.tags : [])],
     });
+    invalidateSnapshotContext();
     return { ok: true, action, created: result };
   }
   if (id === "notebooklm_status") {
@@ -2948,6 +3014,7 @@ function createServer(options = {}) {
       const raw = await readBody(req);
       const body = raw.trim() ? JSON.parse(raw) : {};
       const updated = updateAction(existing.file, body);
+      invalidateSnapshotContext();
       return sendJson(res, 200, { ok: true, action: actionToApi(updated) });
     }
     if (actionRoute && req.method === "POST" && actionRoute[2]) {
@@ -2955,6 +3022,7 @@ function createServer(options = {}) {
       const operation = actionRoute[2];
       const existing = findActionById(id);
       if (!existing) return sendJson(res, 404, { ok: false, error: "action_not_found" });
+      invalidateSnapshotContext(); // every operation below changes an action
       if (operation === "complete") {
         const completed = completeAction(id);
         let todoist = null;
@@ -5404,6 +5472,7 @@ function handlePcAudioState(payload = {}) {
   const sinceBlock = Number(payload.loopMsSinceBlock);
   stats.loopMsSinceBlock = payload.loopMsSinceBlock === null || !Number.isFinite(sinceBlock) ? null : Math.max(0, Math.round(sinceBlock));
   stats.loopSamplesDropped = Math.max(0, Math.round(Number(payload.loopSamplesDropped || 0)));
+  stats.micSamplesDropped = Math.max(0, Math.round(Number(payload.micSamplesDropped || 0)));
   // Older captures do not send the flag; treat them as before.
   stats.loopHasBlocks = payload.loopHasBlocks !== false;
   if (Array.isArray(payload.loopFailedEndpoints)) stats.loopFailedEndpoints = payload.loopFailedEndpoints.map((name) => String(name).slice(0, 120)).slice(0, 12);
@@ -5481,6 +5550,23 @@ function updateSystemAudioLane(stats) {
   const detail = { endpoints: stats.loopEndpoints, failedEndpoints: stats.loopFailedEndpoints || [], msSinceBlock: since };
   sttJournal.record(lost ? "system_audio_lost" : "system_audio_restored", detail);
   logEvent({ event: lost ? "system_audio_lost" : "system_audio_restored", ...detail });
+}
+
+/**
+ * How much of the meeting's audio actually reached the provider, from the
+ * byte counters (16 kHz mono PCM = 32 bytes/ms) against the meeting clock.
+ *
+ * 2026-10-14: this ratio was 100% in every meeting up to 2026-09-29 and
+ * 53-79% afterwards — half the audio was lost before it was ever transcribed,
+ * and the only trace was a raw byte count nobody could read. Shown in the
+ * note, the health and the Pipeline. null until there is a minute to judge.
+ */
+function audioReceivedRatio() {
+  if (!meetingSession.recording && !meetingSession.startedAt) return null;
+  const elapsedMs = meetingClock.elapsedMs();
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 60_000) return null;
+  const bytes = (audioSourceStats[AUDIO_SOURCE_PC]?.bytes || 0) + (audioSourceStats[AUDIO_SOURCE_G2]?.bytes || 0);
+  return Math.min(1.5, bytes / 32 / elapsedMs);
 }
 
 /** Ms since a call app last played in THIS meeting, or null if none ever did. */
@@ -5921,6 +6007,8 @@ function computeMeetingHealth() {
     callEndpoints: pcAudioState.callEndpoints || [],
     callUncaptured: pcAudioState.callUncaptured || [],
     callEndedForMs: callEndedForMs(now),
+    audioReceivedPct: (() => { const r = audioReceivedRatio(); return r == null ? null : Math.round(r * 100); })(),
+    micSamplesDropped: pcAudioState.micSamplesDropped || 0,
     loopHasBlocks: pcAudioState.loopHasBlocks === true,
     loopEverReceived: pcAudioState.loopEverReceived === true,
     // A telemetry-only source (the Windows capture) knows its endpoints; the
@@ -7688,6 +7776,12 @@ function exportMeetingTranscript() {
     `- Audio conectado ao salvar: ${health.pcm === "receiving" || health.socketUp ? "sim" : "nao"}`,
     `- Pacotes G2 recebidos: ${g2Audio.packets} (${g2Audio.bytes} bytes, descartados ${g2Audio.dropped})`,
     `- Pacotes PC recebidos: ${pcAudio.packets} (${pcAudio.bytes} bytes, descartados ${pcAudio.dropped})`,
+    ...(() => {
+      const ratio = audioReceivedRatio();
+      if (ratio == null) return [];
+      const pct = Math.round(ratio * 100);
+      return [`- Áudio que chegou à transcrição: ${pct}% da reunião${pct < 90 ? " ⚠️ parte da fala nunca chegou ao provedor (veja o Pipeline → Captura)" : ""}`];
+    })(),
     `- Capturador rodando: ${captureState.running ? "sim" : "nao"}`,
     `- PID capturador: ${captureState.pid || "n/a"}`,
     `- Reinicios do capturador (crash) nesta reuniao: ${Math.max(0, captureState.restarts - (meetingSession.captureRestartsAtStart || 0))} (${captureState.restarts} desde que o provider subiu)`,
@@ -7849,6 +7943,7 @@ function buildSttDiagnosticReport({ language = null, now = Date.now() } = {}) {
     [pt ? "Fonte de áudio" : "Audio source"]: health.audioSource || "—",
     [pt ? "Captura rodando" : "Capture running"]: captureState.running ? (pt ? "sim" : "yes") : (pt ? "não" : "no"),
     [pt ? "Reinícios forçados da captura" : "Forced capture restarts"]: captureState.forcedRestarts || 0,
+    [pt ? "Áudio que chegou à transcrição" : "Audio that reached transcription"]: (() => { const r = audioReceivedRatio(); return r == null ? "—" : `${Math.round(r * 100)}%`; })(),
     [pt ? "Qualidade da transcrição" : "Transcript quality"]: quality ? quality.quality : "—",
     [pt ? "Caracteres transcritos" : "Transcript characters"]: meetingState.fullTranscriptText.length,
     [pt ? "CA corporativa configurada" : "Corporate CA configured"]: STT_CA_FILE ? STT_CA_FILE : (pt ? "não" : "no"),
@@ -10958,6 +11053,9 @@ module.exports = {
   // stay testable without standing up a meeting.
   meetingWatchdogTick,
   callEndedForMs,
+  audioReceivedRatio,
+  g2HeavyContextForTests: g2HeavyContext,
+  invalidateSnapshotContextForTests: invalidateSnapshotContext,
   // The watchdog reads a module-local timestamp; the suite needs to place it.
   setLastAudioChunkAtForTests(value) { lastAudioChunkAt = value; },
   recordStreamClockAnchor,

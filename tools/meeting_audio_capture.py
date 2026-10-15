@@ -53,6 +53,10 @@ BLOCK_SECONDS = BLOCK_SIZE / TARGET_RATE
 # crystal) or keep producing while the mic is missing. Bound its backlog so
 # latency cannot grow without limit; the excess is counted, never hidden.
 MAX_LANE_BACKLOG = TARGET_RATE // 2   # 0.5 s per lane
+# The mic paces the output, so its backlog only grows while the sender is held
+# up (the provider busy, the socket full). 0.5 s threw audio away on every such
+# hold-up; 10 s rides out a stall and is sent as soon as the socket drains.
+MAX_MIC_BACKLOG = TARGET_RATE * 10
 # A device change must still be true on the next check (~3 s later) before we
 # restart. A Bluetooth headset switching A2DP -> Hands-Free takes a few seconds
 # and passes through states where endpoints are half-registered; restarting in
@@ -73,10 +77,10 @@ class _Lane:
         self.blocks = 0
         self.last_block_at = 0.0
 
-    def push(self, samples, now):
+    def push(self, samples, now, cap=MAX_LANE_BACKLOG):
         self.buf = np.concatenate([self.buf, samples]) if self.buf.size else samples.copy()
-        if self.buf.size > MAX_LANE_BACKLOG:
-            excess = self.buf.size - MAX_LANE_BACKLOG
+        if self.buf.size > cap:
+            excess = self.buf.size - cap
             self.dropped += excess
             self.buf = self.buf[excess:]
         self.blocks += 1
@@ -123,7 +127,7 @@ class AudioMixer:
         with self.lock:
             if samples.size:
                 self.mic_peak = max(self.mic_peak * 0.95, float(np.abs(samples).max()))
-            self.mic.push(samples, self.clock())
+            self.mic.push(samples, self.clock(), MAX_MIC_BACKLOG)
             if self.mic.buf.size >= self.block_size:
                 self.mic_ready.set()
 
@@ -135,7 +139,10 @@ class AudioMixer:
             lane = self.loops.get(key)
             if lane is None:
                 lane = self.loops[key] = _Lane()
-            lane.push(samples, self.clock())
+            # Bounded RELATIVE to the mic: during a sender stall both lanes grow
+            # together and stay aligned; only real clock drift (a loopback
+            # running ahead of the mic) is trimmed, at 0.5 s.
+            lane.push(samples, self.clock(), self.mic.buf.size + MAX_LANE_BACKLOG)
             self.loop_blocks_mixed += 1
 
     def loop_seconds_since_block(self):
@@ -165,6 +172,18 @@ class AudioMixer:
     def loop_samples_dropped(self):
         with self.lock:
             return sum(lane.dropped for lane in self.loops.values())
+
+    def mic_samples_dropped(self):
+        with self.lock:
+            return self.mic.dropped
+
+    def drop_backlog(self):
+        """Discard queued audio but keep the counters (recording just started)."""
+        with self.lock:
+            self.mic.buf = np.zeros(0, dtype=np.float32)
+            for lane in self.loops.values():
+                lane.buf = np.zeros(0, dtype=np.float32)
+            self.mic_ready.clear()
 
     def get_mixed_chunk(self, wait=BLOCK_SECONDS * 1.5):
         # The mic paces the output. Without a mic block in time we still emit a
@@ -259,6 +278,19 @@ def strip_loopback_suffix(name):
     name = str(name or "")
     suffix = " [Loopback]"
     return name[: -len(suffix)] if name.endswith(suffix) else name
+
+
+def output_already_captured(output_name, opened_names):
+    """Is this output one of the loopbacks already open? PortAudio and Windows
+    can disagree on truncation, so either name may be a prefix of the other."""
+    want = strip_loopback_suffix(output_name).strip().lower()
+    if not want:
+        return False
+    for name in opened_names or []:
+        have = strip_loopback_suffix(name).strip().lower()
+        if have and (have == want or have.startswith(want) or want.startswith(have)):
+            return True
+    return False
 
 
 class ChangeConfirmer:
@@ -612,21 +644,31 @@ async def send_audio(url, p=None, initial_output=None, initial_input=None, opene
                             pass
 
                 receiver = asyncio.create_task(receive_commands())
-                try:
-                    while True:
-                        pcm_bytes = await asyncio.to_thread(mixer.get_mixed_chunk)
-                        if recording:
-                            await ws.send(pcm_bytes)
-                            sent += 1
-                        else:
-                            await asyncio.sleep(0.05)
+                send_lock = asyncio.Lock()
 
-                        ticks += 1
+                async def send_locked(payload):
+                    async with send_lock:
+                        await ws.send(payload)
+
+                # Everything slow lives in this task, OFF the audio path.
+                # 2026-10-14: the status poll, the telemetry and the device
+                # watch ran inside the loop that sends audio. Each one that took
+                # longer than the mic lane's backlog threw audio away — the
+                # provider's status call alone took 3.7 s while it was busy — and
+                # meetings from 2026-09-30 on reached the provider with only
+                # 53-79% of their audio (100% before). The pump below now only
+                # mixes and sends; nothing here can delay it.
+                async def watch():
+                    nonlocal recording, call_state
+                    step = 0
+                    while True:
+                        await asyncio.sleep(BLOCK_SECONDS * 10)  # ~0.64 s
+                        step += 1
                         # Fallback sync: if a WebSocket command is missed, the
                         # provider status remains authoritative. This keeps
                         # YouTube/Meet loopback from looking alive in telemetry
                         # while sending zero PCM frames.
-                        if ticks % 20 == 0:
+                        if step % 2 == 0:
                             desired = await asyncio.to_thread(fetch_provider_recording, status_url)
                             if desired is not None and desired != recording:
                                 recording = desired
@@ -636,25 +678,25 @@ async def send_audio(url, p=None, initial_output=None, initial_input=None, opene
                                     "\n⏹ GRAVAÇÃO SINCRONIZADA — aguardando próximo comando...",
                                     flush=True,
                                 )
-                        # Heartbeat (~every 10s) so the supervisor log shows liveness.
-                        if ticks % 100 == 0:
+                        # Heartbeat (~every 6 s) so the supervisor log shows liveness.
+                        if step % 10 == 0:
                             print(
                                 f"[heartbeat] vivo | gravando={'SIM' if recording else 'nao'} | "
                                 f"chunks enviados={sent} | mic_peak={mixer.mic_peak:.4f} | loop_peak={mixer.loop_peak:.4f} "
-                                f"| loop_blocks={mixer.loop_blocks_mixed}",
+                                f"| loop_blocks={mixer.loop_blocks_mixed} | descartado_mic={mixer.mic_samples_dropped() / TARGET_RATE:.1f}s",
                                 flush=True,
                             )
                             try:
                                 cur_out = initial_output
                                 if p is not None:
                                     try:
-                                        cur_out = default_output_name(p)
+                                        cur_out = await asyncio.to_thread(default_output_name, p)
                                     except Exception:
                                         pass
                                 loopback_hfp = is_hfp_device(cur_out)
 
                                 since = mixer.loop_seconds_since_block()
-                                await ws.send(json.dumps({
+                                await send_locked(json.dumps({
                                     "type": "pc_audio_state",
                                     "recording": recording,
                                     "micPeak": mixer.mic_peak,
@@ -680,6 +722,7 @@ async def send_audio(url, p=None, initial_output=None, initial_input=None, opene
                                         "uncaptured": sorted(set(call_state["endpoints"]) - {strip_loopback_suffix(n) for n in opened_names}),
                                     },
                                     "loopSamplesDropped": mixer.loop_samples_dropped(),
+                                    "micSamplesDropped": mixer.mic_samples_dropped(),
                                 }))
                             except Exception:
                                 pass
@@ -697,14 +740,19 @@ async def send_audio(url, p=None, initial_output=None, initial_input=None, opene
                         # system-audio lane with no blocks for 2 h of a meeting.
                         # Every change must survive one more check (~3 s) so a
                         # profile switch in flight is not captured half-done.
-                        if p is not None and ticks % 30 == 0:
+                        if p is not None and step % 3 == 0:
                             rows = await asyncio.to_thread(audio_session_rows)
                             if rows is not None:
                                 call_state = call_sessions_from(rows)
                             change = None
                             if initial_output is not None:
                                 cur_out = await asyncio.to_thread(default_output_name, p)
-                                if cur_out and cur_out != initial_output:
+                                # Every active output is already looped back, so a
+                                # switch between two of them (headphones <->
+                                # speakers) loses nothing. Restarting for it cost
+                                # 7-13 s of audio and a provider switch each time
+                                # (three times in the last 4 minutes of 2026-10-14).
+                                if cur_out and cur_out != initial_output and not output_already_captured(cur_out, opened_names):
                                     change = ("output", cur_out)
                             if change is None and initial_input is not None:
                                 cur_in = await asyncio.to_thread(default_input_name, p)
@@ -728,7 +776,7 @@ async def send_audio(url, p=None, initial_output=None, initial_input=None, opene
                                         note.update({"from": initial_input, "to": change[1]})
                                     else:
                                         note.update({"appeared": sorted(change[1]), "vanished": sorted(change[2])})
-                                    await ws.send(json.dumps(note))
+                                    await send_locked(json.dumps(note))
                                 except Exception:
                                     pass
                                 if change[0] == "output":
@@ -741,14 +789,42 @@ async def send_audio(url, p=None, initial_output=None, initial_input=None, opene
                                     print(f"[device] endpoints de saída mudaram: novos={sorted(change[1])} "
                                           f"sumiram={sorted(change[2])}. Saindo para o supervisor reabrir os loopbacks.",
                                           flush=True)
-                                receiver.cancel()
-                                return
+                                return "device_change"
+
+                watcher = asyncio.create_task(watch())
+                was_recording = False
+                try:
+                    # The audio pump: mix and send, nothing else. While stopped
+                    # it still consumes at the mic's own pace (get_mixed_chunk
+                    # waits for the mic), so no backlog builds up; a backlog
+                    # that did is dropped when recording starts, so the meeting
+                    # never opens with audio from before it began.
+                    while not watcher.done() and not receiver.done():
+                        pcm_bytes = await asyncio.to_thread(mixer.get_mixed_chunk)
+                        if recording:
+                            if not was_recording:
+                                was_recording = True
+                                mixer.drop_backlog()
+                                continue
+                            await send_locked(pcm_bytes)
+                            sent += 1
+                        else:
+                            was_recording = False
+                        ticks += 1
+                    for task in (watcher, receiver):
+                        if task.done() and not task.cancelled() and task.exception() is not None:
+                            raise task.exception()
+                    if receiver.done():
+                        raise websockets.ConnectionClosed(None, None)
+                    return  # a device change: the supervisor restarts us
                 except asyncio.CancelledError:
-                    receiver.cancel()
                     break
-                except websockets.ConnectionClosed:
-                    receiver.cancel()
-                    raise
+                finally:
+                    # Never leave a watcher or receiver running against a
+                    # closed socket across a reconnect.
+                    for task in (watcher, receiver):
+                        task.cancel()
+                    await asyncio.gather(watcher, receiver, return_exceptions=True)
         except asyncio.CancelledError:
             break
         except Exception as e:
