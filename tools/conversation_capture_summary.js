@@ -650,6 +650,27 @@ async function generateSummary(options = {}) {
   return { summary, note, archive };
 }
 
+/**
+ * Past days whose daily summary is missing or now undercounts.
+ *
+ * The 22:30 job does not run while the PC is off or asleep (15-19 Oct had no
+ * summary at all), and when the browser sweep fails the day is summarised
+ * before its conversations arrive (20 Oct was written as "0 conversas" and
+ * holds 5 today). Recounting is cheap — no LLM — so each run checks the last
+ * `lookbackDays` and only those days get regenerated.
+ */
+function daysNeedingCatchUp(index, notes, today, lookbackDays = 7) {
+  const endMs = Date.parse(`${today}T12:00:00Z`);
+  const days = [];
+  for (let i = 1; i <= lookbackDays; i += 1) {
+    const day = new Date(endMs - i * 24 * 3600 * 1000).toISOString().slice(0, 10);
+    const archived = index.days?.[day];
+    const total = summarizeDay(day, notes).total;
+    if (!archived ? total > 0 : total > Number(archived.total || 0)) days.push({ date: day, was: archived ? archived.total : null, now: total });
+  }
+  return days;
+}
+
 // ---------------------------------------------------------------------------
 // CLI.
 // ---------------------------------------------------------------------------
@@ -666,7 +687,19 @@ if (require.main === module) {
   const backfillIdx = args.indexOf("--backfill");
   const budgetMs = Number((args.find((a) => a.startsWith("--budget-ms=")) || "").split("=")[1]) || (weekly ? 240000 : 120000);
 
+  const catchUpIdx = args.indexOf("--catch-up");
+
   (async () => {
+    if (catchUpIdx >= 0) {
+      const lookback = Number(args[catchUpIdx + 1]) || 7;
+      const notes = loadCaptureNotes();
+      const pending = daysNeedingCatchUp(loadArchiveIndex(), notes, todayParis(), lookback);
+      for (const item of pending) {
+        await generateSummary({ period: "day", date: item.date, notes, useLlm, budgetMs });
+      }
+      console.log(JSON.stringify({ caught_up: pending }, null, 2));
+      return;
+    }
     if (backfillIdx >= 0) {
       // Archive the last N days so the calendar has history from day one.
       const count = Number(args[backfillIdx + 1]) || 30;
@@ -801,6 +834,7 @@ function summaryFreshness(options = {}) {
 }
 
 module.exports = {
+  daysNeedingCatchUp,
   scopeNoteToWindow,
   stripTimeMarkers,
   firstUserQuestion,

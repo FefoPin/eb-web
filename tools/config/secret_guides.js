@@ -70,6 +70,12 @@
       freeText: ["Grátis: o plano Free do Todoist tem o token de API.", "Free: Todoist’s Free plan includes the API token.", "Gratuit : le plan Free de Todoist inclut le jeton d’API."],
       how: ["Todoist → Configurações → Integrações → Desenvolvedor → copie o “API token”.", "Todoist → Settings → Integrations → Developer → copy the “API token”.", "Todoist → Paramètres → Intégrations → Développeur → copiez le « API token »."],
     },
+    "integrations.notion.api_token": {
+      free: "free", url: "https://www.notion.so/profile/integrations",
+      purpose: ["Copia reuniões e ações para o seu Notion, para acompanhar pelo celular. Opcional.", "Mirrors meetings and actions into your Notion, to follow them on the phone. Optional.", "Copie réunions et actions dans votre Notion, pour les suivre sur le téléphone. Facultatif."],
+      freeText: ["Grátis: integrações internas existem no plano Free do Notion.", "Free: internal integrations exist on Notion’s Free plan.", "Gratuit : les intégrations internes existent dans le plan Free de Notion."],
+      how: ["Notion → Integrações → Nova integração (Interna) → copie o “Internal Integration Secret”. Depois, na página “Even Brain”, ⋯ → Conexões → adicione a integração.", "Notion → Integrations → New integration (Internal) → copy the “Internal Integration Secret”. Then on the “Even Brain” page, ⋯ → Connections → add the integration.", "Notion → Intégrations → Nouvelle intégration (Interne) → copiez le « Internal Integration Secret ». Puis, sur la page « Even Brain », ⋯ → Connexions → ajoutez l’intégration."],
+    },
     "integrations.google.client_secret": {
       free: "free", url: "https://console.cloud.google.com/apis/credentials",
       purpose: ["Parte da conexão com o Google Agenda (junto com o Client ID em Integrações). Opcional.", "Part of the Google Calendar connection (with the Client ID under Integrations). Optional.", "Partie de la connexion Google Agenda (avec le Client ID dans Intégrations). Facultatif."],

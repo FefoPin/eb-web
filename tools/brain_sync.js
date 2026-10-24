@@ -2,7 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const { listActions, vaultPath } = require("./actions_manager");
 const { processPendingMeetings } = require("./meeting_postprocess");
-const { refreshTodoistCache, syncOpenActionsToTodoist, todoistHealth } = require("./todoist_manager");
+const { reconcileCompletedFromTodoist, refreshTodoistCache, syncOpenActionsToTodoist, todoistHealth } = require("./todoist_manager");
 const { syncGoogleCalendar } = require("./google_calendar_sync");
 const { syncGmailCloudflareAlerts } = require("./gmail_monitor");
 const { audit: auditCloudflare } = require("./cloudflare_usage_audit");
@@ -54,7 +54,7 @@ function appendLog(root, run) {
     `- Google Calendar: ${run.google_calendar.synced ? `${run.google_calendar.meetings} eventos` : run.google_calendar.reason}`,
     `- Gmail Cloudflare: ${run.gmail_cloudflare.synced ? `${run.gmail_cloudflare.alerts} alertas, ${run.gmail_cloudflare.actions_created} acoes novas` : run.gmail_cloudflare.reason}`,
     `- Acoes abertas no vault: ${run.actions.open}`,
-    `- Todoist: ${run.todoist.synced} sincronizadas, ${run.todoist.pending} pendentes, ${run.todoist.errors} erros`,
+    `- Todoist: ${run.todoist.synced} sincronizadas, ${run.todoist.pending} pendentes, ${run.todoist.held || 0} retidas (backlog), ${run.todoist.errors} erros, ${run.todoist.completed_in_todoist || 0} concluídas lá`,
     `- Vault index: ${run.vault_index.documents} documentos`,
     `- Cloudflare risk: ${run.cloudflare.durable_object_risk}`,
     "",
@@ -75,10 +75,15 @@ function summarizeTodoist(results) {
     acc[reason] = (acc[reason] || 0) + 1;
     return acc;
   }, {});
+  // Deliberate non-syncs are not errors: backoff waits for the retry time, and
+  // the bulk policy holds the old/excluded backlog back on purpose.
+  const held = new Set(["backlog_too_old", "excluded_source", "waiting_on_others"]);
+  const notErrors = new Set(["missing_token", "already_done", "backoff", "vault_task_not_supported", ...held]);
   return {
     synced: results.filter((item) => item.synced).length,
     pending: results.filter((item) => item.reason === "missing_token").length,
-    errors: results.filter((item) => item.reason && item.reason !== "missing_token" && item.reason !== "already_done").length,
+    held: results.filter((item) => held.has(item.reason)).length,
+    errors: results.filter((item) => !item.synced && item.reason && !notErrors.has(item.reason)).length,
     states,
   };
 }
@@ -111,6 +116,12 @@ async function runBrainSync(options = {}) {
     errors.push(`todoist_cache: ${error.message}`);
     return { ok: false, status: error.code || "error", error: error.message };
   });
+  let todoistCompleted = [];
+  try {
+    todoistCompleted = reconcileCompletedFromTodoist({ root, cache: todoistCache }).reconciled;
+  } catch (error) {
+    errors.push(`todoist_reconcile: ${error.message}`);
+  }
 
   let indexSummary = { documents: 0, generated_at: null, skipped: true };
   if (options.index !== false) {
@@ -128,10 +139,13 @@ async function runBrainSync(options = {}) {
 
   const cloudflare = auditCloudflare({ root });
   const openActions = listActions({ root, status: "open" });
+  const todoistSummary = summarizeTodoist(todoistResults);
   const run = {
     started_at: startedAt,
     finished_at: new Date().toISOString(),
-    status: errors.length ? "partial" : "ok",
+    // Per-action Todoist failures never throw, so they never reach `errors`;
+    // for weeks every action failed while this line still said "ok".
+    status: errors.length || todoistSummary.errors ? "partial" : "ok",
     meetings: {
       processed: meetings.filter((item) => item.processed).length,
       skipped: meetings.filter((item) => !item.processed).length,
@@ -154,7 +168,8 @@ async function runBrainSync(options = {}) {
       open: openActions.length,
     },
     todoist: {
-      ...summarizeTodoist(todoistResults),
+      ...todoistSummary,
+      completed_in_todoist: todoistCompleted.length,
       health: {
         ok: todoistCache.ok === true,
         status: todoistCache.status || "unknown",

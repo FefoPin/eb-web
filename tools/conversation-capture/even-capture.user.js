@@ -686,6 +686,22 @@
     return /acceptable use policy/i.test(text) && /\bproceed\b/i.test(text);
   }
 
+  function maybeAutoProceed() {
+    if (!pageIsPolicyGate()) return false;
+    const candidates = Array.from(document.querySelectorAll('button, a, input[type="button"], input[type="submit"]'));
+    const btn = candidates.find(el => /\bproceed\b/i.test((el.innerText || el.value || "").trim()));
+    if (btn) {
+      console.log("[EvenBrain] ExampleCompany AI Acceptable Use Policy detectada. Clicando em PROCEED automaticamente...");
+      setTimeout(() => {
+        btn.focus();
+        btn.click();
+      }, 600);
+      return true;
+    }
+    return false;
+  }
+
+
   // -------------------------------------------------------------------------
   // Health reporting. A sweep that finds nothing and a sweep that never ran look
   // identical from the server's ingest log, which is how a broken provider went
@@ -1077,6 +1093,14 @@
   }
 
   async function main() {
+    if (pageIsPolicyGate()) {
+      maybeAutoProceed();
+      let tries = 0;
+      const interval = setInterval(() => {
+        if (maybeAutoProceed() || !pageIsPolicyGate() || ++tries > 20) clearInterval(interval);
+      }, 500);
+      return;
+    }
     buildUi();
     const health = await checkServer();
     ui.serverOk = !!health;

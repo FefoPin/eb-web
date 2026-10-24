@@ -72,6 +72,7 @@ const SECRET_DEFINITIONS = Object.freeze({
   "transcription.soniox.api_key": { label: "Soniox", group: "Transcription", env: ["SONIOX_API_KEY"], files: ["soniox-api-key.txt"] },
   "transcription.deepgram.api_key": { label: "Deepgram", group: "Transcription", env: ["DEEPGRAM_API_KEY"], files: ["deepgram-api-key.txt"] },
   "integrations.todoist.api_token": { label: "Todoist", group: "Integrations", env: ["TODOIST_API_TOKEN"], files: ["todoist-api-token.txt"] },
+  "integrations.notion.api_token": { label: "Notion", group: "Integrations", env: ["NOTION_API_TOKEN"], files: ["notion-api-token.txt"] },
   "integrations.jira.api_token": { label: "Jira", group: "Business", env: ["JIRA_API_TOKEN", "ATLASSIAN_API_TOKEN"], files: ["jira-api-token.txt", "atlassian-api-token.txt"] },
   "integrations.confluence.api_token": { label: "Confluence", group: "Business", env: ["CONFLUENCE_API_TOKEN", "ATLASSIAN_API_TOKEN"], files: ["confluence-api-token.txt", "atlassian-api-token.txt"] },
   "integrations.google.access_token": { label: "Google access token", group: "Google OAuth", env: ["GOOGLE_CALENDAR_ACCESS_TOKEN"], files: ["google-calendar-access-token.txt"] },
@@ -105,7 +106,10 @@ function defaultConfig() {
     // role / workContext describe the USER to the copilot prompts. They are
     // empty by default on purpose: a fresh install must not assume anyone's
     // job. They live in the per-user settings file, never in the repository.
-    profile: { name: "", email: "", timezone: systemTimezone(), language: "en", workoutProfile: "default", role: "", workContext: "" },
+    // aliases: what colleagues call the user in meetings ("Felipe, Luis"), so
+    // the summariser can tell the user's own actions from everyone else's.
+    // glossary: product names and acronyms the transcriber tends to mangle.
+    profile: { name: "", email: "", timezone: systemTimezone(), language: "en", workoutProfile: "default", role: "", workContext: "", aliases: "", glossary: "" },
     storage: {
       vaultPath: "",
       folders: {
@@ -182,6 +186,8 @@ function validateConfig(input) {
   if (config.profile.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config.profile.email)) add("profile.email", "must be a valid email address");
   if (typeof config.profile.role !== "string" || config.profile.role.length > 120) add("profile.role", "must be text of at most 120 characters");
   if (typeof config.profile.workContext !== "string" || config.profile.workContext.length > 600) add("profile.workContext", "must be text of at most 600 characters");
+  if (config.profile.aliases != null && (typeof config.profile.aliases !== "string" || config.profile.aliases.length > 200)) add("profile.aliases", "must be text of at most 200 characters");
+  if (config.profile.glossary != null && (typeof config.profile.glossary !== "string" || config.profile.glossary.length > 1000)) add("profile.glossary", "must be text of at most 1000 characters");
   if (!AI_PRESET_IDS.includes(config.ai.preset)) add("ai.preset", `must be one of ${AI_PRESET_IDS.join(", ")}`);
   if (!Array.isArray(config.ai.providerPriority) || config.ai.providerPriority.some((item) => !["glm", "anthropic", "openai", "gemini"].includes(item))) add("ai.providerPriority", "contains an unsupported provider");
   if (!Array.isArray(config.transcription.providerPriority) || config.transcription.providerPriority.some((item) => !STT_PROVIDERS.includes(item))) add("transcription.providerPriority", "contains an unsupported provider");
@@ -225,6 +231,8 @@ const PUBLIC_SCHEMA = Object.freeze({
       { key: "profile.workoutProfile", label: "Workout profile", type: "text", change: "live" },
       { key: "profile.role", label: "Your role (optional, tailors the meeting and interview copilot)", type: "text", change: "live" },
       { key: "profile.workContext", label: "Work context (optional, one or two lines the copilot may assume)", type: "text", change: "live" },
+      { key: "profile.aliases", label: "What colleagues call you in meetings (comma-separated; separates your actions from others')", type: "text", change: "live" },
+      { key: "profile.glossary", label: "Glossary: product names and acronyms used at work (comma-separated)", type: "text", change: "live" },
       { key: "ai.preset", label: "AI profile", type: "select", options: AI_PRESET_IDS.map((id) => ({ value: id, label: AI_PRESETS[id].label })), change: "reconnect_required" },
     ] },
     { id: "storage", label: "Storage", fields: [

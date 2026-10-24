@@ -45,7 +45,7 @@ function isolatedService(profile) {
 
 test("PUBLIC_INSTALL_GENERIC: a fresh profile has no role and no work context", () => {
   const profile = userPersona.readProfile(isolatedService());
-  assert.deepEqual(profile, { role: "", workContext: "" });
+  assert.deepEqual(profile, { role: "", workContext: "", names: [], glossary: [] });
   assert.equal(userPersona.roleSuffixEn(profile), "");
   assert.equal(userPersona.contextSentencePt(profile), "");
 });

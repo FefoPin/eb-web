@@ -1339,6 +1339,26 @@ async function generateText(systemPrompt, userPrompt, options = {}) {
       console.error("Gemini generateText failed:", e.message);
     }
   }
+  // Last resort: Groq's free tier. With Gemini, it is one of the two keys a new
+  // user can get for free (the first-steps tour recommends both), so it has to
+  // be able to write a summary on its own.
+  const groqKey = getApiKey("groq");
+  if (groqKey && options.skipGroq !== true && !providerParked("groq")) {
+    try {
+      const res = await withTimeout(postRequest("https://api.groq.com/openai/v1/chat/completions", {
+        "Authorization": `Bearer ${groqKey}`
+      }, {
+        model: modelOverrides.groq || "llama-3.3-70b-versatile",
+        messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }],
+        max_tokens: maxTokens,
+        temperature,
+      }), callTimeoutMs);
+      return JSON.parse(res.body).choices[0].message.content.trim();
+    } catch (e) {
+      noteProviderFailure("groq", e.message);
+      console.error("Groq generateText failed:", e.message);
+    }
+  }
   return null;
 }
 
