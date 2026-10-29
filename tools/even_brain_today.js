@@ -311,6 +311,7 @@ const SERVICE_LABELS = {
   meeting: "Meeting pipeline",
   workout: "Workout data",
   ai: "AI providers",
+  autosave: "Vault autosave",
 };
 
 function serviceState(ok, configured = true) {
@@ -341,6 +342,11 @@ const SERVICE_REMEDIES = {
   g2: { default: "Open Even Brain on the phone" },
   gmail: { default: "Reconnect Gmail" },
   todoist: { default: "Check the Todoist token" },
+  autosave: {
+    index_has_staged_changes: "Commit or unstage the staged file (git restore --staged)",
+    repository_busy: "Finish the rebase/merge or remove a stale .git/index.lock",
+    default: "Run: node tools/vault_autosave.js",
+  },
 };
 
 function serviceRemedy(id, detail) {
@@ -467,6 +473,17 @@ function buildSystemHealth(input = {}, options = {}) {
       configured: known,
       lastError: degraded ? ai.headline : null,
       action: Array.isArray(ai.rejected) && ai.rejected.length ? "rotate_key" : null,
+    });
+  }
+
+  // Vault autosave (vault_autosave.autosaveHealth). It skips while anything is
+  // staged, which is right for minutes and silently wrong for weeks: it stalled
+  // for 22 days once. Before its first run it is missing information, not a fault.
+  if (raw.autosave) {
+    const autosave = asObject(raw.autosave);
+    push("autosave", autosave.checked === true && autosave.ok !== false, autosave.detail || "", autosave.lastCommitAt, {
+      configured: autosave.checked === true,
+      lastError: autosave.ok === false ? (autosave.reason || "stuck") : null,
     });
   }
 

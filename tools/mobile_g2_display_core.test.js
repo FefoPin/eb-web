@@ -524,3 +524,59 @@ test("interview helpers remain available to the independent meeting pipeline", (
   assert.match(g2.renderInterviewHintBody({ keyPoints: ["One", "Two"], shortAnswer: "Opening" }, "narrow").body, /1\. One/);
   assert.match(g2.renderInterviewerHintBody({ primaryQuestion: "Why this role?", optionalFollowUp: "Why now?" }, "medium").body, /Why this role/);
 });
+
+function reminderContext(minutesAway, overrides = {}) {
+  const now = Date.parse("2026-08-12T08:25:00Z");
+  return context({
+    nowMs: now,
+    today: {
+      dateKey: "2026-08-12",
+      nextMeeting: {
+        id: "m2", date: "2026-08-12", startTime: "10:30", title: "Checkout Weekly Sync",
+        startMs: now + minutesAway * 60000,
+        recap: { lines: ["Última vez (05/08): Rollout adiado.", "Decidido: Testar no staging.", "Sua ação: Revisar o contrato", "Cobrar: Logs — Ana", "Tickets: ABC-1, ABC-2", "Linha seis", "Linha sete"] },
+      },
+    },
+    ...overrides,
+  });
+}
+
+test("the pre-meeting reminder is due once, inside the last five minutes, and only with a recap", () => {
+  const ctx = reminderContext(4);
+  const due = g2.meetingReminderDue(ctx, ctx.nowMs, []);
+  assert.equal(due.minutes, 4);
+  assert.equal(due.title, "Checkout Weekly Sync");
+  assert.equal(g2.meetingReminderDue(ctx, ctx.nowMs, [due.key]), null, "already shown");
+  assert.equal(g2.meetingReminderDue(reminderContext(6), ctx.nowMs, []), null, "too early");
+  assert.equal(g2.meetingReminderDue(reminderContext(-1), ctx.nowMs, []), null, "already started");
+  const busy = reminderContext(4);
+  delete busy.today.nextMeeting.recap;
+  assert.equal(g2.meetingReminderDue(busy, ctx.nowMs, []), null, "a Busy block has no recap");
+});
+
+test("the reminder takes the screen from a product root, pages its recap and records on press", () => {
+  const ctx = reminderContext(4);
+  const opened = g2.openMeetingReminder(g2.defaultState({ route: "workout" }), ctx);
+  assert.equal(opened.route, "meeting_reminder");
+  const first = g2.renderG2Display(opened, ctx);
+  assert.match(first.header, /IN 4 MIN · 10:30 · 1\/2/);
+  assert.match(first.body, /^Checkout Weekly Sync\nÚltima vez \(05\/08\): Rollout adiado\./);
+  assert.match(first.footer, /Press record/);
+  const paged = g2.reduceGesture(opened, "scroll_down", ctx);
+  assert.equal(paged.state.route, "meeting_reminder", "swipe pages the recap, it does not switch app");
+  assert.match(g2.renderG2Display(paged.state, ctx).body, /Linha seis/);
+  const pressed = g2.reduceGesture(opened, "tap", ctx);
+  assert.equal(pressed.effect.type, "mobile_meeting_start");
+  assert.equal(pressed.effect.calendarEvent.title, "Checkout Weekly Sync");
+  assert.match(pressed.effect.prepNotes, /^- Última vez \(05\/08\): Rollout adiado\.\n- Decidido: Testar no staging\./);
+  // Double returns to where the wearer was.
+  assert.equal(g2.reduceGesture(opened, "double", ctx).state.route, "workout");
+});
+
+test("the reminder never covers a recording, a voice search or a screen the wearer is in", () => {
+  const ctx = reminderContext(4);
+  assert.equal(g2.openMeetingReminder(g2.defaultState({ route: "mobile_meetings" }), { ...ctx, recording: true }), null);
+  assert.equal(g2.openMeetingReminder(g2.defaultState({ route: "search", searchStatus: "listening" }), ctx), null);
+  assert.equal(g2.openMeetingReminder(g2.defaultState({ route: "summary_detail" }), ctx), null);
+  assert.ok(g2.openMeetingReminder(g2.defaultState({ route: "search", searchStatus: "response" }), ctx));
+});

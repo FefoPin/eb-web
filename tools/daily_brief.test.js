@@ -178,6 +178,29 @@ test("backlog cleanup keeps an action open when closing its Todoist task fails",
   assert.match(fs.readFileSync(file, "utf8"), /archived_reason: backlog_cleanup/);
 });
 
+test("unreviewed decision candidates older than 14 days move to 00_Inbox/Arquivo, body untouched", async () => {
+  const { root, write } = vault();
+  fs.mkdirSync(path.join(root, "00_Inbox"), { recursive: true });
+  const candidate = (created, extra = "") => [
+    "---", 'title: "vamos usar o endpoint novo"', "type: decision-candidate", "reviewed: false", "status: rascunho",
+    `created_at: "${created}"`, extra, "---", "", "# Decisão candidata", "", "status: este texto do corpo não muda", "",
+  ].filter((line) => line !== null).join("\n");
+  write("00_Inbox/old.md", candidate("2026-09-01T10:00:00Z"));
+  write("00_Inbox/new.md", candidate("2026-10-20T10:00:00Z"));
+  write("00_Inbox/reviewed.md", candidate("2026-09-01T10:00:00Z").replace("reviewed: false", "reviewed: true"));
+  write("00_Inbox/note.md", "---\ntitle: Nota do usuário\n---\ntexto\n");
+  const now = Date.parse("2026-10-22T12:00:00Z");
+  const plan = cleanup.planDecisionCleanup(root, now);
+  assert.deepEqual(plan.map((p) => path.basename(p.file)), ["old.md"]);
+  const [result] = await cleanup.applyDecisionCleanup(plan, { root, now });
+  assert.equal(result.archived, true);
+  assert.equal(fs.existsSync(path.join(root, "00_Inbox", "old.md")), false);
+  const moved = fs.readFileSync(path.join(root, "00_Inbox", "Arquivo", "old.md"), "utf8");
+  assert.match(moved, /^---\n[\s\S]*status: arquivada\narchived_reason: backlog_cleanup\narchived_note: "decisão candidata não revisada há 51 dias"/);
+  assert.match(moved, /\nstatus: este texto do corpo não muda\n/);
+  assert.equal((moved.match(/^status:/gm) || []).length, 2, "one status in the frontmatter, the body line untouched");
+});
+
 test("an action closed in Todoist becomes done in the vault, but not one linked after the last read", () => {
   const { root, write } = vault();
   write("80_Acoes/closed.md", "---\nid: closed\ntitle: Fechada no Todoist\ntype: action\nstatus: open\ntodoist_task_id: \"111\"\ntodoist_last_sync_at: \"2026-10-20T08:00:00Z\"\n---\n");
@@ -223,6 +246,88 @@ test("the day's conversations: the user's own messages of that day, split into w
   assert.match(md, /Pelo que registrei: terminei a spec do ABC-51 e mandei para a Ana\./);
   assert.match(md, /### Nas conversas com IA \(trabalho\)\n\n- \[\[90_Imports\/ChatGPT\/Data Hub\/ABC-51 access\|ABC-51 access\]\] · Data Hub\n  - Você disse: “terminei a spec/);
   assert.match(md, /## Fora do trabalho \(não entra na fala\)\n\n- \[\[90_Imports\/ChatGPT\/Familia\/doce de leite/);
+});
+
+test("the pre-meeting recap: last occurrence, decisions, my actions and who to chase, as plain lines", () => {
+  const notes = [{ rel: "20_Trabalho/Reunioes/2026-10-22-09-50-b.md", date: "2026-10-22", title: "Daily de quarta", eventTitle: "Atlas - Daily", summary: "Status da sprint.", decisions: ["Fechar a sprint.", "Adiar a demo.", "Terceira."], risks: [], type: "status" }];
+  const meeting = "20_Trabalho/Reunioes/2026-10-22-09-50-b.md";
+  const actions = [
+    action("mine", { title: "Atualizar ABC-308.", source: "meeting", source_meeting_id: meeting }),
+    action("theirs", { title: "Verificar logs", source: "meeting", owner: "Florian", tags: ["aguardando"], source_meeting_id: meeting }),
+    action("nobody", { title: "Pedir acesso", source: "meeting", owner: "Responsável não mencionado", tags: ["aguardando"], source_meeting_id: meeting }),
+  ];
+  const recap = brief.meetingRecap({ event: { date: "2026-10-23", start_time: "09:45", title: "Atlas – Daily" }, notes, actions });
+  assert.deepEqual(recap.lines, [
+    "Última vez (22/10): Status da sprint.",
+    "Decidido: Fechar a sprint.",
+    "Decidido: Adiar a demo.",
+    "Sua ação: Atualizar ABC-308",
+    "Cobrar: Verificar logs — Florian",
+    "Cobrar: Pedir acesso",
+  ]);
+  assert.equal(recap.lastRel, meeting);
+  assert.equal(brief.meetingRecap({ event: { date: "2026-10-23", title: "Busy" }, notes, actions }), null);
+  assert.deepEqual(brief.meetingRecap({ event: { date: "2026-10-23", title: "Kickoff novo" }, notes, actions }).lines, ["Primeira vez desta série no vault."]);
+});
+
+test("history without an event title: a daily is found by its slot, a weekly only on its weekday", () => {
+  const untitled = (date, time, title) => ({ rel: `r/${date}-${time}.md`, date, time, title, eventTitle: "", summary: `${title}.`, decisions: [], risks: [], nextSteps: [] });
+  const notes = [
+    untitled("2026-10-16", "10:31", "Ops: semana passada, sexta"),
+    untitled("2026-10-16", "14:05", "Demo de vouchers"),
+    untitled("2026-10-20", "09:49", "Daily de terça"),
+    untitled("2026-10-20", "10:24", "Outra de terça"),
+    untitled("2026-10-22", "09:46", "Daily de quinta"),
+    untitled("2026-10-22", "11:31", "Sem relação"),
+  ];
+  const daily = brief.lastOfSeries("Atlas - Daily", notes, "2026-10-26", "09:45");
+  assert.equal(daily.title, "Daily de quinta");
+  assert.equal(daily.bySlot, true);
+  // A Friday weekly at 10:30 skips Tuesday's 10:24 and finds last Friday's.
+  assert.equal(brief.lastOfSeries("Ops weekly", notes, "2026-10-23", "10:30").title, "Ops: semana passada, sexta");
+  // Same weekday and hour, but the note never names the event: a one-off, not the series.
+  assert.equal(brief.lastOfSeries("Sync - LSS Permission", notes, "2026-10-23", "14:15"), null);
+  // Nothing within 15 minutes: no guess.
+  assert.equal(brief.lastOfSeries("Atlas - Daily", notes, "2026-10-26", "08:00"), null);
+  // A titled note of the series always wins over a slot guess.
+  const titled = [...notes, { ...untitled("2026-10-19", "14:00", "Com título"), eventTitle: "Atlas - Daily" }];
+  assert.equal(brief.lastOfSeries("Atlas - Daily", titled, "2026-10-26", "09:45").title, "Com título");
+  const recap = brief.meetingRecap({ event: { date: "2026-10-26", start_time: "09:45", title: "Atlas - Daily" }, notes, actions: [] });
+  assert.equal(recap.lines[0], "Última vez (22/10, provável): Daily de quinta.");
+});
+
+test("the personal weekly covers Monday to Sunday, outside work, grouped by subject", () => {
+  const conversations = [
+    { rel: "90_Imports/ChatGPT/Familia/escola.md", title: "Escola", project: "Familia", domain: "pessoal", projectDomain: "pessoal", summary: "Matrícula feita. Outra frase.", messages: [{ text: "x" }], selfReports: [{ text: "mandei os documentos da escola" }] },
+    { rel: "90_Imports/ChatGPT/Familia/ferias.md", title: "Férias", project: "Familia", domain: "pessoal", projectDomain: "pessoal", summary: "", messages: [{ text: "y" }], selfReports: [] },
+    { rel: "90_Imports/Claude/Sem projeto/receita.md", title: "Receita", project: "", domain: "pessoal", projectDomain: "", summary: "", messages: [{ text: "z" }], selfReports: [] },
+    { rel: "90_Imports/ChatGPT/Data Hub/ABC-9.md", title: "ABC-9 spec", project: "Data Hub", domain: "trabalho", projectDomain: "trabalho", summary: "", messages: [{ text: "w" }], selfReports: [] },
+  ];
+  const actions = [
+    action("done", { title: "Renovar seguro", project: "Administrativo", status: "done", completed_at: "2026-10-25T10:00:00Z" }),
+    action("due", { title: "Pagar imposto", project: "Finance / Taxes", due_date: "2026-10-30" }),
+    action("later", { title: "Trocar pneus", project: "Personal", due_date: "2026-11-20", created_at: "2026-10-21T10:00:00Z" }),
+    action("work", { title: "Revisar ABC-9", project: "Personal", due_date: "2026-10-28" }),
+    action("meeting", { title: "Preparar demo", project: "Personal", source: "meeting", due_date: "2026-10-28" }),
+    action("import", { title: "Algo capturado", project: "ChatGPT Import", due_date: "2026-10-28" }),
+  ];
+  const workouts = [
+    { status: "finished", routineTitle: "Treino A", startedAt: "2026-10-21T17:00:00Z", endedAt: "2026-10-21T18:00:00Z", summary: { durationMinutes: 55, sets: 18 } },
+    { status: "finished", routineTitle: "Treino B", endedAt: "2026-10-18T18:00:00Z", summary: {} },
+  ];
+  const md = brief.buildPersonalWeekly({ date: "2026-10-25", conversations, actions, workouts, root: "/v" });
+  assert.match(md, /semana 43 \(19\/10 a 25\/10\)/);
+  assert.match(md, /3 conversas pessoais · 1 treino · 1 pendência resolvida · 1 com prazo até 01\/11/);
+  assert.match(md, /### Familia \(2\)\n\n- \[\[90_Imports\/ChatGPT\/Familia\/escola\|Escola\]\] — Matrícula feita\.\n  - Você disse: “mandei os documentos da escola”/);
+  // "Sem projeto" comes last, and work never appears.
+  assert.ok(md.indexOf("### Sem projeto") > md.indexOf("### Familia"));
+  assert.doesNotMatch(md, /ABC-9|Preparar demo|Algo capturado/);
+  assert.match(md, /## Treinos\n\n- 21\/10 Treino A · 55 min · 18 séries\n\n/);
+  assert.match(md, /## Prazos até a próxima semana\n\n- \[ \] \[\[80_Acoes\/due\|Pagar imposto\]\] \(prazo 30\/10\)\n\n/);
+  assert.match(md, /## Novas pendências\n\n- \[\[80_Acoes\/later\|Trocar pneus\]\]/);
+  // Run on Monday, it is about the week that just ended; on Sunday, about this one.
+  assert.equal(brief.defaultDate("personal", Date.parse("2026-10-26T06:45:00Z")), "2026-10-25");
+  assert.equal(brief.defaultDate("personal", Date.parse("2026-10-25T18:00:00Z")), "2026-10-25");
 });
 
 test("the first Todoist reconcile does not date old closures as today; later ones do", () => {

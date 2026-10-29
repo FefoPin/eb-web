@@ -30,7 +30,7 @@ const DEFAULT_MEETING_RELAY_STATUS_URL = 'https://even-g2-meeting-relay.example.
 const DEFAULT_MOBILE_MEETING_WS_URL =
   (import.meta as any).env?.VITE_MOBILE_MEETING_WS_URL ||
   'wss://even-brain-mobile-meetings.example.workers.dev/v1/mobile-meeting/stream'
-const APP_VERSION = '0.12.14'
+const APP_VERSION = '0.12.16'
 const SEARCH_SOURCE_ORDER = [
   '1. Dados diretos: pessoas, treinos e calendario',
   '2. Reuniao atual ou recente',
@@ -4852,7 +4852,8 @@ async function applyG2Effect(effect: any): Promise<boolean> {
     const mode = ['conversation', 'interview', 'interviewer'].includes(String(effect.mode)) ? String(effect.mode) : mobileMeetingPreferredMode
     mobileMeetingPreferredMode = mode
     writeLocalSetting(MOBILE_MEETING_MODE_KEY, mode)
-    requestMobileMeetingStart({ title: calendarEvent?.title || 'New mobile meeting', calendarEvent, mode })
+    const prepNotes = typeof effect.prepNotes === 'string' && effect.prepNotes.trim() ? { prepNotes: effect.prepNotes } : {}
+    requestMobileMeetingStart({ title: calendarEvent?.title || 'New mobile meeting', calendarEvent, mode, ...prepNotes })
     g2Route = 'mobile_meetings'
     g2History = []
     selectedItemIndex = 0
@@ -5125,7 +5126,33 @@ setInterval(() => {
   refreshPhone().catch(() => {/* noop */})
 }, 60000)
 
+// Meetings whose recap has been shown (key from the display core), so the
+// five-minute reminder opens once per meeting rather than once a second. One
+// that could only be announced in the footer is not in it: the recap still
+// opens if the wearer returns to a main screen before the meeting starts.
+const remindedMeetings = new Set<string>()
+const footerAnnouncedMeetings = new Set<string>()
+
+function maybeShowMeetingReminder() {
+  const context = localG2Context()
+  const due = g2DisplayCore.meetingReminderDue(context, Date.now(), remindedMeetings)
+  if (!due) return
+  const opened = g2DisplayCore.openMeetingReminder(localG2State(), context)
+  if (opened) {
+    remindedMeetings.add(due.key)
+    perfMark('meeting-reminder', { minutes: due.minutes, opened: true })
+    applySharedSimulatorFrame(g2DisplayCore.renderG2Display(opened, context), 'local_core')
+  } else if (!footerAnnouncedMeetings.has(due.key)) {
+    // Recording, mid-search or deep in a menu: a footer line, not a takeover.
+    footerAnnouncedMeetings.add(due.key)
+    perfMark('meeting-reminder', { minutes: due.minutes, opened: false })
+    transientStatus.push(`In ${due.minutes} min: ${due.title}`, 'action', 20000)
+    renderOptimisticG2Page()
+  }
+}
+
 setInterval(() => {
+  maybeShowMeetingReminder()
   // Off the render path on purpose — see syncContextualMenu.
   void syncContextualMenu()
   sendPendingMobileMeetingAudio()

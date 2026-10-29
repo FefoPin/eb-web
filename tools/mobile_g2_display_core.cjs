@@ -428,7 +428,7 @@ function normalizeState(input = {}) {
   if (route === "root") route = rootRouteForPage(source.activePage);
   if (route === "workouts") route = "workout_list";
   if (route === "meetings") route = "meeting_agenda";
-  const validRoutes = new Set(["cockpit", "cockpit_menu", "meeting_agenda", "meeting_detail", "summary_projects", "summary_topics", "summary_detail", "search", "search_detail", "workout", "workout_list", "exercises", "exercise_detail", "system", "system_list", "service_detail", "mobile_meetings", "mobile_meeting_actions", "mobile_meeting_detail", "mobile_meeting_menu", "mobile_meeting_transcript", "mobile_meeting_copilot", "mobile_meeting_prep", "mobile_meeting_info", "mobile_meeting_controls", "mobile_meeting_mode", "mobile_meeting_finish_confirm", "mobile_meeting_history", "mobile_meeting_answer"]);
+  const validRoutes = new Set(["cockpit", "cockpit_menu", "meeting_agenda", "meeting_detail", "summary_projects", "summary_topics", "summary_detail", "search", "search_detail", "workout", "workout_list", "exercises", "exercise_detail", "system", "system_list", "service_detail", "mobile_meetings", "mobile_meeting_actions", "mobile_meeting_detail", "mobile_meeting_menu", "mobile_meeting_transcript", "mobile_meeting_copilot", "mobile_meeting_prep", "mobile_meeting_info", "mobile_meeting_controls", "mobile_meeting_mode", "mobile_meeting_finish_confirm", "mobile_meeting_history", "mobile_meeting_answer", "meeting_reminder"]);
   if (!validRoutes.has(route)) route = rootRouteForPage(source.activePage);
   const state = {
     route,
@@ -501,6 +501,55 @@ function nextMeeting(context) {
   const direct = safeObject(safeObject(context.today).nextMeeting);
   if (direct.title) return direct;
   return meetings(context)[0] || null;
+}
+
+// --- Pre-meeting reminder ---------------------------------------------------
+// Five minutes before a meeting the glasses open its recap by themselves: the
+// last occurrence of the series, what was decided, what is still open. The
+// recap comes from the provider (/v1/today nextMeeting.recap); a "Busy" block
+// has none and is never announced. It never covers a recording, a voice search
+// or a screen the wearer is in the middle of: there it is a footer line.
+const REMINDER_LEAD_MIN = 5;
+
+function meetingReminderKey(meeting) {
+  const item = safeObject(meeting);
+  return [item.id, item.date, item.startTime || item.start_time, item.title].map((value) => clean(value)).join("|");
+}
+
+function meetingReminderDue(inputContext, nowMs = Date.now(), shown = []) {
+  const meeting = safeObject(safeObject(safeObject(inputContext).today).nextMeeting);
+  const startMs = Number(meeting.startMs);
+  if (!clean(meeting.title) || !Number.isFinite(startMs)) return null;
+  if (!contextArray(safeObject(meeting.recap).lines).length) return null;
+  const minutes = (startMs - nowMs) / 60000;
+  if (minutes <= 0 || minutes > REMINDER_LEAD_MIN) return null;
+  const key = meetingReminderKey(meeting);
+  if ([...shown].includes(key)) return null;
+  return { key, title: clean(meeting.title), minutes: Math.ceil(minutes) };
+}
+
+function reminderCanTakeOver(state, context) {
+  if (context.recording || mobileMeeting(context).id || context.mobileMeetingStarting) return false;
+  if (state.route === "search") return ["idle", "response", "error"].includes(state.searchStatus);
+  return ROOT_ROUTES.includes(state.route) || state.route === "cockpit_menu";
+}
+
+/** The state with the reminder open, or null when it must not take the screen. */
+function openMeetingReminder(inputState, inputContext = {}) {
+  const state = normalizeState(inputState);
+  if (!reminderCanTakeOver(state, safeObject(inputContext))) return null;
+  const next = pushRoute(state, "meeting_reminder");
+  next.revision = state.revision + 1;
+  return next;
+}
+
+function reminderPages(meeting) {
+  const item = safeObject(meeting);
+  const rows = [trimLine(meetingTitle(item), WIDE_WIDTH_CHARS)];
+  for (const line of contextArray(safeObject(item.recap).lines)) rows.push(...wrapHudLine(line, WIDE_WIDTH_CHARS));
+  const pages = [];
+  for (let index = 0; index < rows.length; index += 5) pages.push(rows.slice(index, index + 5));
+  return pages;
 }
 function summaryFor(state, context) {
   const sumexamples = safeObject(context.conversationsSummary || context.sumexamples);
@@ -1391,6 +1440,17 @@ function renderState(inputState, inputContext = {}) {
     status = `${rec}MEETING · DETAIL`;
     body = `${trimLine(meetingTitle(item), 54)}\n\n${meetingTime(item)}${endTime ? `–${endTime}` : ""}\n${participants != null ? `${participants} participants\n` : ""}Prep notes: ${prepReady ? "Ready" : "Not available"}`;
     footer = context.recording ? "Recording active · Double back" : "Press start · Double back";
+  } else if (state.route === "meeting_reminder") {
+    const meeting = safeObject(safeObject(context.today).nextMeeting);
+    const pages = reminderPages(meeting);
+    state.semanticPageIndex = clamp(state.semanticPageIndex, 0, pages.length - 1);
+    const startMs = Number(meeting.startMs);
+    const minutes = Number.isFinite(startMs) ? Math.ceil((startMs - Number(context.nowMs || Date.now())) / 60000) : 0;
+    status = `${rec}${minutes > 0 ? `IN ${minutes} MIN` : "STARTING"} · ${meetingTime(meeting)}${pages.length > 1 ? ` · ${state.semanticPageIndex + 1}/${pages.length}` : ""}`;
+    body = pages[state.semanticPageIndex].join("\n");
+    footer = mobileMeeting(context).id || context.recording
+      ? (pages.length > 1 ? "Swipe pages · Double back" : "Double back")
+      : (pages.length > 1 ? "Press record · Swipe pages · Double back" : "Press record · Double back");
   } else if (state.route === "summary_projects") {
     const projects = summaryProjects(state, context);
     state.selectedItemIndex = clamp(state.selectedItemIndex, 0, Math.max(0, projects.length - 1));
@@ -1874,6 +1934,14 @@ function reduceGesture(inputState, gestureInput, inputContext = {}) {
     else if (gesture === "tap" && meetings(context).length) state = pushRoute(state, "meeting_detail", { selectedItemIndex: state.selectedItemIndex });
   } else if (state.route === "meeting_detail") {
     if (gesture === "tap" && !mobileMeeting(context).id) effect = { type: "mobile_meeting_start", calendarEvent: meetings(context)[state.selectedItemIndex] || nextMeeting(context) };
+  } else if (state.route === "meeting_reminder") {
+    if (delta) movePage(state, reminderPages(safeObject(safeObject(context.today).nextMeeting)).length, delta);
+    else if (gesture === "tap" && !mobileMeeting(context).id && !context.recording && !context.mobileMeetingStarting) {
+      // The recap the wearer just read becomes the meeting's prep notes, so it
+      // is one press away (Actions › Prep) for the whole meeting.
+      const recap = contextArray(safeObject(safeObject(safeObject(context.today).nextMeeting).recap).lines);
+      effect = { type: "mobile_meeting_start", calendarEvent: nextMeeting(context), ...(recap.length ? { prepNotes: recap.map((line) => `- ${clean(line)}`).join("\n") } : {}) };
+    }
   } else if (state.route === "summary_projects") {
     const projects = summaryProjects(state, context);
     if (delta) moveIndex(state, projects.length, delta);
@@ -2085,6 +2153,7 @@ module.exports = {
   mobileMeetingCopilotAction, isInterviewerHint, hintSourceLabel,
   mobileStartActions, mobileStartModeLabel, bestAnswerText,
   TransientStatusQueue, TRANSIENT_PRIORITY, activeTransient,
+  REMINDER_LEAD_MIN, meetingReminderKey, meetingReminderDue, openMeetingReminder, reminderPages,
   displayTextDiagnostics, toDisplayText, toDisplayLine,
   SUMMARY_HEALTH_LABELS, summaryHealth, summaryHealthLine,
   FOCUS_WIDTH_CHARS, WIDE_WIDTH_CHARS, BODY_NEVER_EMPTY,

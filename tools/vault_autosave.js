@@ -122,7 +122,7 @@ async function autosave(options = {}) {
   // a file they staged only partly. Their commit comes first; we retry later.
   const staged = await git(["diff", "--cached", "--name-only"], root);
   if (staged.code !== 0) return { ok: false, error: staged.stderr.trim() || "git diff --cached failed" };
-  if (staged.stdout.trim()) return { ok: true, skipped: "index_has_staged_changes" };
+  if (staged.stdout.trim()) return { ok: true, skipped: "index_has_staged_changes", staged: staged.stdout.trim().split(/\r?\n/).slice(0, 5) };
 
   const status = await git(["status", "--porcelain", "-z", "--untracked-files=all", "--", ...present], root);
   if (status.code !== 0) return { ok: false, error: status.stderr.trim() || "git status failed" };
@@ -146,15 +146,62 @@ async function autosave(options = {}) {
   return { ok: true, committed: true, files: changes.length, sha: head.stdout.trim(), subject: message.split("\n")[0] };
 }
 
+// Skipping is meant to last minutes (someone mid-commit). A file left staged
+// once stopped every autosave from 6 to 28 October 2026 and nothing said so;
+// past this, the skip is reported as a fault.
+const STUCK_AFTER_MS = 6 * 60 * 60_000;
+
+/**
+ * Pure: has autosave been unable to commit for too long? `state` is the
+ * scheduler's record of its runs; a run that committed, or found nothing to
+ * commit, clears `stuckSince`. Measured up to the last run, not to now: only a
+ * run can confirm the block is still there (runs wait out a recording).
+ */
+function autosaveHealth(state = {}, stuckAfterMs = STUCK_AFTER_MS) {
+  if (state.disabled) return { checked: false, ok: true, detail: "Disabled" };
+  if (!state.lastRunAt) return { checked: false, ok: true, detail: "Not checked yet" };
+  const stuckMs = state.stuckSince ? Date.parse(state.lastRunAt) - Date.parse(state.stuckSince) : 0;
+  if (!(stuckMs >= stuckAfterMs)) {
+    return { checked: true, ok: true, detail: state.lastCommitAt ? "Vault versioned" : "Nothing to commit", lastCommitAt: state.lastCommitAt || null };
+  }
+  const hours = Math.floor(stuckMs / 3_600_000);
+  const why = state.lastSkip === "index_has_staged_changes"
+    ? `a staged file blocks it${state.staged && state.staged.length ? ` (${state.staged[0]})` : ""}`
+    : (state.lastSkip === "repository_busy" ? "the repository stays busy (lock or rebase)" : `it fails: ${String(state.lastError || "unknown error").slice(0, 120)}`);
+  return { checked: true, ok: false, detail: `No vault commit for ${hours} h: ${why}`, reason: state.lastSkip || "failed", lastCommitAt: state.lastCommitAt || null };
+}
+
 /**
  * Debounced scheduler for the provider: many writes land in a burst after a
  * meeting (note, rename, action notes, sessions index), and one commit for the
  * burst reads better than five.
  */
-function createScheduler({ root, log = () => {}, isRecording = () => false, delayMs = 20_000, periodMs = 15 * 60_000 } = {}) {
+function createScheduler({ root, log = () => {}, isRecording = () => false, delayMs = 20_000, periodMs = 15 * 60_000, now = () => Date.now() } = {}) {
   let timer = null;
   let running = false;
   let pendingReason = null;
+  const state = { lastRunAt: null, lastCommitAt: null, stuckSince: null, lastSkip: null, staged: null, lastError: null, disabled: false, reportedStuck: false };
+
+  function record(result) {
+    const at = new Date(now()).toISOString();
+    state.lastRunAt = at;
+    state.disabled = result.skipped === "disabled";
+    if (result.committed) state.lastCommitAt = at;
+    const blocked = result.ok === false || result.skipped === "index_has_staged_changes" || result.skipped === "repository_busy";
+    if (!blocked) {
+      Object.assign(state, { stuckSince: null, lastSkip: null, staged: null, lastError: null, reportedStuck: false });
+      return;
+    }
+    if (!state.stuckSince) state.stuckSince = at;
+    state.lastSkip = result.ok === false ? null : result.skipped;
+    state.staged = result.staged || null;
+    state.lastError = result.ok === false ? String(result.error || "") : null;
+    const health = autosaveHealth(state);
+    if (!health.ok && !state.reportedStuck) {
+      state.reportedStuck = true;
+      log({ event: "vault_autosave_stuck", since: state.stuckSince, detail: health.detail, staged: state.staged });
+    }
+  }
 
   async function run(reason) {
     if (running) { pendingReason = reason; return; }
@@ -162,10 +209,13 @@ function createScheduler({ root, log = () => {}, isRecording = () => false, dela
     running = true;
     try {
       const result = await autosave({ root, reason });
+      record(result);
       if (result.committed) log({ event: "vault_autosave_committed", files: result.files, sha: result.sha, reason });
       else if (result.ok === false) log({ event: "vault_autosave_failed", error: String(result.error).slice(0, 200), reason });
     } catch (error) {
-      log({ event: "vault_autosave_failed", error: String(error.message).slice(0, 200), reason });
+      const message = String((error && error.message) || error);
+      record({ ok: false, error: message });
+      log({ event: "vault_autosave_failed", error: message.slice(0, 200), reason });
     } finally {
       running = false;
       if (pendingReason) { const next = pendingReason; pendingReason = null; schedule(next); }
@@ -181,7 +231,12 @@ function createScheduler({ root, log = () => {}, isRecording = () => false, dela
   const periodic = setInterval(() => run("periodic"), periodMs);
   if (periodic.unref) periodic.unref();
 
-  return { schedule, runNow: run, stop: () => { clearInterval(periodic); if (timer) clearTimeout(timer); } };
+  return {
+    schedule,
+    runNow: run,
+    status: () => ({ ...state, health: autosaveHealth(state) }),
+    stop: () => { clearInterval(periodic); if (timer) clearTimeout(timer); },
+  };
 }
 
 if (require.main === module) {
@@ -192,4 +247,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { autosave, createScheduler, buildMessage, parsePorcelain, CONTENT_PATHS };
+module.exports = { autosave, autosaveHealth, createScheduler, buildMessage, parsePorcelain, CONTENT_PATHS, STUCK_AFTER_MS };

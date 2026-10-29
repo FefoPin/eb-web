@@ -9,6 +9,8 @@ const { WebSocket, WebSocketServer } = require("ws");
 const PROJECT_ROOT = path.join(__dirname, "..");
 const runtimePaths = require("./runtime_paths");
 const { audioCapturePlatform } = require("./meeting_audio_platform");
+const dailyBrief = require("./daily_brief");
+const sttVocabulary = require("./stt_vocabulary");
 const { optionalDevices, unavailableDevice } = require("./optional_devices");
 const { getDefaultConfigService } = require("./config");
 const { handleConfigurationRoute, isLoopbackAddress, sameOriginOrCli } = require("./config/configuration_routes");
@@ -663,6 +665,8 @@ function compactLine(value, max = 42) {
 
 function normalizeMeetings(input) {
   if (Array.isArray(input)) return input;
+  // No calendar connected yet (a fresh install) loads as null.
+  if (!input || typeof input !== "object") return [];
   if (Array.isArray(input.meetings)) return input.meetings;
   if (Array.isArray(input.events)) return input.events;
   return [];
@@ -1493,6 +1497,7 @@ function collectSystemHealth() {
     claude: conversationCaptureState("claude"),
     notebook: { ready: notebook.ready === true, reason: notebook.reason || notebook.status || "", lastCheckedAt: notebook.checkedAt || null },
     ai: aiHealthSnapshot(),
+    autosave: safeRun(() => vaultAutosaver.status().health, null),
     gmail: brain?.gmail_cloudflare
       ? { ok: brain.gmail_cloudflare.synced === true || brain.gmail_cloudflare.status === "ok", reason: brain.gmail_cloudflare.status || "", lastSuccessAt: brain.gmail_cloudflare.last_sync_at || null }
       : null,
@@ -1501,6 +1506,29 @@ function collectSystemHealth() {
   payload.lastBrainSync = brain?.state?.last_run_at || null;
   healthCache = { at: Date.now(), payload };
   return payload;
+}
+
+// What the glasses show five minutes before the next meeting: the last
+// occurrence of its series, what was decided and what is still open
+// (daily_brief.meetingRecap). Only for a meeting within the hour, and the
+// meeting notes are listed at most every 10 minutes (~0.2 s each time).
+const RECAP_WINDOW_MIN = 60;
+const RECAP_NOTES_TTL_MS = 10 * 60 * 1000;
+let recapNotesCache = { at: 0, notes: null };
+function nextMeetingRecap(meeting, openActions) {
+  if (!meeting || meeting.minutesUntil == null || meeting.minutesUntil > RECAP_WINDOW_MIN) return null;
+  try {
+    if (!recapNotesCache.notes || Date.now() - recapNotesCache.at > RECAP_NOTES_TTL_MS) {
+      const from = new Date(Date.now() - 120 * 86_400_000).toISOString().slice(0, 10);
+      recapNotesCache = { at: Date.now(), notes: dailyBrief.listMeetingNotes(runtimePaths.vaultRoot(), { from }) };
+    }
+    return dailyBrief.recapForEvent(
+      { title: meeting.title, date: meeting.date, start_time: meeting.startTime },
+      { notes: recapNotesCache.notes, actions: openActions },
+    );
+  } catch {
+    return null;
+  }
 }
 
 function buildTodayPayload(profile = "primary") {
@@ -1513,8 +1541,8 @@ function buildTodayPayload(profile = "primary") {
   // Deliberately the *unfiltered* meeting list: the Today card shows the whole
   // day, including meetings that already happened, not only what is still ahead.
   const meetings = normalizeMeetings(calendarLoaded).filter(isInformativeMeeting);
-  const actions = safeRun(() => listActions({ status: "open", includeInlineTasks: false }), [])
-    .map((action) => actionToApi(action));
+  const openActions = safeRun(() => listActions({ status: "open", includeInlineTasks: false }), []);
+  const actions = openActions.map((action) => actionToApi(action));
   const workout = safeRun(() => loadWorkoutSnapshot(safeProfile), null);
   const health = collectSystemHealth();
 
@@ -1539,6 +1567,7 @@ function buildTodayPayload(profile = "primary") {
     { limit: evenBrainToday.NOTES_VISIBLE, nextMeetingTitle: model.nextMeeting?.title || "" },
   );
   model.recording = Boolean(getMeetingStatus()?.recording);
+  if (model.nextMeeting) model.nextMeeting.recap = nextMeetingRecap(model.nextMeeting, openActions);
 
   todayCache = { at: Date.now(), payload: model, profile: safeProfile };
   return model;
@@ -7182,6 +7211,14 @@ async function runMeetingActionUnlocked(action, opts = {}) {
       // action notes in 80_Acoes already carry.
       processMeetingFile(savedPath, { force: true, allowRename: true }).then((result) => {
         console.log(`[Meeting] Even Brain processado: ${result.actions.length} acoes.`);
+        // A refinement or planning meeting also gets a story / Confluence draft
+        // in 20_Trabalho/Documentacao. Not awaited: a slow model must not hold
+        // the meeting's autosave, and its failure never touches the note.
+        require("./meeting_doc_draft").draftForNote(result.file, { onlyTypes: true }).then((draft) => {
+          if (!draft.written) return;
+          console.log(`[Meeting] Rascunho de documentacao: ${draft.file}`);
+          vaultAutosaver.schedule("meeting");
+        }).catch((error) => console.error("[Meeting] Rascunho de documentacao falhou:", error.message));
       }).catch((error) => {
         console.error("[Meeting] Falha no pos-processamento Even Brain:", error.message);
       }).finally(() => {
@@ -9063,8 +9100,20 @@ function buildSonioxStartConfig(apiKey, model, language) {
   if (SONIOX_MAX_NON_FINAL_TOKENS_DURATION_MS > 0) {
     config.max_non_final_tokens_duration_ms = Math.max(200, Math.round(SONIOX_MAX_NON_FINAL_TOKENS_DURATION_MS));
   }
+  // The user's glossary and the people they meet, so "Atlas" stops coming out
+  // as "if Xbox" (stt_vocabulary.js). If Soniox ever refuses it, the session
+  // is retried without it for the rest of this process — see the in-band
+  // error handler.
+  if (!sonioxContextDisabled) {
+    try {
+      const context = sttVocabulary.currentSonioxContext();
+      if (context) config.context = context;
+    } catch { /* a session without vocabulary is still a session */ }
+  }
   return config;
 }
+
+let sonioxContextDisabled = false;
 
 function buildOpenAiRealtimeSessionUpdate(model, language) {
   const cleanLang = language && language !== "multi" && language !== "auto"
@@ -9995,6 +10044,15 @@ function handleStreamingMessage(raw, sourceWs = null) {
     // wrong stretch of audio. Wrong evidence is worse than none: drop the
     // queue and let those finals fall back to "recent audio".
     if (streamingSttState.provider === "openai-realtime") streamingSttState.openaiRealtimePendingWindows = [];
+    // A refused vocabulary must cost one reconnect, not the transcript. Soniox
+    // may name the field or only say invalid_request; either way the retry
+    // goes out without the vocabulary (losing it costs little, looping on a
+    // refused config would cost the meeting).
+    const refusedConfig = /context|invalid/i.test(streamingSttState.lastError) || Number(payload.error_code) === 400;
+    if (streamingSttState.provider === "soniox" && !sonioxContextDisabled && refusedConfig) {
+      sonioxContextDisabled = true;
+      logEvent({ event: "soniox_context_disabled", message: streamingSttState.lastError });
+    }
 
     // An in-band fatal error used to be the ONLY failure channel with no
     // consequence: it logged, and the provider stayed installed as the live
@@ -11028,6 +11086,14 @@ if (require.main === module) {
       if (process.env.G2_VAULT_INDEX_WARMER !== "0") {
         vaultIndexWarmer.start({ firstDelayMs: 1000 });
       }
+      // The speech-to-text vocabulary reads every action note (~0.7 s of sync
+      // fs), so it is refreshed only while nothing is being recorded.
+      const refreshSttVocabulary = () => {
+        if (meetingSession.recording) return;
+        try { sttVocabulary.refreshVocabulary(); } catch (error) { console.error("[stt-vocabulary]", error.message); }
+      };
+      setTimeout(refreshSttVocabulary, 20_000).unref?.();
+      setInterval(refreshSttVocabulary, 6 * 60 * 60 * 1000).unref?.();
       // Warm the architecture model too, so the first open of the page is instant.
       if (process.env.G2_ARCHITECTURE_WARM !== "0") {
         setTimeout(() => architectureModel.warm(), 4000).unref?.();

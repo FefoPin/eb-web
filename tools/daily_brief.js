@@ -7,13 +7,19 @@
  *   standup   Draft of what to say in tomorrow's daily: what the day produced,
  *             what comes next, what blocks. Run at 18:00 on weekdays.
  *   weekly    Status of the week (Monday–Friday) for the manager. Run on Friday.
+ *   personal  The week outside work (Monday–Sunday): personal AI conversations
+ *             by subject, workouts, personal actions done and coming due. Run
+ *             on Monday morning, about the week that just ended.
+ *
+ * meetingRecap() is the same preparation for one meeting, as plain lines: the
+ * glasses show it five minutes before the meeting starts.
  *
  * Deterministic: it only reads the vault (meeting notes written by
  * meeting_postprocess, actions in 80_Acoes, the calendar cache) and never calls
  * an LLM, so nothing leaves the machine and a run takes well under a second.
  *
  * Usage:
- *   node tools/daily_brief.js morning|standup|weekly [--date YYYY-MM-DD] [--print]
+ *   node tools/daily_brief.js morning|standup|weekly|personal [--date YYYY-MM-DD] [--print] [--if-missing]
  */
 
 const fs = require("fs");
@@ -23,6 +29,7 @@ const { isPlaceholderEventTitle } = require("./meeting_postprocess");
 
 const MEETINGS_DIR = path.join("20_Trabalho", "Reunioes");
 const OUT_DIR = path.join("20_Trabalho", "Briefings");
+const PERSONAL_DIR = path.join("10_Pessoal", "Resumos_Semanais");
 const TIMEZONE = "Europe/Paris";
 const WEEKDAYS = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
 const TICKET_RE = /\b([A-Z][A-Z0-9]{1,9})-(\d{1,6})\b/g;
@@ -176,15 +183,47 @@ function listMeetingNotes(root, { from = "0000-00-00", to = "9999-99-99", calend
     .filter(Boolean);
 }
 
-/** The most recent earlier note of the same calendar series, or null. */
-function lastOfSeries(eventTitle, notes, beforeDate) {
+const SLOT_TOLERANCE_MIN = 15;
+const SLOT_LOOKBACK_DAYS = 35;
+
+/**
+ * The most recent earlier note of the same calendar series, or null.
+ *
+ * Notes only know their event since calendar_event_title was recorded, and the
+ * calendar cache keeps no past events, so most of the history has no title to
+ * match. For those the series is found by its slot instead: an untitled note
+ * that started within 15 minutes of the event's start, on any weekday for a
+ * daily and on the same weekday otherwise. That match is a guess and says so
+ * (`bySlot`).
+ */
+function lastOfSeries(eventTitle, notes, beforeDate, startTime = "") {
   const key = seriesKey(eventTitle);
   if (!key) return null;
-  const earlier = notes.filter((note) => note.date < beforeDate && note.eventTitle).reverse();
-  return earlier.find((note) => seriesKey(note.eventTitle) === key)
-    || earlier.find((note) => tokenOverlap(note.eventTitle, eventTitle) >= 0.6)
-    || null;
+  const earlier = notes.filter((note) => note.date < beforeDate).reverse();
+  const titled = earlier.filter((note) => note.eventTitle);
+  const byTitle = titled.find((note) => seriesKey(note.eventTitle) === key)
+    || titled.find((note) => tokenOverlap(note.eventTitle, eventTitle) >= 0.6);
+  if (byTitle) return byTitle;
+  const start = minutesOf(startTime);
+  if (start == null) return null;
+  const daily = /\b(daily|stand ?up|diaria)\b/.test(key);
+  const weekday = weekdayIndex(beforeDate);
+  // A one-off meeting can sit in a weekly's slot, so beyond a daily the note
+  // must also name something of the event ("LSS", "API"), not just share its hour.
+  const distinctive = key.split(" ").filter((token) => token.length >= 3 && !SLOT_GENERIC_WORDS.has(token));
+  const namesEvent = (note) => {
+    const words = new Set(seriesKey(`${note.title} ${note.summary}`).split(" "));
+    return distinctive.some((token) => words.has(token));
+  };
+  const bySlot = earlier.find((note) => !note.eventTitle
+    && note.date >= addDays(beforeDate, -SLOT_LOOKBACK_DAYS)
+    && minutesOf(note.time) != null
+    && Math.abs(minutesOf(note.time) - start) <= SLOT_TOLERANCE_MIN
+    && (daily ? ![0, 6].includes(weekdayIndex(note.date)) : weekdayIndex(note.date) === weekday && namesEvent(note)));
+  return bySlot ? { ...bySlot, bySlot: true } : null;
 }
+
+const SLOT_GENERIC_WORDS = new Set(["sync", "weekly", "meeting", "meetings", "session", "call", "reuniao", "reunion", "the", "and", "for", "with", "team", "equipe", "point", "ponto", "check", "review", "update"]);
 
 function ticketsIn(text) {
   return [...new Set([...String(text || "").matchAll(TICKET_RE)].map((m) => `${m[1]}-${m[2]}`))];
@@ -383,10 +422,15 @@ function actionMeeting(action) {
   return String(action.metadata.source_meeting_id || action.metadata.source_meeting || action.metadata.meeting_id || "");
 }
 
+function namedOwner(action) {
+  const owner = String(action.metadata.owner || "").trim();
+  return owner && !/^(vazio|responsável não mencionado)$/i.test(owner) ? owner : "";
+}
+
 function actionLink(action, root) {
   const rel = path.relative(root, action.file).replace(/\\/g, "/").replace(/\.md$/, "");
-  const owner = String(action.metadata.owner || "").trim();
-  const suffix = isWaiting(action) && owner && !/^(vazio|responsável não mencionado)$/i.test(owner) ? ` — ${owner}` : "";
+  const owner = namedOwner(action);
+  const suffix = isWaiting(action) && owner ? ` — ${owner}` : "";
   const due = dueDate(action);
   return `[[${rel}|${String(action.metadata.title || "").trim()}]]${suffix}${due ? ` (prazo ${shortDate(due)})` : ""}`;
 }
@@ -417,7 +461,7 @@ function prepareAgenda({ date, agenda, notes, actions }) {
   const real = agenda.filter((event) => !isPlaceholderEventTitle(event.title));
   const busy = agenda.filter((event) => isPlaceholderEventTitle(event.title));
   const items = real.map((event) => {
-    const last = lastOfSeries(event.title, notes, date);
+    const last = lastOfSeries(event.title, notes, date, event.start_time);
     const fromLast = last ? actions.filter((a) => isOpen(a) && actionMeeting(a) === last.rel) : [];
     const tickets = ticketsIn(`${event.title} ${event.summary || ""} ${last?.summary || ""}`);
     const ticketActions = tickets.length
@@ -435,6 +479,44 @@ function prepareAgenda({ date, agenda, notes, actions }) {
   return { items, busy };
 }
 
+/**
+ * The preparation for one meeting as plain lines, for the glasses: they render
+ * text only, so no wiki links. Null for a "Busy" block or an untitled event.
+ */
+function meetingRecap({ event, date, notes = [], actions = [] }) {
+  if (!event || !String(event.title || "").trim() || isPlaceholderEventTitle(event.title)) return null;
+  const [item] = prepareAgenda({ date: date || event.date, agenda: [event], notes, actions }).items;
+  if (!item) return null;
+  const plain = (a) => String(a.metadata.title || "").trim().replace(/\.$/, "");
+  const lines = [];
+  if (item.last) {
+    lines.push(`Última vez (${shortDate(item.last.date)}${item.last.bySlot ? ", provável" : ""}): ${item.last.summary || item.last.title}`);
+    for (const decision of item.last.decisions.slice(0, 2)) lines.push(`Decidido: ${decision}`);
+  } else {
+    lines.push("Primeira vez desta série no vault.");
+  }
+  for (const action of item.mine.slice(0, 3)) lines.push(`Sua ação: ${plain(action)}`);
+  for (const action of item.waiting.slice(0, 3)) {
+    const owner = namedOwner(action);
+    lines.push(`Cobrar: ${plain(action)}${owner ? ` — ${owner}` : ""}`);
+  }
+  if (item.tickets.length) lines.push(`Tickets: ${item.tickets.join(", ")}`);
+  return { lastDate: item.last?.date || "", lastRel: item.last?.rel || "", lines };
+}
+
+/** meetingRecap for a calendar event, reading the vault (the provider caches it). */
+function recapForEvent(event, options = {}) {
+  const root = options.root || vaultPath();
+  const date = String(event?.date || "") || parisDate(options.now || Date.now());
+  const notes = options.notes || listMeetingNotes(root, {
+    from: addDays(date, -120),
+    to: date,
+    ...(options.calendarEvents ? { calendar: calendarIndex(options.calendarEvents) } : {}),
+  });
+  const actions = options.actions || listActions({ root, includeInlineTasks: false });
+  return meetingRecap({ event, date, notes, actions });
+}
+
 function buildMorningBrief({ date, agenda = [], notes = [], actions = [], conversations = [], root }) {
   const weekday = WEEKDAYS[weekdayIndex(date)];
   const { items, busy } = prepareAgenda({ date, agenda, notes, actions });
@@ -449,7 +531,7 @@ function buildMorningBrief({ date, agenda = [], notes = [], actions = [], conver
   for (const item of items) {
     out.push(`### ${item.event.start_time || "?"}–${item.event.end_time || "?"} ${item.event.title}`, "");
     if (item.last) {
-      out.push(`- **Última vez (${shortDate(item.last.date)}):** ${meetingLink(item.last)}${item.last.summary ? ` — ${item.last.summary}` : ""}`);
+      out.push(`- **Última vez (${shortDate(item.last.date)}${item.last.bySlot ? ", provável: mesmo horário" : ""}):** ${meetingLink(item.last)}${item.last.summary ? ` — ${item.last.summary}` : ""}`);
       for (const decision of item.last.decisions.slice(0, 3)) out.push(`  - Decidido: ${decision}`);
     } else {
       out.push("- Primeira vez desta série no vault.");
@@ -621,6 +703,102 @@ function buildWeeklyStatus({ date, notes = [], actions = [], conversations = [],
   ].join("\n");
 }
 
+/**
+ * Personal, for the personal weekly: not from a meeting, filed under a real
+ * project, and naming no ticket or work term. Captures still filed under the
+ * import's placeholder project say nothing about which side they belong to.
+ */
+function isPersonalAction(action, terms = WORK_TERMS) {
+  const m = action.metadata || {};
+  if (String(m.source || "") === "meeting") return false;
+  const project = String(m.project || "").trim();
+  if (!project || /^chatgpt import$/i.test(project)) return false;
+  if (ticketsIn(m.title).length) return false;
+  const haystack = compact(`${project} ${m.title || ""}`);
+  return !terms.some((term) => term.length >= 3 && haystack.includes(term));
+}
+
+function workoutLine(session) {
+  const summary = session.summary || {};
+  const parts = [String(session.routineTitle || session.routineId || "Treino").trim()];
+  if (summary.durationMinutes) parts.push(`${summary.durationMinutes} min`);
+  if (summary.sets) parts.push(`${summary.sets} séries`);
+  return `${shortDate(parisDate(session.endedAt || session.startedAt))} ${parts.join(" · ")}`;
+}
+
+function buildPersonalWeekly({ date, conversations = [], actions = [], workouts = [], root }) {
+  const monday = addDays(date, -((weekdayIndex(date) + 6) % 7));
+  const sunday = addDays(monday, 6);
+  const { year, week } = isoWeek(date);
+  const weekKey = `${year}-W${String(week).padStart(2, "0")}`;
+  const inWeek = (value) => value && value >= monday && value <= sunday;
+  const personal = conversations.filter((conv) => !isWorkConversation(conv));
+  const mine = actions.filter((a) => isPersonalAction(a));
+  const done = mine.filter((a) => String(a.metadata.status) === "done" && inWeek(actionDate(a, "completed_at")));
+  const coming = mine
+    .filter((a) => isOpen(a) && dueDate(a) && dueDate(a) <= addDays(sunday, 7))
+    .sort((a, b) => dueDate(a).localeCompare(dueDate(b)));
+  const created = mine.filter((a) => isOpen(a) && inWeek(actionDate(a, "created_at")) && !coming.includes(a));
+  const trained = workouts
+    .filter((s) => String(s.status || "finished") === "finished" && inWeek(parisDate(s.endedAt || s.startedAt || 0)))
+    .sort((a, b) => String(a.endedAt || a.startedAt).localeCompare(String(b.endedAt || b.startedAt)));
+
+  // By the AI project the conversation sits in: the user already sorts their
+  // life into those (family, finances, a person), so that is the grouping.
+  const bySubject = new Map();
+  for (const conv of personal) {
+    const subject = conv.project || "Sem projeto";
+    if (!bySubject.has(subject)) bySubject.set(subject, []);
+    bySubject.get(subject).push(conv);
+  }
+  const subjects = [...bySubject].sort((a, b) => (a[0] === "Sem projeto") - (b[0] === "Sem projeto") || b[1].length - a[1].length);
+  const subjectLines = [];
+  for (const [subject, group] of subjects) {
+    subjectLines.push(`### ${subject} (${group.length})`, "");
+    for (const conv of group) {
+      subjectLines.push(`- [[${conv.rel.replace(/\.md$/, "")}|${conv.title}]]${conv.summary ? ` — ${firstSentences(conv.summary, 1)}` : ""}`);
+      for (const report of conv.selfReports.slice(0, 2)) subjectLines.push(`  - Você disse: “${report.text}”`);
+    }
+    subjectLines.push("");
+  }
+
+  return [
+    frontmatter({ title: `Resumo pessoal ${weekKey}`, type: "personal-weekly", week: weekKey, from: monday, to: sunday, generated_at: new Date().toISOString(), tags: ["resumo-pessoal", "even-brain"] }),
+    `# Resumo pessoal — semana ${week} (${shortDate(monday)} a ${shortDate(sunday)})`,
+    "",
+    `${personal.length} ${personal.length === 1 ? "conversa pessoal" : "conversas pessoais"} · ${trained.length} ${trained.length === 1 ? "treino" : "treinos"} · ${done.length} ${done.length === 1 ? "pendência resolvida" : "pendências resolvidas"} · ${coming.length} com prazo até ${shortDate(addDays(sunday, 7))}.`,
+    "",
+    "## Por assunto",
+    "",
+    ...(subjectLines.length ? subjectLines : ["Nenhuma conversa pessoal capturada nesta semana.", ""]),
+    "## Treinos",
+    "",
+    ...list(trained.map(workoutLine), "Nenhum treino registrado no app nesta semana."),
+    "",
+    "## Resolvido",
+    "",
+    ...list(done.map((a) => actionLink(a, root)), "Nenhuma pendência pessoal marcada como concluída."),
+    "",
+    "## Prazos até a próxima semana",
+    "",
+    ...list(coming.slice(0, 15).map((a) => `[ ] ${actionLink(a, root)}`), "Nenhum prazo pessoal."),
+    "",
+    "## Novas pendências",
+    "",
+    ...list(created.slice(0, 15).map((a) => actionLink(a, root)), "Nenhuma."),
+    "",
+  ].join("\n");
+}
+
+function loadWorkoutSessions(profile = "primary") {
+  try {
+    const history = require("./workout/store").loadHistory(profile);
+    return Array.isArray(history) ? history : [];
+  } catch {
+    return [];
+  }
+}
+
 // ---------------------------------------------------------------------------
 // I/O
 // ---------------------------------------------------------------------------
@@ -667,6 +845,10 @@ function eventAt(calendar, date, time) {
 }
 
 function outputFile(root, kind, date) {
+  if (kind === "personal") {
+    const { year, week } = isoWeek(date);
+    return path.join(root, PERSONAL_DIR, `${year}-W${String(week).padStart(2, "0")}-resumo-pessoal.md`);
+  }
   if (kind === "weekly") {
     const { year, week } = isoWeek(date);
     return path.join(root, OUT_DIR, `${year}-W${String(week).padStart(2, "0")}-status-semanal.md`);
@@ -684,9 +866,13 @@ function parisHour(now) {
  * late when the PC was off at 18:00, so a standup that runs the next morning
  * (or on Saturday) is still about the last workday — never an empty weekend
  * that would overwrite Monday's draft.
+ *
+ * The personal weekly is about the last week that has ended: on Sunday that is
+ * this one, on any other day the one before.
  */
 function defaultDate(kind, now = Date.now()) {
   const today = parisDate(now);
+  if (kind === "personal") return weekdayIndex(today) === 0 ? today : addDays(today, -weekdayIndex(today));
   if (kind !== "standup") return today;
   const weekend = [0, 6].includes(weekdayIndex(today));
   return weekend || parisHour(now) < 12 ? previousWorkday(today) : today;
@@ -698,14 +884,17 @@ function generate(kind, options = {}) {
   const events = options.calendar || loadCalendar();
   const calendar = calendarIndex(events);
   const actions = options.actions || listActions({ root, includeInlineTasks: false });
-  const notes = options.notes || listMeetingNotes(root, { from: addDays(date, kind === "morning" ? -120 : -10), to: date, calendar });
+  const file = outputFile(root, kind, date);
+  if (options.ifMissing && fs.existsSync(file)) return { kind, date, file, markdown: "", skipped: "exists" };
+  const notes = options.notes || (kind === "personal" ? [] : listMeetingNotes(root, { from: addDays(date, kind === "morning" ? -120 : -10), to: date, calendar }));
   // The conversations of the period each brief is about: since the last
   // workday (weekend included) for the morning, the day itself for the
-  // standup, Monday to Friday for the weekly.
+  // standup, Monday to Friday for the weekly, the whole week for personal.
   const monday = addDays(date, -((weekdayIndex(date) + 6) % 7));
   const span = kind === "morning" ? { from: previousWorkday(date), to: addDays(date, -1) }
     : kind === "weekly" ? { from: monday, to: addDays(monday, 4) }
-      : { from: date, to: date };
+      : kind === "personal" ? { from: monday, to: addDays(monday, 6) }
+        : { from: date, to: date };
   const conversations = options.conversations || conversationActivity(root, span);
   if (!options.conversations) loadWorkTerms();
   let markdown;
@@ -716,10 +905,12 @@ function generate(kind, options = {}) {
     markdown = buildStandupDraft({ date, notes, actions, conversations, root });
   } else if (kind === "weekly") {
     markdown = buildWeeklyStatus({ date, notes, actions, conversations, root });
+  } else if (kind === "personal") {
+    const workouts = options.workouts || loadWorkoutSessions(options.workoutProfile);
+    markdown = buildPersonalWeekly({ date, conversations, actions, workouts, root });
   } else {
     throw new Error(`unknown brief: ${kind}`);
   }
-  const file = outputFile(root, kind, date);
   if (options.write !== false) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, markdown, "utf8");
@@ -731,15 +922,15 @@ function runCli(argv) {
   const kind = argv[2];
   const dateIndex = argv.indexOf("--date");
   const date = dateIndex > 0 ? argv[dateIndex + 1] : undefined;
-  if (!["morning", "standup", "weekly"].includes(kind) || (date && !/^\d{4}-\d{2}-\d{2}$/.test(date))) {
-    console.error("Usage: daily_brief.js morning|standup|weekly [--date YYYY-MM-DD] [--print]");
+  if (!["morning", "standup", "weekly", "personal"].includes(kind) || (date && !/^\d{4}-\d{2}-\d{2}$/.test(date))) {
+    console.error("Usage: daily_brief.js morning|standup|weekly|personal [--date YYYY-MM-DD] [--print] [--if-missing]");
     process.exitCode = 2;
     return;
   }
   const print = argv.includes("--print");
-  const result = generate(kind, { date, write: !print });
+  const result = generate(kind, { date, write: !print, ifMissing: argv.includes("--if-missing") && !print });
   if (print) console.log(result.markdown);
-  else console.log(JSON.stringify({ ok: true, kind, date: result.date, file: result.file }));
+  else console.log(JSON.stringify({ ok: true, kind, date: result.date, file: result.file, ...(result.skipped ? { skipped: result.skipped } : {}) }));
 }
 
 if (require.main === module) {
@@ -753,17 +944,21 @@ if (require.main === module) {
 
 module.exports = {
   buildMorningBrief,
+  buildPersonalWeekly,
   buildStandupDraft,
   buildWeeklyStatus,
   conversationActivity,
   defaultDate,
   generate,
+  isPersonalAction,
   lastOfSeries,
   listMeetingNotes,
+  meetingRecap,
   nextWorkday,
   parisDate,
   prepareAgenda,
   readMeetingNote,
+  recapForEvent,
   seriesKey,
   ticketsIn,
 };
