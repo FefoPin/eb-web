@@ -970,6 +970,23 @@ function start() {
 }
 
 if (require.main === module) {
+  // It has died twice leaving nothing in this log: write the reason before
+  // exiting. Started from a Startup-folder window whose output went to nul, a
+  // closed stdout must not be what kills it either.
+  for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
+  process.on("uncaughtException", (error) => {
+    log("error", "capture_server_crashed", { error: error.message, stack: String(error.stack || "").slice(0, 2000) });
+    process.exit(1);
+  });
+  process.on("unhandledRejection", (reason) => {
+    log("error", "capture_unhandled_rejection", { error: reason instanceof Error ? reason.message : String(reason) });
+  });
+  for (const signal of ["SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP"]) {
+    process.on(signal, () => {
+      log("warn", "capture_server_stopping", { signal });
+      process.exit(0);
+    });
+  }
   start();
 }
 

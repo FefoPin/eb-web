@@ -309,10 +309,11 @@ function paginateText(text, { width = WIDE_WIDTH_CHARS, rows = 4 } = {}) {
  * read on its own still says what it is. `1/3` is carried in the status line,
  * not stamped into the body, so it costs no reading room.
  */
-function labelledPages(label, text, { width = WIDE_WIDTH_CHARS, rows = 4 } = {}) {
+function labelledPages(label, text, { width = WIDE_WIDTH_CHARS, rows = 4, gap = true } = {}) {
   const heading = clean(label).toUpperCase();
-  // One row goes to the heading, one to the blank line under it.
-  const body = paginateText(text, { width, rows: Math.max(1, rows - 2) });
+  // One row goes to the heading and, with `gap`, one to the blank line under it.
+  const reserved = gap ? 2 : 1;
+  const body = paginateText(text, { width, rows: Math.max(1, rows - reserved) });
   // A section that spills over repeats its heading — a page read on its own has
   // to say what it is — but NOT its counter. "CONSIDERATION 4/4" on two
   // consecutive pages reads as a counter that has stopped moving, when what
@@ -320,7 +321,7 @@ function labelledPages(label, text, { width = WIDE_WIDTH_CHARS, rows = 4 } = {})
   const continued = heading.replace(/\s+\d+\/\d+$/, "");
   return body.map((page, index) => {
     const shown = index === 0 ? heading : `${continued} (CONT.)`;
-    return { label: heading, text: `${shown}\n\n${page}` };
+    return { label: heading, text: `${shown}${gap ? "\n\n" : "\n"}${page}` };
   });
 }
 
@@ -1264,6 +1265,60 @@ function summaryPeriodLabel(summary, period) {
   return compactDateLabel(summary.date || summary.day);
 }
 
+// 2026-10-29 ("bad to read, sumexamples cut"): every page spent two of its rows
+// on a heading and a blank line and showed 3 lines of text in a body that holds
+// 6, so most sentences broke across a page — one chat came to 113 pages. The
+// heading now takes one row and the text five.
+const SUMMARY_PAGE = Object.freeze({ rows: 6, gap: false });
+const SUMMARY_TEXT_ROWS = SUMMARY_PAGE.rows - 1;
+
+// "In short" is the way in, not a copy of the answers: at most two pages of
+// whole sentences. The full digest summary repeats what the Q/A pages that
+// follow carry in full, and used to fill 8 pages before the first question.
+// Two, not one (2026-10-29): it is the "what happened in this period, and on
+// top of what" view, and the digest now opens with a sentence of context.
+const OVERVIEW_MAX_PAGES = 2;
+function overviewPages(text, width = WIDE_WIDTH_CHARS) {
+  const value = clean(text);
+  if (!value) return [];
+  const pagesFor = (candidate) => paginateText(candidate, { width, rows: SUMMARY_TEXT_ROWS });
+  const fits = (candidate) => pagesFor(candidate).length <= OVERVIEW_MAX_PAGES;
+  const sentences = value.split(SENTENCE_END).map((s) => s.trim()).filter(Boolean);
+  const shown = [];
+  for (const sentence of sentences) {
+    if (!fits([...shown, sentence].join(" "))) break;
+    shown.push(sentence);
+  }
+  let kept = shown.join(" ");
+  // A first sentence longer than the pages: as many whole words as fit.
+  if (!kept) kept = wrapHudLine(value, width).slice(0, SUMMARY_TEXT_ROWS * OVERVIEW_MAX_PAGES).join(" ");
+  // Say there is more; the pages that follow carry it. Make room by dropping a
+  // whole sentence, and only cut words when one sentence is all there is.
+  if (kept.length < value.length) {
+    while (shown.length > 1 && !fits(`${kept} …`)) {
+      shown.pop();
+      kept = shown.join(" ");
+    }
+    while (kept && !fits(`${kept} …`)) kept = kept.replace(/\s*\S+$/, "");
+    kept = `${kept} …`;
+  }
+  return labelledPages("IN SHORT", kept, { width, ...SUMMARY_PAGE });
+}
+
+// Press on a summary page: the next question, or the considerations after the
+// last one. A long chat is dozens of pages; swiping is for reading, Press is
+// for skipping. -1 when there is nothing further to jump to.
+function nextSummarySection(pages, current) {
+  const starts = (index) => index > 0 && pages[index].label !== pages[index - 1].label;
+  for (let index = current + 1; index < pages.length; index += 1) {
+    if (starts(index) && /^Q\b/.test(pages[index].label)) return index;
+  }
+  for (let index = current + 1; index < pages.length; index += 1) {
+    if (starts(index) && /^CONSIDERATION/.test(pages[index].label) && !/^CONSIDERATION/.test(pages[current].label)) return index;
+  }
+  return -1;
+}
+
 // One conversation from a Daily/Weekly summary, paginated for the glasses.
 //
 // EB-Web has always shown Perguntei / Resposta / Considerações. EB-Display used
@@ -1287,15 +1342,15 @@ function summaryTopicPages(topic) {
   if (exchanges.length) {
     const total = exchanges.length;
     const overview = clean(digest.summary);
-    if (total > 1 && overview) pages.push(...labelledPages("In short", overview, { rows: 5 }));
+    if (total > 1) pages.push(...overviewPages(overview));
     exchanges.forEach((item, index) => {
       const n = total > 1 ? ` ${index + 1}/${total}` : "";
-      if (item.question) pages.push(...labelledPages(`Q${n}`, item.question, { rows: 5 }));
-      if (item.answer) pages.push(...labelledPages(`A${n}`, item.answer, { rows: 5 }));
+      if (item.question) pages.push(...labelledPages(`Q${n}`, item.question, SUMMARY_PAGE));
+      if (item.answer) pages.push(...labelledPages(`A${n}`, item.answer, SUMMARY_PAGE));
     });
   } else {
-    if (asked) pages.push(...labelledPages("Asked", asked, { rows: 5 }));
-    if (answered) pages.push(...labelledPages("Answer", answered, { rows: 5 }));
+    if (asked) pages.push(...labelledPages("Asked", asked, SUMMARY_PAGE));
+    if (answered) pages.push(...labelledPages("Answer", answered, SUMMARY_PAGE));
   }
   if (considerations.length) {
     // One consideration per page keeps each one readable and gives the wearer a
@@ -1304,7 +1359,7 @@ function summaryTopicPages(topic) {
       pages.push(...labelledPages(
         considerations.length > 1 ? `Consideration ${index + 1}/${considerations.length}` : "Consideration",
         item,
-        { rows: 5 },
+        SUMMARY_PAGE,
       ));
     });
   }
@@ -1480,7 +1535,10 @@ function renderState(inputState, inputContext = {}) {
     state.semanticPageIndex = clamp(state.semanticPageIndex, 0, pages.length - 1);
     status = `${rec}${trimLine(topic.title || "TOPIC", 34).toUpperCase()} · ${state.semanticPageIndex + 1}/${pages.length}`;
     body = pages[state.semanticPageIndex].text;
-    footer = pages.length > 1 ? "Swipe pages · Double back" : "Double back";
+    const jump = nextSummarySection(pages, state.semanticPageIndex);
+    footer = jump >= 0
+      ? `Swipe pages · Press ${/^Q\b/.test(pages[jump].label) ? "next question" : "considerations"} · Double back`
+      : (pages.length > 1 ? "Swipe pages · Double back" : "Double back");
   } else if (state.route === "search") {
     status = `${rec}SEARCH 2/5 · ${state.searchStatus.toUpperCase()}`;
     // Reading your own words back is the whole point of the listening screen:
@@ -1966,7 +2024,12 @@ function reduceGesture(inputState, gestureInput, inputContext = {}) {
     const project = currentProject(state, context) || {};
     const topics = projectTopics(project);
     const topic = topics[clamp(state.selectedItemIndex, 0, Math.max(0, topics.length - 1))] || {};
-    if (delta) movePage(state, summaryTopicPages(topic).length, delta);
+    const pages = summaryTopicPages(topic);
+    if (delta) movePage(state, pages.length, delta);
+    else if (gesture === "tap") {
+      const at = nextSummarySection(pages, clamp(state.semanticPageIndex, 0, pages.length - 1));
+      if (at >= 0) state.semanticPageIndex = at;
+    }
   } else if (state.route === "search") {
     if (gesture === "tap") {
       if (["idle", "error"].includes(state.searchStatus)) {

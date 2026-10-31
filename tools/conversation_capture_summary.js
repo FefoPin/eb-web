@@ -394,18 +394,28 @@ function attachCachedDigests(summary, options = {}) {
   const store = options.store || digester.loadStore(options.storeFile);
   let withDigest = 0;
   let llm = 0;
+  let stale = 0;
   const window = options.window === undefined ? summaryWindow(summary) : options.window;
   for (const c of conversations) {
     let key = digester.cacheKey(c);
+    let input = null;
     if (window) {
-      try { key = digester.storeKey(c, digester.digestInputFromNote(c, window).signature); } catch { /* fall back to the whole-chat entry */ }
+      try {
+        input = digester.digestInputFromNote(c, window);
+        key = digester.storeKey(c, input.signature);
+      } catch { /* fall back to the whole-chat entry */ }
     }
     const entry = store.digests[key];
+    // Still shown, but due a rebuild with the chat's earlier history.
+    if (entry && input && digester.lacksContext(entry, input)) stale += 1;
     // A conversation that grew since it was digested gets a new content_hash;
     // showing the old digest for it would be quietly wrong, so it counts as
-    // pending instead.
+    // pending instead. A window entry is keyed by exactly the turns it covers,
+    // so it is current by construction, the same rule buildDigest applies;
+    // judging it by the whole chat's hash left it "pending" forever, since a
+    // rebuild reuses it and never rewrites the hash.
     if (!entry) continue;
-    if (c.content_hash && entry.content_hash && entry.content_hash !== c.content_hash) continue;
+    if (!input && c.content_hash && entry.content_hash && entry.content_hash !== c.content_hash) continue;
     if (!entry.asked && !entry.answered) continue;
     c.digest = digestView(entry);
     withDigest += 1;
@@ -421,16 +431,27 @@ function attachCachedDigests(summary, options = {}) {
     withDigest,
     pending: conversations.length - withDigest,
     llm,
+    stale,
   };
   return summary;
 }
 
 // How many conversations in this summary still lack an LLM-grade digest.
-function pendingLlmDigests(summary, storeFile) {
+// A windowed summary is judged by its windowed entries: the whole-chat entry
+// says nothing about whether this stretch was digested.
+function pendingLlmDigests(summary, storeFile, options = {}) {
   const store = digester.loadStore(storeFile);
+  const window = options.window === undefined ? summaryWindow(summary) : options.window;
   return summary.projects
     .flatMap((p) => p.conversations)
     .filter((c) => {
+      if (window) {
+        try {
+          const input = digester.digestInputFromNote(c, window);
+          const entry = store.digests[digester.storeKey(c, input.signature)];
+          return !entry || entry.mode !== "llm" || digester.lacksContext(entry, input);
+        } catch { /* judge by the whole-chat entry */ }
+      }
       const entry = store.digests[digester.cacheKey(c)];
       return !entry || entry.mode !== "llm" || (c.content_hash && entry.content_hash !== c.content_hash);
     }).length;

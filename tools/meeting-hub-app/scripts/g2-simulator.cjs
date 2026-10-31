@@ -235,9 +235,10 @@ async function main() {
   // The exact regression reported on hardware: scrolling while the microphone
   // is active must cancel capture and leave Search immediately.
   await input("down");
-  const workout = await waitForFrame(/route=workout[^]*page=3\/5[^]*6 WORKOUTS/, 15_000);
-  assert.match(workout, /Pull 2/);
-  assert.match(workout, /Legs 2/);
+  // The programme is the user's own and changes (six workouts until 2026-09-21,
+  // a five-day plan since): check that it is listed, not what it contains.
+  const workout = await waitForFrame(/route=workout[^]*page=3\/5[^]*[1-9]\d* WORKOUTS?/, 15_000);
+  assert.doesNotMatch(workout, /0 WORKOUTS|No workouts/i);
   await screenshot("03-workout");
   await input("down");
   await waitForFrame(/route=system[^]*page=4\/5/);
@@ -271,9 +272,16 @@ async function main() {
   const geometry = /layout=focus@(\d+),(\d+),(\d+)x(\d+)/.exec(answered);
   assert.ok(geometry, `no focus geometry in: ${answered}`);
   const [, fx, fy, fw, fh] = geometry.map(Number);
-  const centreX = fx + fw / 2;
+  // Since 07027e86 (2026-08-30) the TEXT is centred, not the box: the box is
+  // rounded up to 32 px and the surplus sits to the right of the ink. Judging
+  // the box centre failed for every long line. Ink width uses the same average
+  // glyph advance (8.5 px) and padding (6 px) as focusBodyLayout.
+  const bodyText = (/body="([^"]*)"/.exec(answered) || [, ""])[1].split("\\n");
+  const longest = bodyText.reduce((max, line) => Math.max(max, line.trim().length), 1);
+  const centreX = fx + (longest * 8.5 + 12) / 2;
   const centreY = fy + fh / 2;
-  assert.ok(Math.abs(centreX - 288) <= 16, `focus block is not horizontally centred: centre x = ${centreX}`);
+  assert.ok(fw >= longest * 10, `focus box ${fw} px clips a ${longest}-character line`);
+  assert.ok(Math.abs(centreX - 288) <= 16, `focus text is not horizontally centred: centre x = ${centreX}`);
   assert.ok(Math.abs(centreY - 144) <= 16, `focus block is not vertically centred: centre y = ${centreY}`);
   assert.ok(fx > 0, `focus container still starts at the left edge (x = ${fx})`);
   await screenshot(`20-${focusTag}-focus`);
@@ -405,7 +413,7 @@ async function main() {
 
   const consoleOutput = await consoleText();
   assert.doesNotMatch(consoleOutput, /\[uncaught\]|\[unhandledrejection\]/i);
-  process.stdout.write("Official Even Hub simulator regression passed: 5/5 carousel, transcript ON/OFF, pause/resume/finish with no zombie, repeatable Search, sumexamples and six workouts.\n");
+  process.stdout.write("Official Even Hub simulator regression passed: 5/5 carousel, transcript ON/OFF, pause/resume/finish with no zombie, repeatable Search, sumexamples and the workout list.\n");
 }
 
 process.once("SIGINT", () => { stopChildren(); process.exit(130); });

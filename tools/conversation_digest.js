@@ -157,7 +157,7 @@ function windowMessages(messages, window) {
   if (!window || !Number.isFinite(window.from)) return { messages: all, approximate: false, total: all.length };
   const to = Number.isFinite(window.to) ? window.to : Infinity;
   if (!all.some((m) => m.ts > 0)) {
-    return { messages: all.slice(-UNTIMED_TAIL), approximate: all.length > UNTIMED_TAIL, total: all.length };
+    return { messages: all.slice(-UNTIMED_TAIL), approximate: all.length > UNTIMED_TAIL, total: all.length, before: all.slice(0, Math.max(0, all.length - UNTIMED_TAIL)) };
   }
   const keep = new Set();
   all.forEach((m, i) => {
@@ -170,7 +170,35 @@ function windowMessages(messages, window) {
   const first = Math.min(...keep);
   if (keep.size && all[first].role !== "user" && first > 0 && all[first - 1].role === "user") keep.add(first - 1);
   const kept = all.filter((_, i) => keep.has(i));
-  return { messages: kept, approximate: false, total: all.length };
+  const start = keep.size ? Math.min(...keep) : all.length;
+  return { messages: kept, approximate: false, total: all.length, before: all.slice(0, start) };
+}
+
+/**
+ * What the chat was about before the window, as background for the model
+ * (2026-10-29): "only the last 24/36 h or week, but with the whole context from
+ * before". A window that opens mid-chat ("and the second option?") cannot be
+ * summarised honestly without it. The opening question says what the chat is
+ * for; the turns right before the window say where it had got to. Bounded, so
+ * a 400-message chat does not cost a 400-message prompt.
+ */
+const CONTEXT_HEAD_CHARS = 800;
+const CONTEXT_TAIL_CHARS = 5000;
+function earlierContext(before) {
+  const turns = (Array.isArray(before) ? before : []).filter((m) => cleanText(m.text));
+  if (!turns.length) return "";
+  const line = (m, max) => `${m.role === "user" ? "PERGUNTA" : "RESPOSTA"}: ${clip(cleanText(m.text), max)}`;
+  const head = turns[0].role === "user" ? line(turns[0], CONTEXT_HEAD_CHARS) : "";
+  const tail = [];
+  let used = 0;
+  for (let i = turns.length - 1; i >= (head ? 1 : 0); i -= 1) {
+    const text = line(turns[i], 1500);
+    if (used + text.length > CONTEXT_TAIL_CHARS) break;
+    tail.unshift(text);
+    used += text.length;
+  }
+  const skipped = turns.length - tail.length - (head ? 1 : 0);
+  return [head, skipped > 0 ? `[… ${skipped} mensagens anteriores omitidas …]` : "", ...tail].filter(Boolean).join("\n\n");
 }
 
 // A stable signature of exactly which turns a window kept, so a digest is
@@ -328,10 +356,12 @@ function parseLlmJson(raw) {
   }
 }
 
-function digestSystemPrompt(language, part, totalParts, period) {
+function digestSystemPrompt(language, part, totalParts, period, hasContext = false) {
   return [
     "Você resume conversas de IA (ChatGPT/Claude) para o segundo cérebro pessoal de quem as teve.",
-    period ? `Você recebe SÓ as mensagens de ${period}. A conversa pode ter começado antes: resuma apenas o que está aqui.` : "",
+    period ? `Você recebe as mensagens de ${period}. A conversa pode ter começado antes: resuma apenas o que aconteceu neste período.` : "",
+    // The earlier turns explain the period; they are not part of it.
+    hasContext ? "- Antes do período vem um CONTEXTO ANTERIOR da mesma conversa. Use-o só para entender do que se trata e a que as perguntas se referem. Não crie exchanges nem considerations a partir dele. A primeira frase do summary situa a pessoa em poucas palavras (ex.: \"Continuando o plano da impressora, você…\")." : "",
     "Responda SOMENTE com um objeto JSON válido, sem markdown, no formato:",
     '{"summary":"...","exchanges":[{"question":"...","answer":"..."}],"considerations":["..."]}',
     "- exchanges: UM item para CADA pergunta ou pedido real da pessoa, na ordem em que aconteceram. Junte ao item anterior os acompanhamentos triviais (\"ok\", \"obrigado\", \"continue\").",
@@ -339,6 +369,9 @@ function digestSystemPrompt(language, part, totalParts, period) {
     "- answer: o que a IA respondeu DE FATO para essa pergunta, completo e concreto: números, nomes, passos, código explicado em palavras, recomendações e conclusões. Não resuma a ponto de perder a resposta; não escreva \"a IA explicou\".",
     "- summary: 2 a 5 frases sobre o que foi discutido NESTES trechos (o período do resumo), não sobre a conversa inteira.",
     "- considerations: ressalvas, riscos, decisões tomadas, próximos passos e o que ficou em aberto (pode ser vazio).",
+    // Read on the glasses by the person who had the conversation: "The user
+    // sought help drafting…" is a report about a stranger.
+    "- Fale com a pessoa na segunda pessoa (\"você pediu…\", em inglês \"you asked…\"), nunca \"o usuário\" / \"the user\". Frases curtas e diretas.",
     `- Escreva em ${language}. Não invente nada que não esteja na conversa.`,
     totalParts > 1 ? `- Esta é a parte ${part} de ${totalParts} de uma conversa longa: inclua só as perguntas desta parte.` : "",
   ].filter(Boolean).join("\n");
@@ -362,10 +395,11 @@ async function llmDigest(input, options = {}) {
   const considerations = [];
   for (let i = 0; i < parts.length; i += 1) {
     const questions = (parts[i].match(/^PERGUNTA:/gm) || []).length;
-    const userPrompt = `Título: ${input.title || "(sem título)"}\nFonte: ${input.provider || ""}\n\nConversa:\n${parts[i]}`;
+    const context = input.earlier ? `CONTEXTO ANTERIOR (não resuma):\n${input.earlier}\n\n` : "";
+    const userPrompt = `Título: ${input.title || "(sem título)"}\nFonte: ${input.provider || ""}\n\n${context}${context ? "Conversa no período:" : "Conversa:"}\n${parts[i]}`;
     let raw;
     try {
-      raw = await vault.generateText(digestSystemPrompt(language, i + 1, parts.length, input.period), userPrompt, {
+      raw = await vault.generateText(digestSystemPrompt(language, i + 1, parts.length, input.period, Boolean(input.earlier)), userPrompt, {
         // Enough room for every question to get a real answer.
         maxTokens: options.maxTokens || Math.min(8000, 600 + 600 * Math.max(1, questions)),
         temperature: 0.2,
@@ -451,10 +485,16 @@ function storeKey(note, signature) {
   return signature ? `${cacheKey(note)}#${signature}` : cacheKey(note);
 }
 
-function cachedDigest(store, note, signature = null) {
+// A window digest written before the earlier history was given to the model
+// (2026-10-29) read a mid-chat stretch blind; it is rebuilt once with context.
+function lacksContext(entry, input) {
+  return Boolean(input && input.earlier) && entry.mode === "llm" && !entry.with_context;
+}
+
+function cachedDigest(store, note, signature = null, input = null) {
   const entry = store.digests[storeKey(note, signature)];
   // A windowed entry is keyed by exactly the turns it covers: always current.
-  if (entry && signature) return Number(entry.version || 1) >= DIGEST_VERSION && !(entry.mode === "llm" && !entry.uncapped && hitOldCaps(entry)) ? entry : null;
+  if (entry && signature) return Number(entry.version || 1) >= DIGEST_VERSION && !(entry.mode === "llm" && !entry.uncapped && hitOldCaps(entry)) && !lacksContext(entry, input) ? entry : null;
   if (!entry) return null;
   // A conversation that grew gets a new content_hash => the digest is stale.
   if (note.content_hash && entry.content_hash && entry.content_hash !== note.content_hash) return null;
@@ -487,6 +527,7 @@ function digestInputFromNote(note, window = null) {
     approximate: scoped.approximate,
     totalMessages: scoped.total,
     period: window && window.label ? window.label : "",
+    earlier: earlierContext(scoped.before),
     signature: windowSignature(scoped.messages),
     decisions: note.decisions && note.decisions.length ? note.decisions : sectionBullets(body, "Decisoes candidatas"),
     commitments: sectionBullets(body, "Compromissos candidatos"),
@@ -502,9 +543,12 @@ async function buildDigest(note, options = {}) {
   const store = options.store || loadStore(options.storeFile);
   const input = digestInputFromNote(note, options.window || null);
   const signature = options.window ? input.signature : null;
-  const cached = options.refresh ? null : cachedDigest(store, note, signature);
+  const cached = options.refresh ? null : cachedDigest(store, note, signature, input);
   // A cached extractive digest is upgraded once the LLM becomes reachable again.
   if (cached && (cached.mode === "llm" || options.useLlm === false)) return cached;
+  // Offline, a digest that only lacks the earlier context still beats extraction.
+  const previous = signature ? store.digests[storeKey(note, signature)] : null;
+  if (options.useLlm === false && previous && lacksContext(previous, input)) return previous;
 
   let digest = null;
   if (options.useLlm !== false && input.messages.length) {
@@ -512,6 +556,9 @@ async function buildDigest(note, options = {}) {
   }
   if (!digest) digest = extractiveDigest(input);
   if (!digest.asked && !digest.answered && cached) return cached;
+  // The LLM was unreachable: keep the blind LLM digest rather than replace it
+  // with extraction; it is retried with context on the next run.
+  if (digest.mode !== "llm" && previous && previous.mode === "llm") return previous;
 
   const entry = {
     ...digest,
@@ -524,7 +571,7 @@ async function buildDigest(note, options = {}) {
     content_hash: note.content_hash || "",
     output_file: note.output_file,
     generated_at: new Date().toISOString(),
-    ...(signature ? { window_signature: signature, window_messages: input.messages.length, total_messages: input.totalMessages, approximate: input.approximate } : {}),
+    ...(signature ? { window_signature: signature, window_messages: input.messages.length, total_messages: input.totalMessages, approximate: input.approximate, with_context: digest.mode === "llm" && Boolean(input.earlier) } : {}),
   };
   store.digests[storeKey(note, signature)] = entry;
   if (!options.deferSave) {
@@ -588,6 +635,8 @@ module.exports = {
   storeKey,
   windowMessages,
   windowSignature,
+  earlierContext,
+  lacksContext,
   cleanText,
   clip,
   DIGEST_VERSION,

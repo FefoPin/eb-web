@@ -30,7 +30,7 @@ const DEFAULT_MEETING_RELAY_STATUS_URL = 'https://even-g2-meeting-relay.example.
 const DEFAULT_MOBILE_MEETING_WS_URL =
   (import.meta as any).env?.VITE_MOBILE_MEETING_WS_URL ||
   'wss://even-brain-mobile-meetings.example.workers.dev/v1/mobile-meeting/stream'
-const APP_VERSION = '0.12.16'
+const APP_VERSION = '0.12.18'
 const SEARCH_SOURCE_ORDER = [
   '1. Dados diretos: pessoas, treinos e calendario',
   '2. Reuniao atual ou recente',

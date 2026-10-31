@@ -867,7 +867,37 @@ function conversationSummaryCached() {
     value = { day: { total: 0, projects: [] }, week: { total: 0, projects: [] }, error: safeError(error) };
   }
   conversationSummaryCache = { at: now, value };
+  try { nudgePendingDigests(value); } catch { /* a nudge never fails a read */ }
   return value;
+}
+
+// The glasses and the phone only read digests; the capture server writes them,
+// and only when EB-Web opened that summary. A chat read only on the glasses
+// stayed "SUMMARY PENDING" until the evening routine. A pending digest seen
+// here asks the capture server for it (its job skips what is already cached),
+// at most every 15 minutes per period; the next summary refresh shows it.
+const DIGEST_NUDGE_MS = 15 * 60_000;
+const digestNudgedAt = { day: 0, week: 0 };
+function nudgePendingDigests(value) {
+  for (const period of ["day", "week"]) {
+    // Stale: shown, but written without the chat's earlier history.
+    const coverage = value?.[period]?.digest_coverage;
+    const pending = Number(coverage?.pending || 0) + Number(coverage?.stale || 0);
+    if (!pending || Date.now() - digestNudgedAt[period] < DIGEST_NUDGE_MS) continue;
+    let token = "";
+    try { token = configService.getSecret("capture.shared_token") || ""; } catch { /* capture not set up */ }
+    if (!token) continue;
+    digestNudgedAt[period] = Date.now();
+    const request = http.get({
+      host: "127.0.0.1",
+      port: 4025,
+      path: `/v1/capture/summary?period=${period}`,
+      headers: { "x-even-capture-token": token },
+      timeout: 20_000,
+    }, (response) => response.resume());
+    request.on("timeout", () => request.destroy());
+    request.on("error", () => { /* capture server down: the capture watchdog restarts it */ });
+  }
 }
 
 function loadWorkoutSnapshot(profile = "primary") {
@@ -11079,6 +11109,23 @@ if (require.main === module) {
       // Sync. /sync is incremental after the first cursor and refreshes at most
       // once every five minutes; the manager coalesces overlapping requests.
       startTodoistAutoRefresh({ timeoutMs: 12000 });
+      // The capture server is started once per login and died silently twice,
+      // for days each time. Only the personal install owns it (the EB-Web test
+      // copy and the VM must not start one on its port).
+      if (process.env.EB_INSTANCE_KIND === "personal" && process.env.EVEN_CAPTURE_WATCHDOG !== "0") {
+        try {
+          const capture = configService.get("integrations.capture", {}) || {};
+          require("./conversation_capture_watchdog").createCaptureWatchdog({
+            host: capture.host || "127.0.0.1",
+            port: Number(capture.port) || 4025,
+            scriptPath: path.join(__dirname, "conversation_capture_server.js"),
+            cwd: path.join(__dirname, ".."),
+            logDir: path.join(__dirname, "..", "99_Config", "logs"),
+          }).start();
+        } catch (error) {
+          console.error("[capture-watchdog]", error.message);
+        }
+      }
       // Keep the vault search index warm in a worker thread. Previously the first
       // (or first post-TTL) search rebuilt it on the main thread, ~15s of blocking
       // fs work on a OneDrive-backed vault — the app looked frozen, and searches
