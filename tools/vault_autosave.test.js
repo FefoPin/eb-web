@@ -131,3 +131,21 @@ test("the scheduler reports being stuck once, and a commit clears it", async () 
     scheduler.stop();
   }
 });
+
+test("a file rewritten between status and add is never left staged (the 2026-11 stall)", async () => {
+  const { root, git } = repo();
+  const cfg = path.join(root, "PersonalCommandCenter", "99_Config");
+  fs.mkdirSync(cfg, { recursive: true });
+  fs.writeFileSync(path.join(cfg, "meetings.json"), "{\"v\":1}\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "seed");
+  fs.writeFileSync(path.join(root, "20_Trabalho", "Reunioes", "m.md"), "---\ntitle: M\n---\n");
+  // The provider rewrites meetings.json after autosave listed the changes.
+  const result = await autosave({ root, reason: "meeting", beforeAdd: () => fs.writeFileSync(path.join(cfg, "meetings.json"), "{\"v\":2}\n") });
+  assert.equal(result.committed, true);
+  assert.equal(git("diff", "--cached", "--name-only").trim(), "", "nothing may stay staged");
+  assert.match(git("status", "--porcelain"), /meetings\.json/, "the late change waits, unstaged, for the next run");
+  const next = await autosave({ root, reason: "timer" });
+  assert.equal(next.committed, true, JSON.stringify(next));
+  assert.equal(git("status", "--porcelain").trim(), "");
+});

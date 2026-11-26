@@ -130,14 +130,26 @@ async function autosave(options = {}) {
   if (!changes.length) return { ok: true, committed: false, files: 0 };
   if (options.dryRun) return { ok: true, committed: false, dryRun: true, files: changes.length, message: buildMessage(changes, root, reason) };
 
+  // Test seam: the provider rewrites files (meetings.json) at any moment, so a
+  // file can change between the status above and the add below.
+  if (typeof options.beforeAdd === "function") await options.beforeAdd();
   const add = await git(["add", "-A", "--", ...present], root);
-  if (add.code !== 0) return { ok: false, error: add.stderr.trim() || "git add failed" };
+  // Whatever we staged and did not commit must not stay staged. The index was
+  // empty when we started (checked above), so everything staged under the
+  // content paths now is ours. Found 2026-11-26: a meetings.json rewritten
+  // between `status` and `add` was staged by the folder-wide add, but its
+  // folder was not in the commit pathspec — it stayed staged, and every later
+  // run skipped with "index_has_staged_changes". No autosave from 2026-11-20
+  // to 2026-11-26 (and 2026-10-06 → 10-28 the same way).
+  const unstageLeftovers = () => git(["reset", "-q", "--", ...present], root);
+  if (add.code !== 0) { await unstageLeftovers(); return { ok: false, error: add.stderr.trim() || "git add failed" }; }
   const message = buildMessage(changes, root, reason);
   // Pathspec commit: only the content folders that changed, whatever else a
   // human has staged. (A folder git knows nothing about — empty, or wholly
   // ignored — would make the pathspec fail, so only changed ones are named.)
   const touched = [...new Set(changes.map((c) => c.file.split("/")[0]))];
   const commit = await git(["commit", "--quiet", "-m", message, "--", ...touched], root);
+  await unstageLeftovers();
   if (commit.code !== 0) {
     if (/nothing (added )?to commit|no changes added/i.test(commit.stdout + commit.stderr)) return { ok: true, committed: false, files: 0 };
     return { ok: false, error: (commit.stderr || commit.stdout).trim() };
