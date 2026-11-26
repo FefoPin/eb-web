@@ -73,6 +73,13 @@ em baixo, o Copilot sugere uma prioridade e uma pergunta para definir o respons�
 - Recuperação de interrupções e alternância entre provedores configurados,
   conforme a disponibilidade. Falhas de rede, limites ou falta de créditos
   ainda podem impedir o funcionamento.
+- **Mini janela** (**⧉ Mini window**): só a transcrição e as dicas do
+  Copilot numa janela pequena que fica **por cima** da chamada — dá para a
+  pôr em cima do vídeo de quem está a falar. No Chrome e no Edge abre como
+  Picture-in-Picture (sempre visível); noutros navegadores, como janela
+  pop-up. Tem tamanho de letra (A−/A+), dicas acima ou ao lado da
+  transcrição, divisória arrastável e o botão **Answer**. Também abre
+  diretamente em `/v1/meeting/mini`.
 
 No exemplo acima, o Copilot ajuda a transformar a conversa numa decisão prática.
 Podes copiar a resposta, pedir outra sugestão ou criar uma ação a partir dela.
@@ -83,10 +90,29 @@ Podes copiar a resposta, pedir outra sugestão ou criar uma ação a partir dela
 - Pós-processamento com IA para resumo, decisões e ações, quando o provedor
   estiver configurado e houver transcrição suficiente.
 - Pesquisar sessões pelo título em **History**.
+- **👁 Ver** abre a reunião no próprio navegador, sem descarregar: o bloco
+  completo do Even Brain (resumo, ações, decisões, riscos, próximos passos,
+  rascunho de follow-up), com abas para a transcrição e a tradução, e botões
+  para copiar ou descarregar em TXT/PDF.
 - Descarregar a reunião completa em texto ou PDF, o resumo ou a tradução,
   quando esses conteúdos existirem.
 - Consultar, copiar ou descarregar o diagnóstico da conversa.
 - Encontrar o conteúdo guardado através da pesquisa do conhecimento local.
+
+### Só reuniões (instalação simples)
+
+Para quem só quer transcrição e dicas, sem o resto do EB-Web:
+
+```bash
+npm run start:meetings
+```
+
+A escolha fica guardada. O menu mostra apenas **Reuniões** e **Sistema**
+(onde se põem as chaves), o endereço principal abre logo o assistente de
+reunião, o estado do sistema só mostra o que interessa às reuniões, e os
+serviços de fundo das outras áreas (Todoist, Saúde, captura de conversas)
+não arrancam. Para voltar a ter tudo: `npm run start:full`. Nada se perde
+ao trocar — é a mesma instalação.
 
 ## Os três modos
 

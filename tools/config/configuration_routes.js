@@ -100,7 +100,9 @@ async function handleConfigurationRoute({ req, res, url, configService, doctor =
       return true;
     }
     if (req.method === "GET" && url.pathname === "/v1/config/public") {
-      writeJson(req, res, 200, { ok: true, ...configService.publicConfig(), secretsIncluded: false });
+      // `edition` is resolved (environment first, then the saved choice), so
+      // the cockpit shows exactly what the provider is running.
+      writeJson(req, res, 200, { ok: true, ...configService.publicConfig(), edition: require("../edition").resolveEdition(configService), secretsIncluded: false });
       return true;
     }
     if ((req.method === "PUT" || req.method === "POST") && url.pathname === "/v1/config/settings") {

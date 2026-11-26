@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Even Brain · Saúde</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Even Brain cockpit tokens (the cockpit is dark-only). Series colours were
+   validated with the dataviz palette checker on --surface #0d1411. */
+:root {
+  --bg: #07100b; --surface: #0d1411; --surface-2: #111a15; --line: rgba(255,255,255,.08);
+  --ink: #e6ece8; --ink-2: #a8b3ad; --muted: #6f7d76;
+  --accent: #27e08a; --series: #27e08a;
+  --deep: #3987e5; --core: #199e70; --rem: #9085e9; --awake: #c98500;
+  --warn: #fab219; --good: #0ca30c;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 'IBM Plex Sans', system-ui, sans-serif; }
+main { max-width: 1240px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font: 600 10.5px 'IBM Plex Mono', monospace; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+.top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between; }
+.sub { color: var(--ink-2); font-size: 12.5px; }
+.controls { display: flex; gap: 6px; flex-wrap: wrap; }
+button { font: 600 12px 'IBM Plex Sans', sans-serif; color: var(--ink); background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+button[aria-pressed="true"], button.primary { background: var(--accent); color: #04130c; border-color: var(--accent); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px; min-width: 0; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.kpi .label { font: 500 10px 'IBM Plex Mono', monospace; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.kpi .value { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.kpi .value small { font-size: 12px; color: var(--ink-2); font-weight: 500; }
+.kpi .detail { color: var(--ink-2); font-size: 12px; }
+.delta-up { color: var(--warn); } .delta-good { color: var(--accent); }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 14px; }
+@media (max-width: 520px) { .grid2 { grid-template-columns: 1fr; } }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; height: 190px; overflow: visible; }
+.chart .axis text { fill: var(--muted); font: 10px 'IBM Plex Mono', monospace; }
+.chart .grid line { stroke: var(--line); }
+.tooltip { position: absolute; pointer-events: none; background: #18221d; border: 1px solid rgba(255,255,255,.14); border-radius: 8px; padding: 7px 9px; font-size: 12px; color: var(--ink); white-space: nowrap; transform: translate(-50%, calc(-100% - 10px)); opacity: 0; transition: opacity .08s; z-index: 5; }
+.tooltip b { font-variant-numeric: tabular-nums; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); margin-top: 6px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+.insights { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+.insights li { border-left: 3px solid var(--accent); background: var(--surface); border-radius: 0 10px 10px 0; padding: 9px 12px; }
+.insights li.warn { border-left-color: var(--warn); }
+.insights li::before { content: attr(data-tag); display: block; font: 600 9.5px 'IBM Plex Mono', monospace; letter-spacing: .1em; color: var(--muted); }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font: 500 10px 'IBM Plex Mono', monospace; letter-spacing: .08em; text-transform: uppercase; }
+td.num, th.num { text-align: right; }
+.heat { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 12px); gap: 3px; overflow-x: auto; padding-bottom: 4px; }
+.heat span { width: 12px; height: 12px; border-radius: 3px; background: var(--surface-2); }
+.empty { text-align: left; max-width: 720px; }
+.empty ol { line-height: 1.7; padding-left: 20px; }
+code { font: 12px 'IBM Plex Mono', monospace; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; word-break: break-all; }
+.status { font-size: 12.5px; color: var(--ink-2); }
+details summary { cursor: pointer; color: var(--accent); }
+.privacy { font-size: 11.5px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <div>
+      <h1>Saúde</h1>
+      <div class="sub" id="coverage">Carregando…</div>
+    </div>
+    <div class="controls" role="group" aria-label="Período">
+      <button data-range="30">30 dias</button>
+      <button data-range="90" aria-pressed="true">90 dias</button>
+      <button data-range="365">1 ano</button>
+      <button data-range="730">2 anos</button>
+      <button id="importNow" title="Importar arquivos da pasta de entrada">Importar</button>
+    </div>
+  </div>
+  <div class="status" id="importStatus" aria-live="polite"></div>
+  <div id="content"></div>
+  <div class="privacy">Os dados de saúde ficam numa pasta local deste PC, fora do OneDrive e do Git, e não são enviados a nenhum serviço de IA.</div>
+</main>
+<div class="tooltip" id="tip" role="status"></div>
+<script>
+(() => {
+  const $ = (sel) => document.querySelector(sel);
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const hm = (m) => (m === null || m === undefined || !isFinite(m)) ? '—' : `${Math.floor(Math.round(m) / 60)}h${String(Math.round(m) % 60).padStart(2, '0')}`;
+  const num = (v, d = 0) => (v === null || v === undefined || !isFinite(v)) ? '—' : Number(v).toLocaleString('pt-BR', { maximumFractionDigits: d, minimumFractionDigits: d });
+  const DOW = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+  const MON = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+  const parse = (d) => { const [y, m, dd] = d.split('-').map(Number); return new Date(Date.UTC(y, m - 1, dd)); };
+  const dayLabel = (d) => { const t = parse(d); return `${DOW[t.getUTCDay()]} ${t.getUTCDate()} ${MON[t.getUTCMonth()]}`; };
+  const shortDate = (d) => { const t = parse(d); return `${t.getUTCDate()} ${MON[t.getUTCMonth()]}`; };
+  const tip = $('#tip');
+  let range = 90;
+  try { range = Number(localStorage.getItem('ebHealthRange')) || 90; } catch {}
+  let summary = null, series = null;
+
+  async function load() {
+    try {
+      const [s, r] = await Promise.all([
+        fetch('/v1/health/summary', { cache: 'no-store' }).then((x) => x.json()),
+        fetch('/v1/health/series?days=730', { cache: 'no-store' }).then((x) => x.json()),
+      ]);
+      summary = s; series = r;
+      render();
+      if (s.import && s.import.running) setTimeout(load, 5000);
+    } catch (error) {
+      $('#content').innerHTML = `<div class="card">O serviço do Even Brain não respondeu: ${esc(error.message)}</div>`;
+    }
+  }
+
+  function rowsInRange() {
+    if (!series) return [];
+    const f = series.fields;
+    const cutoff = new Date(Date.now() - (range - 1) * 864e5).toISOString().slice(0, 10);
+    return series.rows.filter((r) => r[0] >= cutoff).map((r) => Object.fromEntries(f.map((k, i) => [k, r[i]])));
+  }
+  // Past ~4 months a bar per day is noise: switch to one mark per week.
+  function bucket(rows, key) {
+    if (range <= 120) return rows.map((r) => ({ label: dayLabel(r.date), date: r.date, value: r[key], row: r }));
+    const weeks = new Map();
+    for (const r of rows) {
+      const t = parse(r.date); const monday = new Date(t); monday.setUTCDate(t.getUTCDate() - ((t.getUTCDay() + 6) % 7));
+      const k = monday.toISOString().slice(0, 10);
+      if (!weeks.has(k)) weeks.set(k, []);
+      if (r[key] !== null && r[key] !== undefined) weeks.get(k).push(r[key]);
+    }
+    return [...weeks.entries()].map(([k, vs]) => ({ label: `semana de ${shortDate(k)}`, date: k, value: vs.length ? vs.reduce((a, b) => a + b, 0) / vs.length : null, n: vs.length }));
+  }
+
+  // One measure per chart, one y-axis, zero-based for bars.
+  function chart(host, points, { kind = 'bar', fmt = (v) => num(v), zero = kind === 'bar', unit = '', ref = null, color = 'var(--series)' } = {}) {
+    const W = Math.max(280, host.clientWidth || 600), H = 190, L = 38, R = 8, T = 10, B = 22;
+    const vals = points.map((p) => p.value).filter((v) => v !== null && v !== undefined && isFinite(v));
+    if (!vals.length) { host.innerHTML = '<div class="sub">Sem dados neste período.</div>'; return; }
+    let min = zero ? 0 : Math.min(...vals), max = Math.max(...vals, ref ?? -Infinity);
+    if (!zero) { const pad = (max - min) * 0.15 || 1; min -= pad; max += pad; }
+    if (max === min) max = min + 1;
+    const x = (i) => L + (points.length === 1 ? (W - L - R) / 2 : (i / (points.length - 1)) * (W - L - R));
+    const y = (v) => T + (1 - (v - min) / (max - min)) * (H - T - B);
+    const ticks = 4; let g = '', axis = '';
+    for (let i = 0; i <= ticks; i += 1) {
+      const v = min + ((max - min) * i) / ticks; const yy = y(v);
+      g += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/>`;
+      axis += `<text x="${L - 6}" y="${yy + 3}" text-anchor="end">${esc(fmt(v))}</text>`;
+    }
+    const labelEvery = Math.ceil(points.length / 6);
+    points.forEach((p, i) => { if (i % labelEvery === 0) axis += `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${esc(shortDate(p.date))}</text>`; });
+    let marks = '';
+    if (kind === 'bar') {
+      const step = (W - L - R) / Math.max(1, points.length);
+      const bw = Math.max(1.5, Math.min(22, step - 2));
+      points.forEach((p, i) => {
+        if (p.value === null || p.value === undefined) return;
+        const cx = L + step * (i + 0.5), top = y(p.value), base = y(0), h = Math.max(1, base - top), r = Math.min(4, bw / 2, h);
+        // Rounded data end, square baseline.
+        marks += `<path d="M${cx - bw / 2},${base} V${top + r} Q${cx - bw / 2},${top} ${cx - bw / 2 + r},${top} H${cx + bw / 2 - r} Q${cx + bw / 2},${top} ${cx + bw / 2},${top + r} V${base} Z" fill="${color}"/>`;
+      });
+      host._x = (i) => L + step * (i + 0.5);
+    } else {
+      let d = '';
+      points.forEach((p, i) => { if (p.value === null || p.value === undefined) return; d += `${d ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.value).toFixed(1)}`; });
+      marks = `<path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+      host._x = x;
+    }
+    const refLine = ref !== null && isFinite(ref) ? `<line x1="${L}" x2="${W - R}" y1="${y(ref)}" y2="${y(ref)}" stroke="var(--ink-2)" stroke-dasharray="4 4" stroke-width="1"/><text x="${W - R}" y="${y(ref) - 4}" text-anchor="end" fill="var(--ink-2)" font-size="10" font-family="IBM Plex Mono">média 90d</text>` : '';
+    host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img"><g class="grid">${g}</g><g class="axis">${axis}</g>${refLine}${marks}<line class="cross" y1="${T}" y2="${H - B}" stroke="var(--ink-2)" stroke-width="1" opacity="0"/><rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/></svg>`;
+    const svg = host.querySelector('svg'), cross = host.querySelector('.cross');
+    const near = (evt) => {
+      const box = svg.getBoundingClientRect(); const px = ((evt.clientX - box.left) / box.width) * W;
+      let best = 0, dist = Infinity;
+      points.forEach((p, i) => { const dd = Math.abs(host._x(i) - px); if (dd < dist) { dist = dd; best = i; } });
+      return best;
+    };
+    svg.addEventListener('pointermove', (evt) => {
+      const i = near(evt), p = points[i]; if (!p) return;
+      cross.setAttribute('x1', host._x(i)); cross.setAttribute('x2', host._x(i)); cross.setAttribute('opacity', '.5');
+      const box = host.getBoundingClientRect();
+      tip.innerHTML = `${esc(p.label)}<br><b>${esc(p.value === null || p.value === undefined ? '—' : fmt(p.value))}${esc(unit)}</b>${p.extra ? `<br>${p.extra}` : ''}`;
+      tip.style.left = `${box.left + window.scrollX + (host._x(i) / W) * box.width}px`;
+      tip.style.top = `${box.top + window.scrollY + 8}px`;
+      tip.style.opacity = '1';
+    });
+    svg.addEventListener('pointerleave', () => { tip.style.opacity = '0'; cross.setAttribute('opacity', '0'); });
+  }
+
+  function stagesChart(host, rows) {
+    const nights = rows.filter((r) => r.sleep_min).slice(-30);
+    const staged = nights.filter((r) => (r.deep_min || 0) + (r.rem_min || 0) + (r.core_min || 0) > 0);
+    if (!staged.length) { host.innerHTML = '<div class="sub">O relógio não registrou fases do sono neste período.</div>'; return; }
+    const W = Math.max(280, host.clientWidth || 600), H = 190, L = 38, R = 8, T = 10, B = 22;
+    const max = Math.max(...staged.map((r) => (r.deep_min || 0) + (r.core_min || 0) + (r.rem_min || 0) + (r.awake_min || 0)));
+    const step = (W - L - R) / staged.length, bw = Math.max(3, Math.min(20, step - 2));
+    const y = (v) => T + (1 - v / max) * (H - T - B);
+    let marks = '', axis = '';
+    for (let h = 0; h <= max; h += 120) axis += `<text x="${L - 6}" y="${y(h) + 3}" text-anchor="end">${h / 60}h</text><line x1="${L}" x2="${W - R}" y1="${y(h)}" y2="${y(h)}" stroke="var(--line)"/>`;
+    staged.forEach((r, i) => {
+      let acc = 0; const cx = L + step * (i + 0.5);
+      for (const [k, c] of [['deep_min', 'var(--deep)'], ['core_min', 'var(--core)'], ['rem_min', 'var(--rem)'], ['awake_min', 'var(--awake)']]) {
+        const v = r[k] || 0; if (!v) continue;
+        const top = y(acc + v), bottom = y(acc);
+        // 2px surface gap between stacked segments.
+        marks += `<rect x="${cx - bw / 2}" y="${top}" width="${bw}" height="${Math.max(0.5, bottom - top - 2)}" fill="${c}" rx="1.5"/>`;
+        acc += v;
+      }
+      if (i % Math.ceil(staged.length / 6) === 0) axis += `<text x="${cx}" y="${H - 6}" text-anchor="middle">${esc(shortDate(r.date))}</text>`;
+    });
+    host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Fases do sono por noite"><g class="axis">${axis}</g>${marks}<rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/></svg>
+      <div class="legend"><span><i style="background:var(--deep)"></i>Profundo</span><span><i style="background:var(--core)"></i>Leve</span><span><i style="background:var(--rem)"></i>REM</span><span><i style="background:var(--awake)"></i>Acordado</span></div>`;
+    const svg = host.querySelector('svg');
+    svg.addEventListener('pointermove', (evt) => {
+      const box = svg.getBoundingClientRect(); const i = Math.max(0, Math.min(staged.length - 1, Math.floor((((evt.clientX - box.left) / box.width) * W - L) / step)));
+      const r = staged[i]; const hb = host.getBoundingClientRect();
+      tip.innerHTML = `${esc(dayLabel(r.date))}<br>Profundo <b>${hm(r.deep_min)}</b> · Leve <b>${hm(r.core_min)}</b><br>REM <b>${hm(r.rem_min)}</b> · Acordado <b>${hm(r.awake_min)}</b>`;
+      tip.style.left = `${hb.left + window.scrollX + ((L + step * (i + 0.5)) / W) * hb.width}px`; tip.style.top = `${hb.top + window.scrollY + 8}px`; tip.style.opacity = '1';
+    });
+    svg.addEventListener('pointerleave', () => { tip.style.opacity = '0'; });
+  }
+
+  function heatmap(host, workouts) {
+    const days = Math.min(range, 371);
+    const today = new Date(); today.setUTCHours(0, 0, 0, 0);
+    const start = new Date(today.getTime() - (days - 1) * 864e5);
+    start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
+    const minutes = {};
+    for (const w of workouts) minutes[w.date] = (minutes[w.date] || 0) + (w.duration_min || 0);
+    let html = '';
+    for (let t = start.getTime(); t <= today.getTime(); t += 864e5) {
+      const d = new Date(t).toISOString().slice(0, 10); const m = minutes[d] || 0;
+      // Sequential: one hue, more minutes = more ink.
+      const alpha = m ? Math.min(1, 0.3 + m / 120) : 0;
+      html += `<span title="${esc(dayLabel(d))}: ${m ? `${Math.round(m)} min de treino` : 'sem treino'}" style="${m ? `background:rgba(39,224,138,${alpha.toFixed(2)})` : ''}"></span>`;
+    }
+    host.innerHTML = `<div class="heat" role="img" aria-label="Treinos por dia">${html}</div><div class="legend"><span>Cada quadrado é um dia (seg→dom); mais verde = mais minutos de treino.</span></div>`;
+  }
+
+  function render() {
+    const s = summary || {};
+    const cov = s.coverage || {};
+    $('#coverage').textContent = cov.days ? `${cov.first_day} → ${cov.last_day} · ${num(cov.days)} dias · ${num(cov.workouts)} treinos${cov.last_import_at ? ` · última importação ${new Date(cov.last_import_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}` : ''}` : 'Nenhum dado importado ainda';
+    const job = s.import || {};
+    $('#importStatus').innerHTML = job.running ? `Importando <b>${esc(job.file)}</b>${job.progress_mb ? ` · ${job.progress_mb} MB lidos` : ''}…` : (job.last && job.last.ok === false ? `A última importação falhou (${esc(job.last.file)}): ${esc(job.last.error)}` : (job.last && job.last.ok ? `Última importação: ${esc(job.last.file)} · ${num(job.last.days)} dias · ${num(job.last.workouts)} treinos` : ''));
+    document.querySelectorAll('[data-range]').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.range) === range)));
+    if (!cov.days && !(s.workouts && s.workouts.recent && s.workouts.recent.length)) {
+      $('#content').innerHTML = `<div class="card empty"><h2>Como trazer os seus dados do iPhone</h2><ol>
+        <li>No iPhone: app <b>Saúde</b> → sua foto → <b>Exportar Todos os Dados de Saúde</b> → Exportar.</li>
+        <li>No app Even Brain do celular, aba <b>Health</b> → <b>Enviar export.zip</b> (vai direto para este PC), ou salve o arquivo em <code>OneDrive/Documents/Even G2/PersonalCommandCenter/07_Health/inbox</code>.</li>
+        <li>A importação começa sozinha (até 10 min) — ou clique em <b>Importar</b> acima.</li>
+        <li>Para atualizar todo dia: app <b>Health Auto Export</b> → Automations → REST API → <code>${esc(location.origin)}/v1/health/ingest</code> pelo relay do Even Brain, JSON, “Summarize data”.</li></ol></div>`;
+      return;
+    }
+    const a = s.averages || {}, n = s.last_night || {}, b = s.body || {}, w = s.workouts || {};
+    const diff = (x, y, unit, goodWhenLower) => {
+      if (!isFinite(x) || !isFinite(y) || Math.round(x - y) === 0) return '';
+      const up = x > y; const cls = (goodWhenLower ? !up : up) ? 'delta-good' : 'delta-up';
+      return ` <span class="${cls}">${up ? '+' : '−'}${Math.abs(Math.round(x - y))}${unit}</span>`;
+    };
+    const rows = rowsInRange();
+    $('#content').innerHTML = `
+      ${(s.insights || []).length ? `<ul class="insights">${s.insights.map((i) => `<li class="${esc(i.tone)}" data-tag="${i.tone === 'warn' ? 'ATENÇÃO' : (i.tone === 'good' ? 'BOM SINAL' : 'PADRÃO')}">${esc(i.text)}</li>`).join('')}</ul>` : ''}
+      <div class="kpis">
+        <div class="card kpi"><div class="label">Última noite</div><div class="value">${hm(n.asleep_min)}</div><div class="detail">${n.start ? `${esc(n.start)}–${esc(n.end)} · ` : ''}profundo ${hm(n.deep_min)} · REM ${hm(n.rem_min)}</div></div>
+        <div class="card kpi"><div class="label">Sono · média 7d</div><div class="value">${hm(a.sleep_7)}</div><div class="detail">90 dias ${hm(a.sleep_90)}${a.bedtime_14 ? ` · deita ~${esc(a.bedtime_14)}` : ''}</div></div>
+        <div class="card kpi"><div class="label">FC de repouso · 7d</div><div class="value">${num(a.resting_hr_7)}<small> bpm</small></div><div class="detail">90 dias ${num(a.resting_hr_90)}${diff(a.resting_hr_7, a.resting_hr_90, '', true)}</div></div>
+        <div class="card kpi"><div class="label">VFC · 7d</div><div class="value">${num(a.hrv_7)}<small> ms</small></div><div class="detail">90 dias ${num(a.hrv_90)}${diff(a.hrv_7, a.hrv_90, '', false)}</div></div>
+        <div class="card kpi"><div class="label">Passos · média 7d</div><div class="value">${num(a.steps_7)}</div><div class="detail">90 dias ${num(a.steps_90)}</div></div>
+        <div class="card kpi"><div class="label">Treinos · semana</div><div class="value">${num(w.week_count)}</div><div class="detail">média ${num(w.weekly_avg_12, 1)}/semana${b.vo2max ? ` · VO₂ máx ${num(b.vo2max, 1)}` : ''}</div></div>
+        ${b.weight_kg ? `<div class="card kpi"><div class="label">Peso</div><div class="value">${num(b.weight_kg, 1)}<small> kg</small></div><div class="detail">${b.weight_change_90 ? `${b.weight_change_90 > 0 ? '+' : '−'}${num(Math.abs(b.weight_change_90), 1)} kg em 90 dias` : ''}</div></div>` : ''}
+      </div>
+      <div class="grid2">
+        <div class="card"><h2>Sono por ${range > 120 ? 'semana (média)' : 'noite'}</h2><div class="chart" id="cSleep"></div></div>
+        <div class="card"><h2>Fases do sono · últimas 30 noites</h2><div class="chart" id="cStages"></div></div>
+        <div class="card"><h2>Passos por ${range > 120 ? 'dia (média semanal)' : 'dia'}</h2><div class="chart" id="cSteps"></div></div>
+        <div class="card"><h2>Minutos de exercício</h2><div class="chart" id="cExercise"></div></div>
+        <div class="card"><h2>FC de repouso (bpm)</h2><div class="chart" id="cRhr"></div></div>
+        <div class="card"><h2>Variabilidade da FC (ms)</h2><div class="chart" id="cHrv"></div></div>
+        ${rows.some((r) => r.weight_kg) ? '<div class="card"><h2>Peso (kg)</h2><div class="chart" id="cWeight"></div></div>' : ''}
+        <div class="card"><h2>Treinos · ${range > 371 ? 'último ano' : 'período'}</h2><div id="cHeat"></div></div>
+      </div>
+      <div class="grid2">
+        <div class="card"><h2>Tipos de treino · 90 dias</h2><table><thead><tr><th>Tipo</th><th class="num">Sessões</th><th class="num">Horas</th></tr></thead><tbody>${(w.by_type_90 || []).map((t) => `<tr><td>${esc(t.type)}</td><td class="num">${num(t.count)}</td><td class="num">${num(t.minutes / 60, 1)}</td></tr>`).join('') || '<tr><td colspan="3">Nenhum treino</td></tr>'}</tbody></table></div>
+        <div class="card"><h2>Últimos treinos</h2><table><thead><tr><th>Dia</th><th>Tipo</th><th class="num">Duração</th><th class="num">kcal</th><th class="num">FC méd.</th></tr></thead><tbody>${(w.recent || []).slice(0, 10).map((x) => `<tr><td>${esc(dayLabel(x.date))}</td><td>${esc(x.type)}</td><td class="num">${hm(x.duration_min)}</td><td class="num">${num(x.kcal)}</td><td class="num">${num(x.avg_hr)}</td></tr>`).join('')}</tbody></table></div>
+      </div>
+      <div class="card"><details><summary>Ver como tabela (${num(rows.length)} dias)</summary><div style="overflow-x:auto;max-height:420px;margin-top:10px"><table><thead><tr><th>Dia</th><th class="num">Sono</th><th class="num">Profundo</th><th class="num">REM</th><th class="num">Passos</th><th class="num">Exercício</th><th class="num">FC rep.</th><th class="num">VFC</th><th class="num">Peso</th></tr></thead><tbody>${rows.slice().reverse().map((r) => `<tr><td>${esc(dayLabel(r.date))}</td><td class="num">${hm(r.sleep_min)}</td><td class="num">${hm(r.deep_min)}</td><td class="num">${hm(r.rem_min)}</td><td class="num">${num(r.steps)}</td><td class="num">${num(r.exercise_min)}</td><td class="num">${num(r.resting_hr)}</td><td class="num">${num(r.hrv_ms)}</td><td class="num">${num(r.weight_kg, 1)}</td></tr>`).join('')}</tbody></table></div></details></div>`;
+    const sleepPts = bucket(rows, 'sleep_min').map((p) => ({ ...p, extra: p.row ? `${p.row.deep_min ? `profundo ${hm(p.row.deep_min)} · REM ${hm(p.row.rem_min)}` : ''}` : (p.n ? `${p.n} noites` : '') }));
+    chart($('#cSleep'), sleepPts, { kind: 'bar', fmt: hm, ref: a.sleep_90 });
+    stagesChart($('#cStages'), rows);
+    chart($('#cSteps'), bucket(rows, 'steps'), { kind: 'bar', fmt: (v) => v >= 1000 ? `${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}k` : num(v), ref: a.steps_90 });
+    chart($('#cExercise'), bucket(rows, 'exercise_min'), { kind: 'bar', fmt: (v) => num(v), unit: ' min' });
+    chart($('#cRhr'), bucket(rows, 'resting_hr'), { kind: 'line', fmt: (v) => num(v), unit: ' bpm' });
+    chart($('#cHrv'), bucket(rows, 'hrv_ms'), { kind: 'line', fmt: (v) => num(v), unit: ' ms' });
+    if ($('#cWeight')) chart($('#cWeight'), bucket(rows, 'weight_kg'), { kind: 'line', fmt: (v) => num(v, 1), unit: ' kg' });
+    heatmap($('#cHeat'), (series && series.workouts) || []);
+  }
+
+  document.querySelectorAll('[data-range]').forEach((button) => button.addEventListener('click', () => {
+    range = Number(button.dataset.range);
+    try { localStorage.setItem('ebHealthRange', String(range)); } catch {}
+    render();
+  }));
+  $('#importNow').addEventListener('click', async () => {
+    $('#importStatus').textContent = 'Procurando arquivos…';
+    try {
+      const r = await fetch('/v1/health/import-inbox', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((x) => x.json());
+      $('#importStatus').textContent = r.started ? `Importando ${r.file}…` : (r.running ? 'Uma importação já está em andamento.' : 'Nenhum arquivo novo na pasta de entrada.');
+      setTimeout(load, 1500);
+    } catch (error) { $('#importStatus').textContent = `Falhou: ${error.message}`; }
+  });
+  let resizeTimer = null;
+  window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(render, 150); });
+  load();
+})();
+</script>
+</body>
+</html>

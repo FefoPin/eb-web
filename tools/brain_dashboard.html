@@ -110,7 +110,7 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
 .g2-kv-label{font:500 9.5px 'IBM Plex Mono',monospace;color:#5f6b65;text-transform:uppercase;letter-spacing:.08em}
 .g2-kv-value{font:600 12px 'IBM Plex Mono',monospace;color:#c9d3ce;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}
 @media(max-width:850px){.g2-simulator-shell{grid-template-columns:1fr}.g2-display-canvas{font-size:14px}.g2-footer-container{font-size:12px}}
-/* Full-bleed tab panels (Conversas, Treino).
+/* Full-bleed tab panels (Conversas, Treino, Saúde).
    The stack above a tab panel is 104px of sticky top bar PLUS a 44px alert
    banner that is only there when a service needs attention — so any hardcoded
    `calc(100vh - Npx)` is wrong half the time (it used to be 118px, which both
@@ -772,6 +772,11 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
   <div class="eb-fullpanel"><iframe title="Primary workout of the day" src="/v1/workout/app?profile=primary&view=today&expanded=1"></iframe></div>
 </sc-if>
 
+<!-- ══════════ SAÚDE (Apple Health, kept on this PC) ══════════ -->
+<sc-if value="{{ showSaude }}" hint-placeholder-val="{{ false }}">
+  <div class="eb-fullpanel"><iframe title="Saúde: sono, atividade, coração e treinos" src="/v1/health/app"></iframe></div>
+</sc-if>
+
 <!-- ══════════ SISTEMA ══════════ -->
 <sc-if value="{{ showSistema }}" hint-placeholder-val="{{ false }}">
 <div style="padding:16px 20px 0;display:flex;flex-direction:column;gap:14px">
@@ -1099,7 +1104,7 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
 const EVEN_BRAIN_I18N = [
   ["Resumo", "Overview", "Aperçu"],
   ["Reuniões", "Meetings", "Réunions"], ["Ações", "Actions", "Actions"], ["Agenda", "Calendar", "Agenda"],
-  ["Pesquisa", "Search", "Recherche"], ["Treino", "Workout", "Entraînement"], ["Sistema", "System", "Système"],
+  ["Pesquisa", "Search", "Recherche"], ["Treino", "Workout", "Entraînement"], ["Saúde", "Health", "Santé"], ["Sistema", "System", "Système"],
   ["Conversas", "Conversations", "Conversations"],
   ["Próximo:", "Next:", "Suivant :"], ["Sincronizar", "Sync", "Synchroniser"], ["total", "total", "total"],
   ["AÇÕES ABERTAS", "OPEN ACTIONS", "ACTIONS OUVERTES"], ["AGENDA HOJE", "TODAY'S CALENDAR", "AGENDA DU JOUR"],
@@ -1202,6 +1207,10 @@ const PAGE_INTROS = {
   'Treino': {
     purpose: ["Seu programa de treino e o registro de cada sessão.", "Your workout programme and the log of each session.", "Votre programme d’entraînement et le suivi de chaque séance."],
     configure: ["Escolha o perfil em Sistema → Configuração → Workout profile.", "Pick the profile in System → Configuration → Workout profile.", "Choisissez le profil dans Système → Configuration → Workout profile."],
+  },
+  'Saúde': {
+    purpose: ["Seu sono, passos, frequência cardíaca e treinos do Apple Health — os últimos anos e o dia de hoje — com os mesmos números que o G2 mostra.", "Your sleep, steps, heart rate and workouts from Apple Health — the last years and today — with the same numbers the G2 shows.", "Votre sommeil, vos pas, votre fréquence cardiaque et vos séances depuis Apple Health — les dernières années et aujourd’hui — avec les mêmes chiffres que le G2."],
+    configure: ["Exporte do app Saúde do iPhone e envie pela aba Health do app do celular (ou salve em 07_Health/inbox no OneDrive). Os dados ficam numa pasta local deste PC.", "Export from the iPhone Health app and send it from the phone app's Health tab (or save it to 07_Health/inbox in OneDrive). The data stays in a local folder on this PC.", "Exportez depuis l’app Santé de l’iPhone et envoyez-la depuis l’onglet Health de l’app mobile (ou enregistrez-la dans 07_Health/inbox sur OneDrive). Les données restent dans un dossier local de ce PC."],
   },
   'G2 Simulator': {
     purpose: ["Mostra exatamente o que os óculos Even G2 exibiriam, sem precisar deles.", "Shows exactly what the Even G2 glasses would display, without wearing them.", "Montre exactement ce qu’afficheraient les lunettes Even G2, sans les porter."],
@@ -2094,6 +2103,8 @@ class Component extends DCLogic {
         notebookReason: notebook.reason || notebook.status || (notebook.ready ? 'ready' : 'unavailable'),
         liveStatusCheckedAt: `Live status checked ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`,
         systemConfig: systemConfigRes?.ok === true ? systemConfigRes : this.state.systemConfig,
+        // Meetings-only edition (tools/edition.js): a tab it hides is never left open.
+        ...(systemConfigRes?.edition === 'meetings' && !['Reuniões', 'Sistema'].includes(this.state.tab) ? { tab: 'Reuniões' } : {}),
         systemDoctor: Array.isArray(systemDoctorRes?.checks) ? systemDoctorRes : this.state.systemDoctor,
         language: meetingStatus.languageMode === "manual" ? meetingStatus.selectedLanguage : "auto",
         detectedLanguage: meetingStatus.effectiveLanguage || meetingStatus.detectedLanguage || "auto",
@@ -3493,7 +3504,14 @@ class Component extends DCLogic {
     const businessEnabled = systemConfig.config?.integrations?.businessWorkspace?.enabled === true;
     const captureEnabled = systemConfig.config?.features?.conversationIngestion === true || systemConfig.config?.integrations?.chatgpt?.enabled === true || systemConfig.config?.integrations?.claude?.enabled === true;
     const workoutEnabled = systemConfig.config?.features?.workout === true;
-    const tabNames = ['Cockpit',...(businessEnabled ? ['Business'] : []),'Reuniões','Ações','Agenda','Pesquisa',...(captureEnabled ? ['Conversas'] : []),...(workoutEnabled ? ['Treino'] : []),...(glassesEnabled ? ['G2 Simulator'] : []),'Sistema'];
+    // Health follows Workout unless it is switched off on its own.
+    const healthEnabled = systemConfig.config?.features?.health === true || (systemConfig.config?.features?.health !== false && workoutEnabled);
+    // The meetings-only edition shows the meeting assistant and System (where
+    // the keys are entered) — nothing else.
+    const meetingsOnly = systemConfig.edition === 'meetings';
+    const tabNames = meetingsOnly
+      ? ['Reuniões', 'Sistema']
+      : ['Cockpit',...(businessEnabled ? ['Business'] : []),'Reuniões','Ações','Agenda','Pesquisa',...(captureEnabled ? ['Conversas'] : []),...(workoutEnabled ? ['Treino'] : []),...(healthEnabled ? ['Saúde'] : []),...(glassesEnabled ? ['G2 Simulator'] : []),'Sistema'];
     const tabs = tabNames.map(name => ({
       // 'Cockpit' stays the internal id; people see "Resumo" (translated below).
       label: name === 'Cockpit' ? 'Resumo' : name,
@@ -3587,6 +3605,7 @@ class Component extends DCLogic {
       showPesquisa: tab === 'Pesquisa',
       showConversas: captureEnabled && tab === 'Conversas',
       showTreino: workoutEnabled && tab === 'Treino',
+      showSaude: healthEnabled && tab === 'Saúde',
       showG2Simulator: glassesEnabled && tab === 'G2 Simulator',
       showSistema: tab === 'Sistema',
       configurationOpen: this.state.configurationOpen,

@@ -9,6 +9,7 @@ const { spawn } = require("child_process");
 const { ConfigService } = require("./config/config_service");
 const { optionalDevices } = require("./optional_devices");
 const { audioCapturePlatform } = require("./meeting_audio_platform");
+const { resolveEdition } = require("./edition");
 
 function prepareEnvironment(env = process.env, projectRoot = path.join(__dirname, ".."), platform = process.platform) {
   const runtimeEnv = { ...env, EVEN_BRAIN_NO_AUTO_MIGRATE: "1", EVEN_BRAIN_NO_LEGACY: "1" };
@@ -37,8 +38,22 @@ function prepareEnvironment(env = process.env, projectRoot = path.join(__dirname
   return { env: runtimeEnv, service, vault };
 }
 
+// `--meetings` saves the meetings-only edition (transcript + tips, nothing
+// else); `--full` saves the full edition back. Without either flag the saved
+// choice is used. See tools/edition.js.
+function applyEditionFlag(prepared, argv = process.argv) {
+  const wantsMeetings = argv.includes("--meetings");
+  const wantsFull = argv.includes("--full");
+  if (wantsMeetings && wantsFull) throw new Error("Choose either --meetings or --full.");
+  if (wantsMeetings || wantsFull) prepared.service.update({ features: { edition: wantsMeetings ? "meetings" : "full" } });
+  const edition = resolveEdition(prepared.service, prepared.env);
+  prepared.env.EB_EDITION = edition;
+  return edition;
+}
+
 function main() {
   const prepared = prepareEnvironment();
+  const edition = applyEditionFlag(prepared);
   const mobile = process.argv.includes("--mobile");
   const capture = process.argv.includes("--capture");
   if (mobile && capture) throw new Error("Choose either --mobile or --capture for a companion process.");
@@ -51,7 +66,12 @@ function main() {
     throw new Error("Enable conversation capture in System > Integrations before starting it.");
   }
   const script = capture ? "conversation_capture_server.js" : mobile ? "mobile-meetings/mobile_meeting_server.cjs" : "g2_static_provider.js";
-  if (!mobile && !capture) console.log(`EB-Web: http://${prepared.env.G2_STATIC_HOST}:${prepared.env.G2_STATIC_PORT}/v1/dashboard\nVault: ${prepared.vault}`);
+  if (!mobile && !capture) {
+    const base = `http://${prepared.env.G2_STATIC_HOST}:${prepared.env.G2_STATIC_PORT}`;
+    console.log(edition === "meetings"
+      ? `EB-Web (meetings only): ${base}/v1/meeting/dashboard\nMini window: ${base}/v1/meeting/mini\nVault: ${prepared.vault}`
+      : `EB-Web: ${base}/v1/dashboard\nVault: ${prepared.vault}`);
+  }
   const child = spawn(process.execPath, [path.join(__dirname, script)], {
     env: prepared.env, stdio: "inherit", windowsHide: true,
   });
@@ -63,4 +83,4 @@ function main() {
 if (require.main === module) {
   try { main(); } catch (error) { console.error(`EB-Web: ${error.message}`); process.exitCode = 1; }
 }
-module.exports = { prepareEnvironment };
+module.exports = { prepareEnvironment, applyEditionFlag };

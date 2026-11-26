@@ -4,9 +4,18 @@ const os = require("os");
 const path = require("path");
 const https = require("https");
 const tls = require("tls");
+// Trust the Windows certificate store even when the launcher's
+// NODE_USE_SYSTEM_CA=1 got lost or malformed (see system_ca.js). Must run before
+// any outbound connection is made.
+const SYSTEM_CA_STATUS = require("./system_ca").ensureSystemCa();
+if (SYSTEM_CA_STATUS.applied) console.warn(`[even-brain] NODE_USE_SYSTEM_CA was ${SYSTEM_CA_STATUS.reason}; loaded ${SYSTEM_CA_STATUS.system} system certificates at runtime.`);
+else if (!["env", "disabled"].includes(SYSTEM_CA_STATUS.reason)) console.warn(`[even-brain] Windows certificates NOT loaded (${SYSTEM_CA_STATUS.reason}${SYSTEM_CA_STATUS.message ? `: ${SYSTEM_CA_STATUS.message}` : ""}); HTTPS behind the corporate proxy will fail.`);
 const { spawn } = require("child_process");
 const { WebSocket, WebSocketServer } = require("ws");
 const PROJECT_ROOT = path.join(__dirname, "..");
+// Trimmed: `cmd /c set EB_INSTANCE_KIND=personal && ...` stores "personal ",
+// which silently dropped the Personal badge and the capture watchdog.
+const INSTANCE_KIND = String(process.env.EB_INSTANCE_KIND || "").trim();
 const runtimePaths = require("./runtime_paths");
 const { audioCapturePlatform } = require("./meeting_audio_platform");
 const dailyBrief = require("./daily_brief");
@@ -30,8 +39,55 @@ if (require.main === module) {
 }
 const workoutManager = require("./workout_manager");
 const workoutV2 = require("./workout/service");
+const healthAnswer = require("./health_answer");
+const workoutSetLog = require("./workout/set_log");
+let setLogInstance = null;
+function setLog() {
+  if (!setLogInstance) {
+    setLogInstance = workoutSetLog.createSetLog({
+      dir: process.env.G2_WORKOUT_SET_LOG_DIR || runtimePaths.vaultPath("PersonalCommandCenter", "02_Workouts"),
+    });
+  }
+  return setLogInstance;
+}
 let captureSummary = null;
 try { captureSummary = require("./conversation_capture_summary"); } catch { captureSummary = null; }
+
+// Created on first use so a provider without the Reader's dependencies still
+// starts; the vault root is resolved then, the same way every other store is.
+let readerLibraryInstance = null;
+// Health: Apple Health exports and Health Auto Export JSON, kept on this PC
+// (PersonalCommandCenter/07_Health, gitignored). See tools/health_service.js.
+let healthServiceInstance = null;
+function healthService() {
+  if (!healthServiceInstance) {
+    const { createHealthService } = require("./health_service");
+    const { defaultStoreDir } = require("./health_import");
+    healthServiceInstance = createHealthService({
+      // The store is local to this PC (special-category data, kept out of the
+      // synced vault); the vault folder is only a drop-off inbox.
+      dir: defaultStoreDir(),
+      extraInboxes: [runtimePaths.vaultPath("PersonalCommandCenter", "07_Health", "inbox")],
+    });
+  }
+  return healthServiceInstance;
+}
+function readerLibrary() {
+  if (!readerLibraryInstance) {
+    const { createReaderLibrary } = require("./reader_library");
+    let parseTranscript = null;
+    let vaultRoot = runtimePaths.vaultRoot();
+    try { parseTranscript = require("./conversation_digest").parseTranscript; } catch { parseTranscript = null; }
+    try { vaultRoot = require("./conversation_capture_writer").VAULT_ROOT || vaultRoot; } catch { /* keep runtime root */ }
+    readerLibraryInstance = createReaderLibrary({
+      dir: process.env.EVEN_BRAIN_READER_DIR || runtimePaths.vaultPath("PersonalCommandCenter", "05_Reader"),
+      captureSummary,
+      parseTranscript,
+      vaultRoot,
+    });
+  }
+  return readerLibraryInstance;
+}
 // Optional by construction: Search must answer even if the history store is
 // unavailable. Every call site treats a missing module as "no history".
 let searchHistory = null;
@@ -56,6 +112,10 @@ const irisQuickActions = require("./iris_quick_actions");
 const g2DisplayCore = require("./g2_display_core.cjs");
 const evenBrainToday = require("./even_brain_today");
 const providerHealth = require("./provider_health");
+const edition = require("./edition");
+// "full" or "meetings" (tools/edition.js). Read per call: the System tab can
+// change the saved choice while the provider runs.
+const currentEdition = () => edition.resolveEdition(configService);
 const logRotation = require("./log_rotation");
 const vaultIndexWarmer = require("./vault_index_warmer");
 const architectureModel = require("./architecture_model_worker");
@@ -613,6 +673,9 @@ function isAnswerableQuery(text) {
 
 function rememberSearchInHistory(input = {}) {
   if (!searchHistory) return null;
+  // Health answers carry Apple Health numbers. search-history.json lives in the
+  // vault and is auto-committed, so they must never be recorded here.
+  if (input.origin === "health" || input.sourceType === "health") return null;
   try {
     return searchHistory.record({
       question: input.question,
@@ -1531,8 +1594,16 @@ function collectSystemHealth() {
     gmail: brain?.gmail_cloudflare
       ? { ok: brain.gmail_cloudflare.synced === true || brain.gmail_cloudflare.status === "ok", reason: brain.gmail_cloudflare.status || "", lastSuccessAt: brain.gmail_cloudflare.last_sync_at || null }
       : null,
-  }, { now: new Date() });
+  }, {
+    now: new Date(),
+    // Meetings-only installs hear only about the services they use.
+    only: edition.healthServicesFor(currentEdition(), {
+      calendarConfigured: configService.get("integrations.google.enabled", false) === true
+        || configService.get("integrations.outlook.enabled", false) === true,
+    }) || undefined,
+  });
 
+  payload.edition = currentEdition();
   payload.lastBrainSync = brain?.state?.last_run_at || null;
   healthCache = { at: Date.now(), payload };
   return payload;
@@ -2152,7 +2223,9 @@ function createServer(options = {}) {
     }
 
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "")) {
-      res.writeHead(302, { "Location": "/v1/dashboard" });
+      // A meetings-only install (tools/edition.js) opens straight on the
+      // meeting assistant.
+      res.writeHead(302, { "Location": currentEdition() === "meetings" ? "/v1/meeting/dashboard" : "/v1/dashboard" });
       res.end();
       return;
     }
@@ -2463,6 +2536,20 @@ function createServer(options = {}) {
       } else {
         res.end("<h1>Dashboard not found. Create tools/meeting_dashboard.html</h1>");
       }
+      return;
+    }
+
+    // The mini meeting window: transcript + tips only, to sit over the other
+    // person's video in a call. A read-only viewer of /v1/meeting/stream.
+    if (req.method === "GET" && url.pathname === "/v1/meeting/mini") {
+      const filePath = path.join(__dirname, "meeting_mini.html");
+      if (!fs.existsSync(filePath)) {
+        res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+        res.end("meeting_mini.html not found");
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" });
+      res.end(fs.readFileSync(filePath));
       return;
     }
 
@@ -2898,7 +2985,7 @@ function createServer(options = {}) {
     // copy of the published EB-Web side by side). Set by each launcher; unset on
     // a normal installation, which then shows no badge at all.
     if (req.method === "GET" && url.pathname === "/v1/instance") {
-      const kind = ["personal", "test"].includes(process.env.EB_INSTANCE_KIND) ? process.env.EB_INSTANCE_KIND : null;
+      const kind = ["personal", "test"].includes(INSTANCE_KIND) ? INSTANCE_KIND : null;
       return sendJson(res, 200, {
         kind,
         label: kind ? String(process.env.EB_INSTANCE_LABEL || "").slice(0, 60) || null : null,
@@ -3219,6 +3306,22 @@ function createServer(options = {}) {
       try {
         const sub = url.pathname.slice("/v1/workout/".length);
         const qProfile = url.searchParams.get("profile") || "primary";
+        // Sets marked on the G2 / phone, with the last weight per exercise.
+        if (sub === "sets") {
+          const log = setLog();
+          if (req.method === "GET") {
+            const date = url.searchParams.get("date") || "";
+            return sendJson(res, 200, { ok: true, ...log.day({ profile: qProfile, date }), last: log.last({ profile: qProfile, before: date }) });
+          }
+          if (req.method === "POST") {
+            const raw = await readBody(req);
+            const body = raw.trim() ? JSON.parse(raw) : {};
+            const input = { ...body, profile: body.profile || qProfile };
+            const action = String(body.action || "add");
+            const dayResult = action === "undo" ? log.undo(input) : (action === "weight" ? log.setWeight(input) : log.add(input));
+            return sendJson(res, 200, { ok: true, ...dayResult, last: log.last({ profile: input.profile, before: input.date }) });
+          }
+        }
         if (req.method === "GET") {
           if (sub === "state") return sendJson(res, 200, workoutV2.getState(qProfile));
           if (sub === "template") {
@@ -3464,6 +3567,109 @@ function createServer(options = {}) {
     // reachable window was the current day and week. This is that archive,
     // flattened, newest first, with the same asked/answered/considerations
     // digest the sumexamples carry.
+    // --- Reader: documents added from the phone (PDF/DOCX/TXT/pasted text)
+    // and the conversations captured on this PC, as sections the G2 pages
+    // through. See tools/reader_library.js.
+    if (url.pathname === "/v1/health/app" && req.method === "GET") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      return res.end(fs.readFileSync(path.join(__dirname, "health_app.html")));
+    }
+    if (url.pathname.startsWith("/v1/health/")) {
+      try {
+        const service = healthService();
+        if (req.method === "GET" && url.pathname === "/v1/health/summary") {
+          // Files dropped into the inbox start importing in the background; the
+          // summary answers at once with whatever is already there.
+          const scan = service.scanInbox();
+          return sendJson(res, 200, { ...service.summary(), inbox: scan });
+        }
+        if (req.method === "GET" && url.pathname === "/v1/health/day") {
+          const day = service.day(url.searchParams.get("date") || "");
+          return day ? sendJson(res, 200, { ok: true, day }) : sendJson(res, 400, { ok: false, error: "date_required" });
+        }
+        if (req.method === "GET" && url.pathname === "/v1/health/series") {
+          return sendJson(res, 200, service.series(url.searchParams.get("days") || 730));
+        }
+        if (req.method === "GET" && url.pathname === "/v1/health/status") {
+          return sendJson(res, 200, { ok: true, import: service.status() });
+        }
+        if (req.method === "POST" && url.pathname === "/v1/health/import-inbox") {
+          return sendJson(res, 200, { ok: true, ...service.scanInbox() });
+        }
+        if (req.method === "POST" && url.pathname.startsWith("/v1/health/upload/")) {
+          const body = JSON.parse((await readBody(req, 1024 * 1024)) || "{}");
+          if (url.pathname === "/v1/health/upload/begin") return sendJson(res, 200, { ok: true, ...service.beginUpload({ fileName: body.fileName, size: body.size }) });
+          if (url.pathname === "/v1/health/upload/chunk") return sendJson(res, 200, { ok: true, ...service.appendChunk(body.uploadId, body.index, body.data) });
+          if (url.pathname === "/v1/health/upload/finish") return sendJson(res, 200, { ok: true, ...service.finishUpload(body.uploadId) });
+        }
+        if (req.method === "POST" && url.pathname === "/v1/health/ingest") {
+          const raw = await readBody(req, 8 * 1024 * 1024);
+          const result = service.ingest(raw);
+          return sendJson(res, result.ok ? 200 : (result.status || 400), result);
+        }
+        return sendJson(res, 404, { ok: false, error: "health_route_not_found" });
+      } catch (error) {
+        return sendJson(res, Number(error && error.status) || 500, { ok: false, error: safeError(error) });
+      }
+    }
+    if (url.pathname.startsWith("/v1/reader/")) {
+      const library = readerLibrary();
+      const fail = (error) => sendJson(res, Number(error && error.status) || 500, { ok: false, error: safeError(error) });
+      try {
+        if (req.method === "GET" && url.pathname === "/v1/reader/library") {
+          // New files in the OneDrive drop folder are imported first (bounded:
+          // three per request, each in its own child process with a deadline).
+          let inbox = [];
+          try { inbox = await library.importInbox({ max: 3, timeoutMs: 45000 }); } catch { inbox = []; }
+          const conversations = library.listConversations({ q: url.searchParams.get("q") || "", limit: Number(url.searchParams.get("limit") || 80) });
+          return sendJson(res, 200, {
+            ok: true,
+            generated_at: new Date().toISOString(),
+            documents: library.list(),
+            conversations: conversations.conversations,
+            conversationsTotal: conversations.total,
+            conversationsCaptured: conversations.captured,
+            inboxImported: inbox,
+          });
+        }
+        if (req.method === "GET" && url.pathname === "/v1/reader/document") {
+          const doc = library.get(url.searchParams.get("id") || "");
+          return doc ? sendJson(res, 200, { ok: true, document: doc }) : sendJson(res, 404, { ok: false, error: "document_not_found" });
+        }
+        if (req.method === "GET" && url.pathname === "/v1/reader/conversation") {
+          const conversation = library.getConversation(url.searchParams.get("id") || "");
+          return conversation ? sendJson(res, 200, { ok: true, conversation }) : sendJson(res, 404, { ok: false, error: "conversation_not_found" });
+        }
+        if (req.method === "POST") {
+          const raw = await readBody(req, 4 * 1024 * 1024);
+          const body = raw.trim() ? JSON.parse(raw) : {};
+          if (url.pathname === "/v1/reader/text") {
+            return sendJson(res, 200, { ok: true, document: library.importText({ title: body.title, text: body.text, source: "phone" }) });
+          }
+          if (url.pathname === "/v1/reader/upload/begin") {
+            return sendJson(res, 200, { ok: true, ...library.beginUpload({ fileName: body.fileName, size: body.size, title: body.title }) });
+          }
+          if (url.pathname === "/v1/reader/upload/chunk") {
+            return sendJson(res, 200, { ok: true, ...library.appendChunk(body.uploadId, body.index, body.data) });
+          }
+          if (url.pathname === "/v1/reader/upload/finish") {
+            return sendJson(res, 200, { ok: true, document: await library.finishUpload(body.uploadId, { title: body.title }) });
+          }
+          if (url.pathname === "/v1/reader/document/delete") {
+            return sendJson(res, 200, { ok: library.remove(String(body.id || "")) });
+          }
+          if (url.pathname === "/v1/reader/document/rename") {
+            const renamed = library.rename(String(body.id || ""), body.title);
+            return renamed ? sendJson(res, 200, { ok: true, document: renamed }) : sendJson(res, 404, { ok: false, error: "document_not_found" });
+          }
+        }
+        return sendJson(res, 404, { ok: false, error: "reader_route_not_found" });
+      } catch (error) {
+        if (error instanceof SyntaxError) return sendJson(res, 400, { ok: false, error: "invalid_json" });
+        return fail(error);
+      }
+    }
+
     if (req.method === "GET" && url.pathname === "/v1/mobile/conversations") {
       try {
         const query = String(url.searchParams.get("q") || "").trim().toLowerCase();
@@ -7413,9 +7619,12 @@ function extractMeetingSection(content, sectionParam) {
     if ((wanted === "qa" || wanted === "tips") && (heading.includes("perguntas") || heading.includes("qa"))) return bodyText;
   }
 
-  if (["summary", "actions", "decisions"].includes(wanted)) {
+  if (["summary", "actions", "decisions", "overview"].includes(wanted)) {
     const match = content.match(/<!-- even-brain:postprocess:start -->([\s\S]*?)<!-- even-brain:postprocess:end -->/);
     const postContent = match ? match[1] : "";
+    // "overview": the whole Even Brain block (summary, actions, decisions,
+    // risks, next steps, follow-up...) — what the in-browser reader shows.
+    if (wanted === "overview") return postContent.replace(/^\s*##\s+Even Brain\s*$/m, "").trim();
     const subSections = postContent.split(/\r?\n(?=###\s+)/);
     for (const sub of subSections) {
       const lines = sub.split(/\r?\n/);
@@ -8014,6 +8223,7 @@ function buildSttDiagnosticReport({ language = null, now = Date.now() } = {}) {
     [pt ? "Qualidade da transcrição" : "Transcript quality"]: quality ? quality.quality : "—",
     [pt ? "Caracteres transcritos" : "Transcript characters"]: meetingState.fullTranscriptText.length,
     [pt ? "CA corporativa configurada" : "Corporate CA configured"]: STT_CA_FILE ? STT_CA_FILE : (pt ? "não" : "no"),
+    [pt ? "Certificados do Windows" : "Windows certificates"]: SYSTEM_CA_STATUS.applied ? (pt ? `carregados em runtime (${SYSTEM_CA_STATUS.reason})` : `loaded at runtime (${SYSTEM_CA_STATUS.reason})`) : SYSTEM_CA_STATUS.reason,
   };
   // The order matters to whoever reads the report even when nothing has been
   // attempted yet — it says which engines were on the table.
@@ -8287,6 +8497,23 @@ async function answerBrainQuestion(question, options = {}) {
     result.intent = "person";
     result.chain = [{ step: "canonical_person_lookup", ms: Date.now() - tStart, source: "vault" }];
     return result;
+  }
+
+  // Health before workout: "como dormi depois do treino" is about sleep. The
+  // answer is built from the local Apple Health summary and deliberately NOT
+  // appended to the brain interaction log — health data stays off the vault.
+  if (healthAnswer.isHealthQuery(cleanQuestion)) {
+    const tStart = Date.now();
+    let summary = null;
+    try { summary = healthService().summary(); } catch { summary = null; }
+    const health = healthAnswer.answerHealthQuestion(cleanQuestion, summary);
+    if (health) {
+      const result = deterministic(health.answer, "health", tStart);
+      result.shortAnswer = String(health.shortAnswer || "").slice(0, 180);
+      result.origin = "health";
+      result.chain = [{ step: "health_summary", ms: Date.now() - tStart, source: "health", topics: health.topics }];
+      return result;
+    }
   }
 
   if (isWorkoutQuery(cleanQuestion)) {
@@ -11105,14 +11332,23 @@ if (require.main === module) {
       refreshCalendarCache("startup").catch(() => {});
       const calendarTimer = setInterval(() => refreshCalendarCache("timer").catch(() => {}), CALENDAR_REFRESH_INTERVAL_MS);
       if (typeof calendarTimer.unref === "function") calendarTimer.unref();
+      // A health export saved to the OneDrive inbox from the iPhone imports by
+      // itself, even if no screen asks for the summary.
+      // The meetings-only edition (tools/edition.js) does not start the jobs
+      // of the areas it hides.
+      const bootEdition = currentEdition();
+      if (edition.runsBackgroundJob(bootEdition, "health_inbox")) {
+        const healthTimer = setInterval(() => { try { healthService().scanInbox(); } catch { /* next tick */ } }, 10 * 60 * 1000);
+        if (typeof healthTimer.unref === "function") healthTimer.unref();
+      }
       // Keep external Todoist edits visible without waiting for a manual Brain
       // Sync. /sync is incremental after the first cursor and refreshes at most
       // once every five minutes; the manager coalesces overlapping requests.
-      startTodoistAutoRefresh({ timeoutMs: 12000 });
+      if (edition.runsBackgroundJob(bootEdition, "todoist")) startTodoistAutoRefresh({ timeoutMs: 12000 });
       // The capture server is started once per login and died silently twice,
       // for days each time. Only the personal install owns it (the EB-Web test
       // copy and the VM must not start one on its port).
-      if (process.env.EB_INSTANCE_KIND === "personal" && process.env.EVEN_CAPTURE_WATCHDOG !== "0") {
+      if (INSTANCE_KIND === "personal" && edition.runsBackgroundJob(bootEdition, "capture_watchdog") && String(process.env.EVEN_CAPTURE_WATCHDOG || "").trim() !== "0") {
         try {
           const capture = configService.get("integrations.capture", {}) || {};
           require("./conversation_capture_watchdog").createCaptureWatchdog({
@@ -11142,7 +11378,7 @@ if (require.main === module) {
       setTimeout(refreshSttVocabulary, 20_000).unref?.();
       setInterval(refreshSttVocabulary, 6 * 60 * 60 * 1000).unref?.();
       // Warm the architecture model too, so the first open of the page is instant.
-      if (process.env.G2_ARCHITECTURE_WARM !== "0") {
+      if (process.env.G2_ARCHITECTURE_WARM !== "0" && edition.runsBackgroundJob(bootEdition, "architecture_warm")) {
         setTimeout(() => architectureModel.warm(), 4000).unref?.();
       }
     }
@@ -11161,6 +11397,8 @@ function resetStreamClockAnchors() {
 function streamingSttStateForTests() { return streamingSttState; }
 
 module.exports = {
+  // What the history reader and the download buttons show for a section.
+  extractMeetingSection,
   // The clock mapping is exported for its regression suite: it is the fix for
   // the transcript that "worked fine and then suddenly stopped", and it must
   // stay testable without standing up a meeting.

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no" />
-    <title>Even Brain 0.12.18</title>
+    <title>Even Brain 0.12.23</title>
     <style>
       :root {
         color-scheme: dark;
@@ -707,6 +707,79 @@
       .product-error { color: #e8a0a0; }
       .product-actions { display: flex; gap: 8px; flex-wrap: wrap; }
       .product-actions button { min-height: 44px; }
+
+      /* Reader: the mirror is drawn like the lens (green on black, the same
+         52-column rows) so what you see on the phone is what the G2 shows. */
+      .reader-mirror { margin: 12px 0; padding: 10px; border: 1px solid var(--accent); border-radius: 10px; background: #020604; }
+      .reader-mirror-kicker { color: var(--muted); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; margin-bottom: 4px; }
+      .reader-mirror-status, .reader-mirror-footer { color: #6fe3a8; font-family: var(--font-mono); font-size: 10.5px; }
+      .reader-mirror-footer { color: #4f9f77; margin-top: 4px; }
+      .reader-mirror-body { margin: 6px 0 0; min-height: 8.4em; color: #9dffc9; font-family: var(--font-mono); font-size: 11px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
+      .reader-mirror-controls { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-top: 8px; }
+      .reader-mirror-controls button { min-height: 44px; font-size: 12px; }
+      .reader-mirror-seek { width: 100%; margin-top: 8px; accent-color: var(--accent); }
+      .reader-mirror-auto { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; font-size: 12px; color: #9dffc9; }
+      .reader-mirror-auto button { min-height: 44px; flex: 1; font-size: 12px; }
+      .reader-mirror-auto select { min-height: 44px; margin-left: 4px; }
+      .workout-sets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+      .workout-sets button { min-height: 40px; padding: 0 12px; font-size: 12px; }
+      .workout-sets input { width: 64px; min-height: 40px; font-size: 14px; }
+      .workout-sets .product-row-sub { flex-basis: 100%; }
+      .workout-rest { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .reader-add { display: flex; flex-direction: column; gap: 8px; }
+      .reader-file-input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+      .reader-file-button { display: flex; align-items: center; justify-content: center; min-height: 48px; border-radius: 10px; background: var(--accent); color: #04130b; font-weight: 700; cursor: pointer; }
+      .reader-input { width: 100%; box-sizing: border-box; min-height: 40px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: inherit; font: inherit; }
+      textarea.reader-input { min-height: 120px; resize: vertical; margin: 8px 0; }
+      #readerPasteBox summary { cursor: pointer; color: var(--accent); padding: 6px 0; }
+      .reader-progress { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+      .reader-progress-bar { height: 100%; background: var(--accent); transition: width .2s; }
+      .reader-result { color: var(--accent); font-weight: 600; }
+      /* Health */
+      .health-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
+      .health-card { border: 1px solid var(--line); border-radius: 10px; padding: 10px; background: var(--panel); min-width: 0; }
+      .health-kicker { color: var(--muted); font-family: var(--font-mono); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; }
+      .health-big { font-size: 24px; font-weight: 700; color: var(--accent); margin: 2px 0; font-variant-numeric: tabular-nums; }
+      .health-big small { font-size: 12px; color: var(--muted); font-weight: 500; }
+      .health-delta { color: #e0a827; font-weight: 600; }
+      .health-stages { display: flex; height: 8px; border-radius: 4px; overflow: hidden; margin-top: 8px; gap: 1px; }
+      .health-stage.deep_min, .health-legend .deep_min::before { background: #3987e5; }
+      .health-stage.core_min, .health-legend .core_min::before { background: #199e70; }
+      .health-stage.rem_min, .health-legend .rem_min::before { background: #9085e9; }
+      .health-stage.awake_min { background: #c98500; }
+      .health-legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; font-size: 10.5px; color: var(--muted); }
+      .health-legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+      .health-bars { display: flex; flex-direction: column; gap: 5px; }
+      .health-bar-row { display: grid; grid-template-columns: 44px 1fr 60px; align-items: center; gap: 8px; font-size: 12px; }
+      .health-bar-label { color: var(--muted); }
+      .health-bar-track { height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; }
+      .health-bar-fill { display: block; height: 100%; background: var(--accent); border-radius: 5px; }
+      .health-bar-value { text-align: right; font-variant-numeric: tabular-nums; }
+      .health-row { display: grid; grid-template-columns: 52px 1fr auto; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+      .health-row span:first-child { color: var(--muted); }
+      .health-insights { list-style: none; padding: 0; margin: 10px 0; display: flex; flex-direction: column; gap: 6px; }
+      .health-insight { border-left: 3px solid var(--accent); padding: 6px 10px; background: var(--panel); border-radius: 0 8px 8px 0; font-size: 13px; }
+      .health-insight.warn { border-left-color: #e0a827; }
+      .health-trend { display: grid; gap: 8px; }
+      .health-trend > div { display: grid; grid-template-columns: 76px 1fr; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); }
+      .health-spark { width: 100%; height: 44px; color: var(--accent); }
+      .health-importing { border-color: var(--accent); margin: 10px 0; }
+      .health-setup { gap: 8px; display: flex; flex-direction: column; margin-top: 12px; }
+      .health-steps { padding-left: 18px; margin: 8px 0; display: flex; flex-direction: column; gap: 8px; font-size: 13px; line-height: 1.45; }
+      .health-steps code { font-size: 11px; word-break: break-all; }
+      #healthAutoSync { margin-top: 12px; }
+      #healthAutoSync h4 { margin: 14px 0 4px; font-size: 13px; }
+      .health-sync-status { margin: 8px 0; font-size: 13px; }
+      .health-sync-field { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; font-size: 12px; }
+      .health-sync-field span { min-width: 72px; color: var(--muted, #8a9); }
+      .health-sync-field code { flex: 1 1 100%; font-size: 11px; word-break: break-all; }
+      .health-sync-field button { min-height: 40px; font-size: 12px; }
+      #healthHowTo summary { cursor: pointer; color: var(--accent); padding: 6px 0; }
+      .health-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      .reader-row { align-items: center; gap: 8px; }
+      .reader-row.reading { border-color: var(--accent); }
+      .reader-row-actions { display: flex; flex-direction: column; gap: 4px; flex: 0 0 auto; }
+      .reader-row-actions button { min-height: 36px; min-width: 88px; font-size: 12px; }
 
       @media (prefers-reduced-motion: reduce) {
         *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }

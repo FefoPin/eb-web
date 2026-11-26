@@ -9,6 +9,8 @@ import {
   MenuContainerProperty,
   MenuItemProperty,
   validateEvenHubPageContainerMenu,
+  ImageContainerProperty,
+  ImageRawDataUpdate,
 } from '@evenrealities/even_hub_sdk'
 import { AgentCircuitBreaker, type AgentMode } from './agentResilience'
 import { G2GestureRouter, type G2Gesture } from './g2GestureRouter'
@@ -19,6 +21,13 @@ import { cacheFreshnessLabel, readCacheDomain, writeCacheDomain } from './mobile
 import g2DisplayCore from '../../mobile_g2_display_core.cjs'
 // @ts-ignore -- same shared-CJS arrangement as the display core above.
 import audioFrame from '../../mobile_audio_frame.cjs'
+// @ts-ignore -- the Reader text pipeline, shared with the provider.
+import readerText from '../../reader_text.cjs'
+// @ts-ignore -- chart drawing + PNG encoding, shared with the Node tests.
+import g2Chart from '../../g2_chart.cjs'
+import { MAX_FILE_BYTES, ReaderStore, readerErrorMessage, type ReaderKind } from './readerStore'
+import { HealthStore, HEALTH_MAX_UPLOAD_BYTES, minutesLabel } from './healthStore'
+import { WorkoutLog } from './workoutLog'
 
 // --- Where the meeting provider lives ---------------------------------------
 const DEFAULT_PROVIDER_HTTP_URL =
@@ -30,7 +39,7 @@ const DEFAULT_MEETING_RELAY_STATUS_URL = 'https://even-g2-meeting-relay.example.
 const DEFAULT_MOBILE_MEETING_WS_URL =
   (import.meta as any).env?.VITE_MOBILE_MEETING_WS_URL ||
   'wss://even-brain-mobile-meetings.example.workers.dev/v1/mobile-meeting/stream'
-const APP_VERSION = '0.12.18'
+const APP_VERSION = '0.12.23'
 const SEARCH_SOURCE_ORDER = [
   '1. Dados diretos: pessoas, treinos e calendario',
   '2. Reuniao atual ou recente',
@@ -294,6 +303,83 @@ app.innerHTML = `
         </div>
       </section>
 
+      <!-- VIEW: READER -->
+      <section class="view" data-view="reader">
+        <div class="mobile-product">
+          <div class="product-heading"><div><div class="product-kicker">Even Brain</div><h2>Reader</h2></div><div class="product-freshness" id="readerFreshness"></div></div>
+          <div class="product-muted">Leia PDFs, documentos e o histórico de conversas do PC no G2. Swipe vira a página, Press pula para a próxima seção, Double volta.</div>
+          <div id="readerMirror"></div>
+          <div class="product-section reader-add">
+            <div class="product-section-label">Adicionar</div>
+            <label class="reader-file-button" for="readerFile">Escolher PDF, DOCX ou TXT</label>
+            <input type="file" id="readerFile" class="reader-file-input" accept=".pdf,.docx,.txt,.md,application/pdf,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+            <input type="text" id="readerTitle" class="reader-input" placeholder="Título (opcional)" maxlength="120">
+            <details id="readerPasteBox">
+              <summary>Colar texto</summary>
+              <textarea id="readerPaste" class="reader-input" rows="7" placeholder="Cole aqui o texto: notas, roteiro, treino…"></textarea>
+              <button id="readerPasteSave" class="primary" type="button">Salvar texto</button>
+            </details>
+            <div id="readerUploadStatus" aria-live="polite"></div>
+          </div>
+          <div class="product-section">
+            <div class="product-section-label">Documentos</div>
+            <div id="readerLibrary"></div>
+          </div>
+          <div class="product-section">
+            <div class="product-section-label">Conversas do PC</div>
+            <input type="search" id="readerChatQuery" class="reader-input" placeholder="Buscar conversa…">
+            <div id="readerChats"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: HEALTH -->
+      <section class="view" data-view="health">
+        <div class="mobile-product">
+          <div class="product-heading"><div><div class="product-kicker">Even Brain</div><h2>Health</h2></div><div class="product-freshness" id="healthFreshness"></div></div>
+          <div class="product-muted">Sono, atividade, coração e treinos do Apple Health — os últimos 2 anos e o dia de hoje. No G2: Health é o app 4, Press abre as páginas, Swipe passa, Double volta.</div>
+          <div id="healthBody"><div class="product-loading">Carregando…</div></div>
+          <div class="product-section health-setup">
+            <div class="product-section-label">Importar do iPhone</div>
+            <label class="reader-file-button" for="healthFile">Enviar export.zip ou JSON</label>
+            <input type="file" id="healthFile" class="reader-file-input" accept=".zip,.xml,.json,application/zip,application/json,text/xml">
+            <div id="healthUploadStatus" aria-live="polite"></div>
+            <details id="healthHowTo">
+              <summary>Como exportar (2 minutos)</summary>
+              <ol class="health-steps">
+                <li>No iPhone, abra <b>Saúde</b> → toque na sua foto (canto superior) → <b>Exportar Todos os Dados de Saúde</b> → Exportar.</li>
+                <li>Quando terminar, volte aqui e toque em <b>Enviar export.zip</b> acima. O arquivo vai direto para o PC pelo relay, sem passar pelo OneDrive.</li>
+                <li>Alternativa: compartilhar → <b>Salvar em Arquivos</b> → OneDrive → <code>Documents/Even G2/PersonalCommandCenter/07_Health/inbox</code>. O PC importa sozinho e tira o arquivo do OneDrive.</li>
+              </ol>
+              <div class="product-muted">Os dados ficam numa pasta local do PC (fora do OneDrive e do Git) e nunca vão para um serviço de IA externo.</div>
+            </details>
+            <details id="healthAutoSync">
+              <summary>Sincronização automática (sem exportar)</summary>
+              <div class="health-sync-status" id="healthSyncStatus"></div>
+              <div class="health-sync-field"><span>Endereço</span><code id="healthIngestUrl"></code><button type="button" class="ghost" data-health-copy="url">Copiar</button></div>
+              <div class="health-sync-field"><span>Cabeçalho</span><code id="healthIngestHeader">Authorization: Bearer ••••••</code><button type="button" class="ghost" data-health-copy="token">Copiar token</button><button type="button" class="ghost" data-health-copy="reveal">Mostrar</button></div>
+              <div class="product-muted">O token dá acesso ao seu Even Brain: cole só no app que vai enviar os dados, nunca em mensagens.</div>
+              <h4>Opção A · Health Auto Export (recomendada, envia tudo sozinho)</h4>
+              <ol class="health-steps">
+                <li>Instale <b>Health Auto Export – JSON+CSV</b> na App Store. As automações exigem a assinatura Premium do app.</li>
+                <li>Automations → <b>+</b> → <b>REST API</b>. URL: o endereço acima. Headers: <code>Authorization</code> = <code>Bearer</code> + espaço + o token.</li>
+                <li>Data: <b>Health Metrics</b> (passos, sono, frequência de repouso, HRV, peso, energia ativa, exercício) e <b>Workouts</b>. Export format <b>JSON</b>, “Summarize data” <b>ligado</b>, Date range <b>Since last sync</b>, Sync cadence <b>a cada 1 hora</b>.</li>
+                <li>Toque em “Manual export” uma vez para testar: o status acima muda para “agora há pouco”.</li>
+              </ol>
+              <h4>Opção B · Atalhos do iPhone (grátis, básico: passos e sono)</h4>
+              <ol class="health-steps">
+                <li>Atalhos → <b>Automação</b> → Nova → <b>Hora do Dia</b> 23:50, Diariamente, <b>Executar Imediatamente</b>.</li>
+                <li><b>Encontrar Amostras de Saúde</b>: Tipo Passos, Data de Início <i>hoje</i> → <b>Calcular Estatísticas</b>: Soma.</li>
+                <li><b>Encontrar Amostras de Saúde</b>: Tipo Análise do Sono, Valor <i>Dormindo</i>, Data de Início nos últimos 1 dia → <b>Obter Detalhes</b>: Duração → <b>Calcular Estatísticas</b>: Soma (em minutos).</li>
+                <li><b>Formatar Data</b>: Data Atual, personalizado <code>yyyy-MM-dd</code>.</li>
+                <li><b>Obter Conteúdo do URL</b>: o endereço acima, Método POST, Cabeçalho <code>Authorization</code> = <code>Bearer</code> + token, Corpo JSON com <code>date</code> (a data), <code>steps</code> (a soma de passos) e <code>sleep_min</code> (a soma do sono). Também aceita <code>sleep_hours</code>, <code>resting_hr</code>, <code>hrv</code>, <code>weight_kg</code>, <code>active_kcal</code> e <code>exercise_min</code>.</li>
+              </ol>
+            </details>
+            <div class="health-actions"><button id="healthImportNow" type="button">Procurar arquivos no PC</button><button id="healthOpenG2" class="primary" type="button">Mostrar no G2</button></div>
+          </div>
+        </div>
+      </section>
+
       <!-- VIEW: SYSTEM -->
       <section class="view" data-view="system">
         <div class="mobile-product" id="mobileSystem" aria-live="polite">
@@ -441,8 +527,10 @@ app.innerHTML = `
       <button class="tab active" id="tab-meeting" data-tab="meeting" type="button">Overview</button>
       <button class="tab" id="tab-search" data-tab="search" type="button">Search</button>
       <button class="tab" id="tab-workout" data-tab="workout" type="button">Workout</button>
+      <button class="tab" id="tab-health" data-tab="health" type="button">Health</button>
       <button class="tab" id="tab-system" data-tab="system" type="button">System</button>
       <button class="tab" id="tab-mobile-meetings" data-tab="mobile-meetings" type="button">Meetings</button>
+      <button class="tab" id="tab-reader" data-tab="reader" type="button">Reader</button>
     </nav>
 
     <!-- Sync status/provider line positioned above nav -->
@@ -761,8 +849,8 @@ let activePage = 0
 // resolveG2Pages below, which runs once the contract has been fetched).
 // This literal is only the cold-start fallback and must stay in step with
 // g2_display_core.cjs PAGE_IDS.
-const G2_PAGE_FALLBACK_IDS = ['cockpit', 'search', 'workout', 'system', 'mobile_meetings']
-const G2_PAGE_FALLBACK_TITLES = ['Overview', 'Search', 'Workout', 'System', 'Meetings']
+const G2_PAGE_FALLBACK_IDS = ['cockpit', 'search', 'workout', 'health', 'system', 'mobile_meetings', 'reader']
+const G2_PAGE_FALLBACK_TITLES = ['Overview', 'Search', 'Workout', 'Health', 'System', 'Meetings', 'Reader']
 let G2_PAGE_IDS: string[] = [...G2_PAGE_FALLBACK_IDS]
 let G2_PAGE_INDEX: Record<string, number> = Object.fromEntries(G2_PAGE_FALLBACK_IDS.map((id, i) => [id, i]))
 let selectedItemIndex = 0
@@ -777,6 +865,50 @@ let g2ProjectId = ''
 let g2WorkoutCode = ''
 let g2ExerciseId = ''
 let g2ServiceId = ''
+let g2ReaderItemId = ''
+let g2ReaderKind: ReaderKind = 'document'
+// Reader: documents and PC conversations for the G2. Declared before anything
+// can render, because localG2Context() reads it on the very first frame.
+let readerRenderQueued = false
+const readerStore = new ReaderStore({
+  storage: (() => { try { return localStorage } catch { return null } })(),
+  api: (path, options) => api(path, options),
+  normalize: (text, options) => readerText.normalizePlainText(text, options),
+  onChange: () => {
+    // Many store updates can land in one tick (refresh + open); draw once.
+    if (readerRenderQueued) return
+    readerRenderQueued = true
+    queueMicrotask(() => {
+      readerRenderQueued = false
+      renderMobileReader()
+      if (String(g2Route).startsWith('reader') && !ui.recording) {
+        renderOptimisticG2Page()
+        // A document arriving must never eat the page-turn the wearer is
+        // already making (same rule as every other background data render).
+        g2GestureRouter?.armImmediateSwipe()
+      }
+    })
+  },
+})
+// Health: the PC's Apple Health summary, cached on the phone for offline use.
+let healthRenderQueued = false
+const healthStore = new HealthStore({
+  storage: (() => { try { return localStorage } catch { return null } })(),
+  api: (path, options) => api(path, options),
+  onChange: () => {
+    if (healthRenderQueued) return
+    healthRenderQueued = true
+    queueMicrotask(() => {
+      healthRenderQueued = false
+      renderMobileHealth()
+      // The Cockpit week chart is drawn from the same data.
+      if (g2LayoutReady && (String(g2Route).startsWith('health') || String(g2Route) === 'cockpit_chart') && !ui.recording) {
+        renderOptimisticG2Page()
+        g2GestureRouter?.armImmediateSwipe()
+      }
+    })
+  },
+})
 let g2Revision = 0
 const g2SessionId = (() => {
   const key = 'evenBrainG2RuntimeSession'
@@ -868,6 +1000,36 @@ let workoutSubMenu: 'main' | 'select_workout' = 'main'
 let glassesBattery: number | null = null
 let isWearingGlasses = false
 let phoneProfileSelected: 'primary' | 'secondary' = 'primary'
+// Sets marked on the G2 (Press on an exercise) or on the phone, plus the rest
+// countdown. Local first, synced to the PC's /v1/workout/sets.
+// False until the G2 page plumbing below has run: a store that loads during the
+// startup await must not repaint the glasses before appliedG2Layout exists.
+let g2LayoutReady = false
+let workoutLogRenderQueued = false
+const workoutLog = new WorkoutLog({
+  storage: (() => { try { return localStorage } catch { return null } })(),
+  api: (path, options) => api(path, options),
+  profile: () => phoneProfileSelected,
+  onChange: () => {
+    if (workoutLogRenderQueued) return
+    workoutLogRenderQueued = true
+    queueMicrotask(() => {
+      workoutLogRenderQueued = false
+      if (currentView === 'workout') renderMobileWorkout()
+      const route = String(g2Route)
+      if (g2LayoutReady && !ui.recording && (route === 'exercise_detail' || route === 'cockpit')) {
+        renderOptimisticG2Page()
+        g2GestureRouter?.armImmediateSwipe()
+      }
+    })
+  },
+})
+// Reader teleprompter: the phone turns the glasses' page on a reading pace.
+let readerAutoScroll = false
+let readerAutoPageKey = ''
+let readerAutoPageAt = 0
+const READER_WPM_KEY = 'evenBrainReader:wpm:v1'
+let readerWpm = (() => { try { return Number(localStorage.getItem(READER_WPM_KEY)) || 200 } catch { return 200 } })()
 let voiceSettings: any = {
   max_capture_seconds: 7,
   auto_start_on_glasses_launch: false,
@@ -1497,16 +1659,59 @@ function workoutPrescription(exercise: any) {
   return [exercise.sets != null ? `${exercise.sets} sets` : '', exercise.reps != null ? `${exercise.reps} reps` : '', exercise.rir != null ? `RIR ${exercise.rir}` : '', exercise.rest_seconds != null ? `${exercise.rest_seconds}s rest` : ''].filter(Boolean).join(' · ')
 }
 
+// Same exercise key as the glasses (display core), so a set marked on either
+// surface is the same set on both.
+function workoutExerciseId(exercise: any, index: number) {
+  return String(g2DisplayCore.exerciseKey(exercise, index))
+}
+
+function workoutSetCount(exercise: any, index: number) {
+  const done = workoutLog.setsDone(workoutExerciseId(exercise, index))
+  if (!done) return ''
+  return `${done}${Number(exercise.sets) > 0 ? `/${exercise.sets}` : ''}`
+}
+
+function workoutSetControls(workout: any, exercise: any, index: number) {
+  const id = workoutExerciseId(exercise, index)
+  const day = workoutLog.context()
+  const sets = day.exercises[id]?.sets || []
+  const lastSet = sets[sets.length - 1]
+  const last = day.last[String(exercise.name || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()]?.label
+  const attrs = `data-workout-code="${escapeHtml(String(workout.code || workout.id || ''))}" data-exercise-id="${escapeHtml(id)}" data-exercise-index="${index}"`
+  return `<span class="workout-sets">
+    <button type="button" class="primary" data-set-done ${attrs}>+ Série</button>
+    ${sets.length ? `<button type="button" class="ghost" data-set-undo ${attrs}>Desfazer</button>
+    <input type="number" inputmode="decimal" min="0" step="0.5" placeholder="kg" value="${lastSet?.weightKg ?? ''}" data-set-kg ${attrs} aria-label="Carga da última série (kg)">
+    <input type="number" inputmode="numeric" min="0" step="1" placeholder="reps" value="${lastSet?.reps ?? ''}" data-set-reps ${attrs} aria-label="Repetições da última série">` : ''}
+    ${last ? `<span class="product-row-sub">Última vez: ${escapeHtml(last)}</span>` : ''}
+  </span>`
+}
+
+function workoutRestBanner() {
+  if (!workoutLog.restVisible()) return ''
+  const left = workoutLog.restLeftSeconds() || 0
+  const label = left > 0 ? `Descanso ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'Descanso terminado — próxima série'
+  return `<div class="recording-banner workout-rest">${label} <button type="button" class="ghost" data-rest-skip>Pular</button></div>`
+}
+
+function workoutExerciseFrom(target: HTMLElement) {
+  const workouts = Array.isArray(mobileWorkoutPlan?.workouts) ? mobileWorkoutPlan.workouts : []
+  const workout = workouts.find((item: any) => String(item.code || item.id || '') === target.dataset.workoutCode)
+  const index = Number(target.dataset.exerciseIndex)
+  const exercise = Array.isArray(workout?.exercises) ? workout.exercises[index] : null
+  return exercise ? { workout, exercise, id: String(target.dataset.exerciseId || '') } : null
+}
+
 function renderMobileWorkout() {
   const host = document.getElementById('mobileWorkout')
   if (!host) return
-  const workouts = Array.isArray(mobileWorkoutPlan?.workouts) ? mobileWorkoutPlan.workouts.slice(0, 6) : []
+  const workouts = Array.isArray(mobileWorkoutPlan?.workouts) ? mobileWorkoutPlan.workouts.slice(0, 12) : []
   const selected = workouts.find((workout: any) => String(workout.code || workout.id) === mobileWorkoutCode)
   if (selected) {
     const exercises = Array.isArray(selected.exercises) ? selected.exercises : []
-    host.innerHTML = `${mobileHeader('My workouts', selected.name || selected.code || 'Workout', mobileFreshness('workouts'))}<div class="product-muted">${escapeHtml(selected.focus || '')}</div><div class="product-section"><div class="product-section-label">Exercises</div>${exercises.length ? exercises.map((exercise: any, index: number) => `<div class="product-row"><span class="workout-letter">${index + 1}</span><span class="product-row-main"><span class="product-row-title">${escapeHtml(exercise.name || 'Exercise')}</span><span class="product-row-sub">${escapeHtml(workoutPrescription(exercise) || exercise.notes || 'View only')}</span></span><span class="product-row-value"></span></div>`).join('') : '<div class="product-empty">No exercises available.</div>'}</div><div class="product-actions"><button id="mobileWorkoutBack" type="button">All six workouts</button><button id="mobileWorkoutAdvanced" class="ghost" type="button">Session controls</button></div>`
+    host.innerHTML = `${mobileHeader('My workouts', selected.name || selected.code || 'Workout', mobileFreshness('workouts'))}<div class="product-muted">${escapeHtml(selected.focus || '')}</div><div class="product-section"><div class="product-section-label">Exercises</div>${exercises.length ? exercises.map((exercise: any, index: number) => `<div class="product-row"><span class="workout-letter">${index + 1}</span><span class="product-row-main"><span class="product-row-title">${escapeHtml(exercise.name || 'Exercise')}</span><span class="product-row-sub">${escapeHtml([workoutPrescription(exercise), exercise.focus ? `Foco: ${exercise.focus}` : ''].filter(Boolean).join(' · ') || 'View only')}</span>${exercise.notes ? `<span class="product-row-sub">${escapeHtml(exercise.notes)}</span>` : ''}${workoutSetControls(selected, exercise, index)}</span><span class="product-row-value">${workoutSetCount(exercise, index)}</span></div>`).join('') : '<div class="product-empty">No exercises available.</div>'}</div>${workoutRestBanner()}<div class="product-actions"><button id="mobileWorkoutBack" type="button">All workouts</button><button id="mobileWorkoutAdvanced" class="ghost" type="button">Session controls</button></div>`
   } else {
-    host.innerHTML = `${mobileHeader('Even Brain', 'My workouts', mobileFreshness('workouts'))}${workoutSession?.active ? `<div class="recording-banner">Active: ${escapeHtml(workoutSession.workout_name || 'Workout')} · ${escapeHtml(currentExerciseName || '')}</div>` : ''}<div class="product-section">${workouts.length === 6 ? workouts.map((workout: any, index: number) => `<button class="product-row workout-row" data-mobile-workout="${escapeHtml(workout.code || workout.id || '')}" type="button"><span class="workout-letter">${String.fromCharCode(65 + index)}</span><span class="product-row-main"><span class="product-row-title">${escapeHtml(workout.name || workout.code || 'Workout')}</span><span class="product-row-sub">${escapeHtml(workout.focus || `${workout.exercises?.length || 0} exercises`)}</span></span><span class="product-row-value">›</span></button>`).join('') : '<div class="product-empty">The six canonical workouts are unavailable. No workout data was invented.</div>'}</div><div class="product-actions"><button id="mobileWorkoutAdvanced" class="ghost" type="button">Session controls</button></div>`
+    host.innerHTML = `${mobileHeader('Even Brain', 'My workouts', mobileFreshness('workouts'))}${workoutSession?.active ? `<div class="recording-banner">Active: ${escapeHtml(workoutSession.workout_name || 'Workout')} · ${escapeHtml(currentExerciseName || '')}</div>` : ''}<div class="product-section">${workouts.length ? workouts.map((workout: any, index: number) => `<button class="product-row workout-row" data-mobile-workout="${escapeHtml(workout.code || workout.id || '')}" type="button"><span class="workout-letter">${escapeHtml(workout.code || String(index + 1))}</span><span class="product-row-main"><span class="product-row-title">${escapeHtml(workout.name || workout.code || 'Workout')}</span><span class="product-row-sub">${escapeHtml(workout.focus || `${workout.exercises?.length || 0} exercises`)}</span></span><span class="product-row-value">›</span></button>`).join('') : '<div class="product-empty">Workouts are unavailable right now. No workout data was invented.</div>'}</div><div class="product-actions"><button id="mobileWorkoutAdvanced" class="ghost" type="button">Session controls</button></div>`
   }
 }
 
@@ -1925,13 +2130,443 @@ function renderMobileMeetings() {
   host.innerHTML = `${mobileHeader('Even Brain', 'Meetings', connection)}<div class="hero-block"><div class="product-section-label">Current mobile meeting</div><div class="hero-title">No active meeting</div><div class="hero-meta">HTTP Meetings remains independent.</div><button class="product-link" data-mm-view="start" type="button">Start Meeting →</button></div><div class="product-actions"><button class="ghost" data-mm-view="prep" type="button">Prep Notes library</button></div><div class="product-section"><div class="product-section-label">Next meeting</div>${next ? `<button class="product-row" data-mm-view="start" type="button"><span class="product-row-main"><span class="product-row-title">${escapeHtml(meetingStartLabel(next))} · ${escapeHtml(next.title || 'Untitled meeting')}</span><span class="product-row-sub">${escapeHtml(mobileMeetingDayLabel(next))}</span></span><span class="product-row-value">Start ›</span></button>` : '<div class="product-empty">No upcoming meeting.</div>'}</div><div class="product-section"><div class="product-section-label">Recent mobile meetings</div>${recent.length ? recent.map((item: any) => `<div class="product-row"><span class="product-row-main"><span class="product-row-title">${escapeHtml(item.title || 'Meeting')}</span><span class="product-row-sub">${escapeHtml(new Date(item.startedAt).toLocaleString())} · ${mobileElapsed(item.elapsedMs)}</span></span></div>`).join('') : '<div class="product-empty">No mobile meetings saved yet.</div>'}</div>`
 }
 
+// --- Reader (phone) ---------------------------------------------------------
+
+let readerUpload: { busy: boolean; fraction: number; label: string; result?: string; warnings?: string[]; error?: string } = { busy: false, fraction: 0, label: '' }
+let readerRemoveArmed = ''
+let readerRemoveTimer: any = null
+let readerChatQuery = ''
+let readerChatQueryTimer: any = null
+
+function readerKindLabel(kind: string) {
+  return ({ pdf: 'PDF', docx: 'DOCX', txt: 'Texto' } as Record<string, string>)[kind] || kind.toUpperCase()
+}
+
+function readerProgressLabel(kind: ReaderKind, id: string) {
+  const position = readerStore.positionOf(kind, id)
+  if (!position) return ''
+  const pct = Math.round(((Math.min(position.page, position.total - 1) + 1) / Math.max(1, position.total)) * 100)
+  return pct >= 100 ? 'lido' : `${pct}% lido`
+}
+
+function readerReadingOnGlasses() {
+  return g2Route === 'reader_page' && readerStore.open && readerStore.open.id === g2ReaderItemId ? readerStore.open : null
+}
+
+// Opens an item straight on the glasses at its saved page, with Double going
+// back to the list it belongs to — exactly as if it had been opened there.
+function openReaderOnGlasses(kind: ReaderKind, id: string, title: string) {
+  const position = readerStore.positionOf(kind, id)
+  activePage = G2_PAGE_INDEX.reader ?? 5
+  g2History = [
+    { route: 'reader', activePage },
+    { route: kind === 'conversation' ? 'reader_conversations' : 'reader_library', activePage },
+  ]
+  g2Route = 'reader_page'
+  g2ReaderItemId = id
+  g2ReaderKind = kind
+  g2SemanticPageIndex = position?.page || 0
+  selectedItemIndex = 0
+  g2Revision += 1
+  readerStore.setPosition(kind, id, position?.page || 0, position?.total || 1, title)
+  void readerStore.openItem(kind, id, title)
+  renderOptimisticG2Page()
+  sendG2State('phone_reader_open')
+  renderMobileReader()
+}
+
+// The phone buttons drive the glasses through the same reducer as the
+// touchpad, so the page shown on both can never disagree.
+async function readerPhoneGesture(gesture: 'scroll_down' | 'scroll_up' | 'tap') {
+  if (!readerReadingOnGlasses()) return
+  const { effect } = applyLocalG2Gesture(gesture)
+  sendG2State(`phone_reader_${gesture}`)
+  await applyG2Effect(effect)
+  renderMobileReader()
+}
+
+function renderReaderMirror() {
+  const host = document.getElementById('readerMirror')
+  if (!host) return
+  const open = readerReadingOnGlasses()
+  if (!open) { host.innerHTML = ''; return }
+  if (open.status !== 'ready') {
+    host.innerHTML = `<div class="reader-mirror"><div class="reader-mirror-status">${escapeHtml(open.title || 'Abrindo…')}</div><div class="reader-mirror-body">${open.status === 'error' ? `Não foi possível abrir: ${escapeHtml(open.error || '')}` : 'Abrindo…'}</div></div>`
+    return
+  }
+  const render = g2DisplayCore.renderG2Display(localG2State(), localG2Context())
+  const pages = g2DisplayCore.readerPages(open)
+  const at = Math.min(g2SemanticPageIndex, pages.length - 1)
+  const hasNextSection = g2DisplayCore.readerNextSection(pages, at) >= 0
+  host.innerHTML = `<div class="reader-mirror" aria-label="O que está no G2 agora">
+    <div class="reader-mirror-kicker">No G2 agora</div>
+    <div class="reader-mirror-status">${escapeHtml(render.header)}</div>
+    <pre class="reader-mirror-body">${escapeHtml(render.body)}</pre>
+    <div class="reader-mirror-footer">${escapeHtml(render.footer)}</div>
+    <div class="reader-mirror-controls">
+      <button type="button" data-reader-gesture="scroll_up" ${at <= 0 ? 'disabled' : ''}>‹ Anterior</button>
+      <button type="button" data-reader-gesture="tap" ${hasNextSection ? '' : 'disabled'}>Próxima seção</button>
+      <button type="button" class="primary" data-reader-gesture="scroll_down" ${at >= pages.length - 1 ? 'disabled' : ''}>Próxima ›</button>
+    </div>
+    <input type="range" class="reader-mirror-seek" min="1" max="${pages.length}" value="${at + 1}" aria-label="Ir para a página">
+    <div class="reader-mirror-auto">
+      <button type="button" data-reader-auto="${readerAutoScroll ? 'off' : 'on'}" class="${readerAutoScroll ? 'primary' : 'ghost'}">${readerAutoScroll ? 'Parar rolagem' : 'Rolagem automática'}</button>
+      <label>Ritmo <select data-reader-wpm aria-label="Palavras por minuto">${[140, 170, 200, 240, 280, 340].map((wpm) => `<option value="${wpm}" ${wpm === readerWpm ? 'selected' : ''}>${wpm} ppm</option>`).join('')}</select></label>
+    </div>
+  </div>`
+}
+
+function renderMobileReader() {
+  const freshness = document.getElementById('readerFreshness')
+  if (freshness) freshness.textContent = readerStore.status === 'offline' ? 'PC offline · cópias locais' : (readerStore.status === 'loading' ? 'Atualizando…' : '')
+  renderReaderMirror()
+  const status = document.getElementById('readerUploadStatus')
+  if (status) {
+    status.innerHTML = readerUpload.busy
+      ? `<div class="reader-progress"><div class="reader-progress-bar" style="width:${Math.round(readerUpload.fraction * 100)}%"></div></div><div class="product-muted">${escapeHtml(readerUpload.label)}</div>`
+      : readerUpload.error
+        ? `<div class="product-error">${escapeHtml(readerUpload.error)}</div>`
+        : readerUpload.result
+          ? `<div class="reader-result">✓ ${escapeHtml(readerUpload.result)}</div>${(readerUpload.warnings || []).map((w) => `<div class="product-muted">⚠ ${escapeHtml(w)}</div>`).join('')}`
+          : '<div class="product-muted">PDFs com texto selecionável funcionam melhor. Até 15 MB.</div>'
+  }
+  const library = document.getElementById('readerLibrary')
+  if (library) {
+    const docs = readerStore.documents
+    library.innerHTML = docs.length
+      ? docs.map((doc) => {
+        const stats = doc.stats || {}
+        const sub = [readerKindLabel(doc.kind), stats.sections ? `${stats.sections} seções` : '', stats.readingMinutes ? `~${stats.readingMinutes} min` : '', readerProgressLabel('document', doc.id), doc.localOnly ? 'só no celular' : ''].filter(Boolean).join(' · ')
+        const reading = readerReadingOnGlasses()?.id === doc.id
+        return `<div class="product-row reader-row${reading ? ' reading' : ''}">
+          <span class="product-row-main"><span class="product-row-title">${escapeHtml(doc.title)}</span><span class="product-row-sub">${escapeHtml(sub)}</span></span>
+          <span class="reader-row-actions">
+            <button type="button" class="primary" data-reader-open="document" data-reader-id="${escapeHtml(doc.id)}">${reading ? 'Lendo' : 'Ler no G2'}</button>
+            <button type="button" class="ghost${readerRemoveArmed === doc.id ? ' destructive' : ''}" data-reader-remove="${escapeHtml(doc.id)}">${readerRemoveArmed === doc.id ? 'Confirmar' : 'Remover'}</button>
+          </span>
+        </div>`
+      }).join('')
+      : `<div class="product-empty">${readerStore.status === 'offline' ? 'PC offline e nenhum documento salvo no celular ainda.' : 'Nenhum documento ainda. Adicione um PDF ou cole um texto acima.'}</div>`
+  }
+  const chats = document.getElementById('readerChats')
+  if (chats) {
+    const list = readerStore.conversations.slice(0, 40)
+    chats.innerHTML = list.length
+      ? `${list.map((item) => {
+        const date = item.updated_at ? new Date(item.updated_at).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' }) : (item.day || '')
+        const sub = [date, item.provider === 'claude' ? 'Claude' : (item.provider === 'chatgpt' ? 'ChatGPT' : item.provider || ''), item.message_count ? `${item.message_count} msgs` : '', readerProgressLabel('conversation', item.id)].filter(Boolean).join(' · ')
+        const reading = readerReadingOnGlasses()?.id === item.id
+        return `<div class="product-row reader-row${reading ? ' reading' : ''}"><span class="product-row-main"><span class="product-row-title">${escapeHtml(item.title)}</span><span class="product-row-sub">${escapeHtml(sub)}</span></span><span class="reader-row-actions"><button type="button" class="primary" data-reader-open="conversation" data-reader-id="${escapeHtml(item.id)}">${reading ? 'Lendo' : 'Ler no G2'}</button></span></div>`
+      }).join('')}${readerStore.conversationsTotal > list.length ? `<div class="product-muted">${list.length} de ${readerStore.conversationsTotal} · use a busca para achar as outras</div>` : ''}`
+      : `<div class="product-empty">${readerStore.conversationsStatus === 'offline' ? 'O histórico de conversas fica no PC. Abra o Even Brain no PC para ver aqui.' : (readerStore.conversationsStatus === 'loading' ? 'Carregando conversas…' : 'Nenhuma conversa encontrada.')}</div>`
+  }
+}
+
+function readerTitleInput() {
+  return (document.getElementById('readerTitle') as HTMLInputElement | null)?.value.trim() || ''
+}
+
+function readerUploadDone(meta: { title: string; stats?: any; warnings?: { message: string }[] }, suffix = '') {
+  const stats = meta.stats || {}
+  readerUpload = {
+    busy: false,
+    fraction: 1,
+    label: '',
+    result: `${meta.title}${stats.sections ? ` · ${stats.sections} seções` : ''}${stats.readingMinutes ? ` · ~${stats.readingMinutes} min` : ''}${suffix}`,
+    warnings: (meta.warnings || []).map((w) => w.message),
+  }
+  const title = document.getElementById('readerTitle') as HTMLInputElement | null
+  if (title) title.value = ''
+  renderMobileReader()
+}
+
+document.getElementById('readerFile')?.addEventListener('change', async (event) => {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || readerUpload.busy) return
+  if (file.size > MAX_FILE_BYTES) {
+    readerUpload = { busy: false, fraction: 0, label: '', error: `Arquivo grande demais (${Math.round(file.size / 1024 / 1024)} MB, máximo ${MAX_FILE_BYTES / 1024 / 1024} MB).` }
+    renderMobileReader()
+    return
+  }
+  readerUpload = { busy: true, fraction: 0, label: `Enviando ${file.name}…` }
+  renderMobileReader()
+  try {
+    const meta = await readerStore.addFile(file, readerTitleInput(), (fraction, label) => {
+      readerUpload = { busy: true, fraction, label }
+      renderMobileReader()
+    })
+    readerUploadDone(meta)
+  } catch (error) {
+    // A plain-text file can still be read when the PC is unreachable.
+    if (/\.(txt|md|markdown)$/i.test(file.name) && readerErrorMessage(error) === 'PC fora de alcance') {
+      try {
+        const saved = await readerStore.addText(readerTitleInput() || file.name.replace(/\.[^.]+$/, ''), await file.text())
+        readerUploadDone(saved.meta, ' · salvo no celular, sincroniza com o PC depois')
+        return
+      } catch { /* fall through to the error */ }
+    }
+    readerUpload = { busy: false, fraction: 0, label: '', error: `Não foi possível adicionar ${file.name}: ${readerErrorMessage(error)}` }
+    renderMobileReader()
+  }
+})
+
+document.getElementById('readerPasteSave')?.addEventListener('click', async () => {
+  const area = document.getElementById('readerPaste') as HTMLTextAreaElement | null
+  const text = area?.value || ''
+  if (!text.trim() || readerUpload.busy) return
+  readerUpload = { busy: true, fraction: 0.5, label: 'Salvando texto…' }
+  renderMobileReader()
+  try {
+    const saved = await readerStore.addText(readerTitleInput(), text)
+    if (area) area.value = ''
+    ;(document.getElementById('readerPasteBox') as HTMLDetailsElement | null)?.removeAttribute('open')
+    readerUploadDone(saved.meta, saved.offline ? ' · salvo no celular, sincroniza com o PC depois' : '')
+  } catch (error) {
+    readerUpload = { busy: false, fraction: 0, label: '', error: `Não foi possível salvar: ${readerErrorMessage(error)}` }
+    renderMobileReader()
+  }
+})
+
+document.getElementById('readerChatQuery')?.addEventListener('input', (event) => {
+  readerChatQuery = (event.target as HTMLInputElement).value.trim()
+  clearTimeout(readerChatQueryTimer)
+  readerChatQueryTimer = setTimeout(() => void readerStore.refreshConversations(readerChatQuery), 350)
+})
+
+document.querySelector('[data-view="reader"]')?.addEventListener('click', async (event) => {
+  const target = (event.target as HTMLElement).closest<HTMLElement>('[data-reader-open],[data-reader-remove],[data-reader-gesture]')
+  if (!target) return
+  if (target.dataset.readerGesture) {
+    await readerPhoneGesture(target.dataset.readerGesture as 'scroll_down' | 'scroll_up' | 'tap')
+    return
+  }
+  if (target.dataset.readerOpen) {
+    const kind: ReaderKind = target.dataset.readerOpen === 'conversation' ? 'conversation' : 'document'
+    const id = target.dataset.readerId || ''
+    const meta = kind === 'document' ? readerStore.documents.find((doc) => doc.id === id) : readerStore.conversations.find((item) => item.id === id)
+    openReaderOnGlasses(kind, id, meta?.title || '')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+    return
+  }
+  const removeId = target.dataset.readerRemove || ''
+  if (removeId) {
+    // Two taps: the first arms the button for four seconds.
+    if (readerRemoveArmed !== removeId) {
+      readerRemoveArmed = removeId
+      clearTimeout(readerRemoveTimer)
+      readerRemoveTimer = setTimeout(() => { readerRemoveArmed = ''; renderMobileReader() }, 4000)
+      renderMobileReader()
+      return
+    }
+    readerRemoveArmed = ''
+    try {
+      await readerStore.remove(removeId)
+    } catch (error) {
+      readerUpload = { busy: false, fraction: 0, label: '', error: `Não foi possível remover: ${readerErrorMessage(error)}` }
+    }
+    renderMobileReader()
+  }
+})
+
+document.querySelector('[data-view="reader"]')?.addEventListener('click', (event) => {
+  const auto = (event.target as HTMLElement).closest<HTMLElement>('[data-reader-auto]')
+  if (!auto) return
+  void applyG2Effect({ type: 'reader_autoscroll', on: auto.dataset.readerAuto === 'on' })
+})
+
+document.querySelector('[data-view="reader"]')?.addEventListener('change', (event) => {
+  const wpm = (event.target as HTMLElement).closest<HTMLSelectElement>('[data-reader-wpm]')
+  if (wpm) {
+    readerWpm = Math.max(80, Math.min(600, Number(wpm.value) || 200))
+    try { localStorage.setItem(READER_WPM_KEY, String(readerWpm)) } catch { /* memory only */ }
+    readerAutoPageKey = ''
+    renderOptimisticG2Page()
+    renderMobileReader()
+    return
+  }
+  const seek = (event.target as HTMLElement).closest<HTMLInputElement>('.reader-mirror-seek')
+  const open = readerReadingOnGlasses()
+  if (!seek || !open) return
+  const pages = g2DisplayCore.readerPages(open)
+  g2SemanticPageIndex = Math.max(0, Math.min(pages.length - 1, Number(seek.value) - 1))
+  g2Revision += 1
+  readerStore.setPosition(g2ReaderKind, g2ReaderItemId, g2SemanticPageIndex, pages.length, open.title)
+  renderOptimisticG2Page()
+  sendG2State('phone_reader_seek')
+  renderMobileReader()
+})
+
 function renderMobileProducts() {
   renderMobileCockpit()
   renderMobileSearch()
   renderMobileWorkout()
   renderMobileSystem()
   renderMobileMeetings()
+  renderMobileReader()
+  renderMobileHealth()
 }
+
+// --- Health (phone) ---------------------------------------------------------
+function healthEscape(value: any) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] as string))
+}
+const HEALTH_WEEKDAYS = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb']
+function healthDay(date: string) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date || ''))
+  if (!m) return ''
+  return `${HEALTH_WEEKDAYS[new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay()]} ${+m[3]}`
+}
+function healthNumber(value: any) {
+  const n = Number(value)
+  return value === null || value === undefined || !Number.isFinite(n) ? '—' : Math.round(n).toLocaleString('pt-BR')
+}
+function healthBars(rows: { label: string; value: number | null; text: string }[], max: number) {
+  return `<div class="health-bars">${rows.map((row) => {
+    const width = row.value && max ? Math.max(3, Math.min(100, (row.value / max) * 100)) : 0
+    return `<div class="health-bar-row"><span class="health-bar-label">${healthEscape(row.label)}</span><span class="health-bar-track"><span class="health-bar-fill" style="width:${width.toFixed(1)}%"></span></span><span class="health-bar-value">${healthEscape(row.text)}</span></div>`
+  }).join('')}</div>`
+}
+function healthSparkline(values: (number | null)[], label: string) {
+  const points = values.map((v, i) => [i, v]).filter(([, v]) => v !== null && Number.isFinite(Number(v))) as [number, number][]
+  if (points.length < 2) return ''
+  const min = Math.min(...points.map(([, v]) => v)); const max = Math.max(...points.map(([, v]) => v))
+  const span = max - min || 1
+  const w = 300; const h = 54; const step = w / Math.max(1, values.length - 1)
+  const d = points.map(([i, v], k) => `${k ? 'L' : 'M'}${(i * step).toFixed(1)},${(h - 4 - ((v - min) / span) * (h - 8)).toFixed(1)}`).join(' ')
+  return `<svg class="health-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="${healthEscape(label)}"><path d="${d}" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`
+}
+function renderMobileHealth() {
+  const host = document.getElementById('healthBody')
+  if (!host) return
+  const summary = healthStore.summary || {}
+  const freshness = document.getElementById('healthFreshness')
+  if (freshness) {
+    const age = healthStore.fetchedAt ? new Date(healthStore.fetchedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : ''
+    freshness.textContent = healthStore.status === 'loading' ? 'Atualizando…' : (healthStore.status === 'offline' ? (age ? `PC offline · cópia de ${age}` : 'PC offline') : (summary.coverage?.last_day ? `dados até ${healthDay(summary.coverage.last_day)}` : ''))
+  }
+  const ingest = document.getElementById('healthIngestUrl')
+  if (ingest) ingest.textContent = `${PROVIDER_HTTP_URL}/v1/health/ingest`
+  const syncStatus = document.getElementById('healthSyncStatus')
+  if (syncStatus) syncStatus.innerHTML = healthSyncLine(summary)
+  const job = summary.import || {}
+  const importing = job.running ? `<div class="health-card health-importing">Importando <b>${healthEscape(job.file)}</b>${job.progress_mb ? ` · ${job.progress_mb} MB lidos` : ''}… pode levar alguns minutos.</div>` : ''
+  const lastResult = job.last && job.last.ok === false ? `<div class="product-error">A última importação falhou: ${healthEscape(job.last.error)}</div>` : ''
+  if (!healthStore.hasData()) {
+    host.innerHTML = importing + lastResult + `<div class="product-empty">${healthStore.status === 'offline' ? 'O PC não respondeu e ainda não há uma cópia no celular.' : 'Ainda não há dados de saúde. Exporte do app Saúde do iPhone e envie abaixo — leva 2 minutos.'}</div>`
+    const how = document.getElementById('healthHowTo') as HTMLDetailsElement | null
+    if (how && !how.dataset.touched) how.open = true
+    return
+  }
+  const night = summary.last_night || {}
+  const avg = summary.averages || {}
+  const act = summary.today_activity || {}
+  const body = summary.body || {}
+  const workouts = summary.workouts || {}
+  const insights = (summary.insights || []).map((i: any) => `<li class="health-insight ${healthEscape(i.tone)}">${healthEscape(i.text)}</li>`).join('')
+  const stageTotal = (night.deep_min || 0) + (night.core_min || 0) + (night.rem_min || 0) + (night.awake_min || 0)
+  const stage = (key: string, label: string) => stageTotal && night[key] ? `<span class="health-stage ${key}" style="flex:${night[key]}" title="${label} ${minutesLabel(night[key])}"></span>` : ''
+  const nights = (summary.nights || []).slice(0, 7).reverse()
+  const days = (summary.activity_days || []).slice().reverse()
+  const trend = summary.trend || []
+  const delta = (a: any, b: any, unit = '') => (Number.isFinite(Number(a)) && Number.isFinite(Number(b)) && Math.round(a - b) !== 0 ? ` <span class="health-delta">${a - b > 0 ? '+' : '−'}${Math.abs(Math.round(a - b))}${unit}</span>` : '')
+  host.innerHTML = importing + lastResult + `
+    ${insights ? `<ul class="health-insights">${insights}</ul>` : ''}
+    <div class="health-grid">
+      <div class="health-card"><div class="health-kicker">Última noite</div><div class="health-big">${minutesLabel(night.asleep_min)}</div><div class="product-muted">${night.start ? `${healthEscape(night.start)}–${healthEscape(night.end)} · ` : ''}média 90d ${minutesLabel(avg.sleep_90)}</div>
+        ${stageTotal ? `<div class="health-stages">${stage('deep_min', 'Profundo')}${stage('core_min', 'Leve')}${stage('rem_min', 'REM')}${stage('awake_min', 'Acordado')}</div><div class="health-legend"><span class="deep_min">Profundo ${minutesLabel(night.deep_min)}</span><span class="core_min">Leve ${minutesLabel(night.core_min)}</span><span class="rem_min">REM ${minutesLabel(night.rem_min)}</span></div>` : ''}</div>
+      <div class="health-card"><div class="health-kicker">${act.date === summary.today ? 'Hoje' : 'Ontem'}</div><div class="health-big">${healthNumber(act.steps)}</div><div class="product-muted">passos · ${healthNumber(act.exercise_min)} min exercício · ${healthNumber(act.active_kcal)} kcal</div></div>
+      <div class="health-card"><div class="health-kicker">Coração</div><div class="health-big">${healthNumber(avg.resting_hr_7)}<small> bpm</small></div><div class="product-muted">FC de repouso 7d${delta(avg.resting_hr_7, avg.resting_hr_90)} · VFC ${healthNumber(avg.hrv_7)} ms${body.vo2max ? ` · VO₂ ${body.vo2max}` : ''}</div></div>
+      <div class="health-card"><div class="health-kicker">Treinos</div><div class="health-big">${healthNumber(workouts.week_count)}<small> nesta semana</small></div><div class="product-muted">média ${workouts.weekly_avg_12 ?? '—'}/semana${body.weight_kg ? ` · peso ${body.weight_kg} kg` : ''}</div></div>
+    </div>
+    <div class="product-section"><div class="product-section-label">Sono · 7 noites</div>${healthBars(nights.map((n: any) => ({ label: healthDay(n.date), value: n.asleep_min, text: minutesLabel(n.asleep_min) })), 600)}</div>
+    <div class="product-section"><div class="product-section-label">Passos · 7 dias</div>${healthBars(days.map((d: any) => ({ label: healthDay(d.date), value: d.steps, text: healthNumber(d.steps) })), Math.max(12000, ...days.map((d: any) => Number(d.steps) || 0)))}</div>
+    <div class="product-section"><div class="product-section-label">Últimos treinos</div>${(workouts.recent || []).slice(0, 8).map((w: any) => `<div class="health-row"><span>${healthDay(w.date)}</span><b>${healthEscape(w.type)}</b><span>${minutesLabel(w.duration_min)}${w.kcal ? ` · ${w.kcal} kcal` : ''}${w.avg_hr ? ` · ${w.avg_hr} bpm` : ''}</span></div>`).join('') || '<div class="product-muted">Nenhum treino registrado.</div>'}</div>
+    ${trend.length > 1 ? `<div class="product-section"><div class="product-section-label">${trend.length} meses</div>
+      <div class="health-trend"><div><span>Sono médio</span>${healthSparkline(trend.map((m: any) => m.sleep_min), 'Sono médio por mês')}</div><div><span>Passos/dia</span>${healthSparkline(trend.map((m: any) => m.steps), 'Passos por mês')}</div><div><span>FC repouso</span>${healthSparkline(trend.map((m: any) => m.resting_hr), 'FC de repouso por mês')}</div></div>
+      <div class="product-muted">${healthEscape(trend[0].month)} → ${healthEscape(trend[trend.length - 1].month)} · ${healthNumber(summary.coverage?.days)} dias · ${healthNumber(summary.coverage?.workouts)} treinos</div></div>` : ''}
+  `
+}
+
+function openHealthOnGlasses() {
+  activePage = G2_PAGE_INDEX.health ?? 3
+  g2History = []
+  g2Route = 'health'
+  g2SemanticPageIndex = 0
+  selectedItemIndex = 0
+  g2Revision += 1
+  renderOptimisticG2Page()
+  sendG2State('phone_health_open')
+}
+
+document.getElementById('healthHowTo')?.addEventListener('toggle', (event) => {
+  (event.currentTarget as HTMLElement).dataset.touched = '1'
+})
+
+// "Última sincronização: há 12 min · Health Auto Export" — or a warning when the
+// automatic sync has gone quiet, which is otherwise invisible until the numbers
+// on the glasses are days old.
+function healthSyncLine(summary: any) {
+  const coverage = summary?.coverage || {}
+  const at = coverage.last_import_at ? Date.parse(coverage.last_import_at) : NaN
+  const sources: Record<string, string> = { health_auto_export_rest: 'Health Auto Export', ios_shortcut: 'Atalhos do iPhone', apple_health_export: 'exportação do app Saúde', health_auto_export: 'Health Auto Export (arquivo)' }
+  const source = sources[String(coverage.last_import_source || '')] || String(coverage.last_import_source || '')
+  if (!Number.isFinite(at)) return '<span class="product-muted">Nenhuma sincronização ainda.</span>'
+  const minutes = Math.max(0, Math.round((Date.now() - at) / 60000))
+  const ago = minutes < 2 ? 'agora há pouco' : minutes < 90 ? `há ${minutes} min` : minutes < 48 * 60 ? `há ${Math.round(minutes / 60)} h` : `há ${Math.round(minutes / 1440)} dias`
+  const automatic = ['health_auto_export_rest', 'ios_shortcut'].includes(String(coverage.last_import_source || ''))
+  const stale = automatic && minutes > 36 * 60
+  return `<span class="${stale ? 'product-error' : 'product-muted'}">Última sincronização: ${ago} · ${healthEscape(source)}${stale ? ' — a automação parou de enviar; abra o app no iPhone e confira.' : ''}</span>`
+}
+
+document.getElementById('healthAutoSync')?.addEventListener('click', async (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLElement>('[data-health-copy]')
+  if (!button) return
+  const kind = button.dataset.healthCopy
+  const token = readHttpRelayToken()
+  if (kind === 'reveal') {
+    const header = document.getElementById('healthIngestHeader')
+    const shown = button.textContent === 'Ocultar'
+    if (header) header.textContent = shown ? 'Authorization: Bearer ••••••' : `Authorization: Bearer ${token || '(sem token configurado)'}`
+    button.textContent = shown ? 'Mostrar' : 'Ocultar'
+    return
+  }
+  const text = kind === 'url' ? `${PROVIDER_HTTP_URL}/v1/health/ingest` : token
+  try {
+    await navigator.clipboard.writeText(text)
+    button.textContent = 'Copiado'
+  } catch {
+    // Some WebViews refuse the clipboard: show the value so it can be selected.
+    button.textContent = 'Use Mostrar'
+  }
+  setTimeout(() => { button.textContent = kind === 'url' ? 'Copiar' : 'Copiar token' }, 2500)
+})
+document.getElementById('healthOpenG2')?.addEventListener('click', () => openHealthOnGlasses())
+document.getElementById('healthImportNow')?.addEventListener('click', async () => {
+  const status = document.getElementById('healthUploadStatus')
+  try {
+    const result = await healthStore.importInbox()
+    if (status) status.textContent = result?.started ? `Importando ${result.file || 'arquivo'}…` : (result?.running ? 'Uma importação já está em andamento.' : 'Nenhum arquivo novo na pasta 07_Health/inbox.')
+  } catch (error: any) {
+    if (status) status.textContent = `PC não respondeu: ${String(error?.message || error).slice(0, 120)}`
+  }
+})
+document.getElementById('healthFile')?.addEventListener('change', async (event) => {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  const status = document.getElementById('healthUploadStatus')
+  if (!file || !status) return
+  if (file.size > HEALTH_MAX_UPLOAD_BYTES) { status.textContent = 'Arquivo grande demais para enviar pelo celular. Use a pasta do OneDrive.'; return }
+  try {
+    await healthStore.upload(file, (fraction, label) => {
+      status.innerHTML = `<div class="reader-progress"><div class="reader-progress-bar" style="width:${Math.round(fraction * 100)}%"></div></div>${healthEscape(label)}`
+    })
+  } catch (error: any) {
+    status.textContent = `Falhou: ${String(error?.message || error).slice(0, 160)}`
+  }
+})
 
 document.getElementById('mobileMeetings')?.addEventListener('click', (event) => {
   const target = (event.target as HTMLElement).closest<HTMLElement>('[data-mm-view],[data-mm-action],[data-mm-display-mode],[data-mm-transcript],[data-mm-prep-select]')
@@ -2042,7 +2677,27 @@ document.getElementById('mobileCockpit')?.addEventListener('click', (event) => {
   renderMobileCockpit()
 })
 
+// Weight and reps are saved on change (blur / Enter), not per keystroke: a
+// save re-renders the list, which would steal the field from a typing thumb.
+document.getElementById('mobileWorkout')?.addEventListener('change', (event) => {
+  const input = (event.target as HTMLElement).closest<HTMLInputElement>('[data-set-kg],[data-set-reps]')
+  if (!input) return
+  const row = input.closest('.workout-sets')
+  const kg = row?.querySelector<HTMLInputElement>('[data-set-kg]')?.value || ''
+  const reps = row?.querySelector<HTMLInputElement>('[data-set-reps]')?.value || ''
+  workoutLog.setWeight(String(input.dataset.exerciseId || ''), kg ? Number(kg.replace(',', '.')) : null, reps ? Number(reps) : null)
+})
+
 document.getElementById('mobileWorkout')?.addEventListener('click', (event) => {
+  const setButton = (event.target as HTMLElement).closest<HTMLElement>('[data-set-done],[data-set-undo],[data-rest-skip]')
+  if (setButton) {
+    if (setButton.hasAttribute('data-rest-skip')) { workoutLog.skipRest(); renderMobileWorkout(); return }
+    const found = workoutExerciseFrom(setButton)
+    if (!found) return
+    if (setButton.hasAttribute('data-set-undo')) workoutLog.undo(found.id)
+    else workoutLog.markSet({ workoutCode: String(found.workout.code || ''), exerciseId: found.id, exerciseName: String(found.exercise.name || ''), restSeconds: Number(found.exercise.rest_seconds) || 90, source: 'phone' })
+    return
+  }
   const target = (event.target as HTMLElement).closest<HTMLElement>('[data-mobile-workout],#mobileWorkoutBack,#mobileWorkoutAdvanced')
   if (!target) return
   if (target.id === 'mobileWorkoutBack') mobileWorkoutCode = ''
@@ -2104,7 +2759,9 @@ async function refreshMobileProduct(view = currentView, force = false) {
       mobileSummaryFetchedAt = Date.now()
     }
     const normalized = domain === 'workouts' ? (value.plan || value) : value
-    if (domain === 'workouts' && (!Array.isArray(normalized?.workouts) || normalized.workouts.length !== 6)) return
+    // Any non-empty plan is valid. This used to demand exactly six workouts, so
+    // the 5-day plan (since 2026-09-21) was silently discarded on every refresh.
+    if (domain === 'workouts' && (!Array.isArray(normalized?.workouts) || !normalized.workouts.length)) return
     if (domain === 'system' && !Array.isArray(value.services)) return
     if (domain === 'today') mobileToday = normalized
     else if (domain === 'sumexamples') mobileSumexamples = normalized
@@ -2125,15 +2782,20 @@ async function refreshMobileProduct(view = currentView, force = false) {
     tasks.push(run('today', api(`/v1/today?profile=${phoneProfileSelected}`)))
     tasks.push(run('sumexamples', api('/v1/mobile/sumexamples')))
   }
-  if (force || view === 'workout' || !Array.isArray(mobileWorkoutPlan?.workouts) || mobileWorkoutPlan.workouts.length !== 6) {
+  if (force || view === 'workout' || !Array.isArray(mobileWorkoutPlan?.workouts) || !mobileWorkoutPlan.workouts.length) {
     tasks.push(run('workouts', api(`/v1/brain/workout?profile=${phoneProfileSelected}`)))
   }
+  // Today's sets and last weights; any queued offline sets go first.
+  if (force || view === 'workout' || view === 'cockpit') tasks.push(workoutLog.refresh())
   if (force || view === 'system' || !mobileSystemHealth) {
     tasks.push(run('system', api('/v1/system/health')))
   }
   // The Search panel carries its own history; it is small, read-only, and has
   // no cache domain of its own because a stale question list is useless.
   if (force || view === 'search') tasks.push(refreshSearchHistory().then(() => renderMobileSearch()))
+  if (force || view === 'reader' || readerStore.status === 'idle') tasks.push(readerStore.refresh())
+  // While an import runs the summary is re-read so its progress shows.
+  if (force || view === 'health' || healthStore.status === 'idle' || healthStore.importing()) tasks.push(healthStore.refresh())
   await Promise.allSettled(tasks)
 }
 
@@ -2832,6 +3494,8 @@ type G2Layout = {
   status?: G2BodyLayout
   // The elapsed clock's own container, or null when nothing is recording.
   timer?: (G2BodyLayout & { id: number; name: string }) | null
+  // A chart screen's image container (Health sleep, Cockpit week), or null.
+  image?: (G2BodyLayout & { id: number; name: string }) | null
 }
 
 const WIDE_LAYOUT: G2Layout = {
@@ -2859,6 +3523,7 @@ function sameLayout(a: G2Layout, b: G2Layout) {
     // Only the timer's presence and geometry belong here — its *text* changes
     // every second and must never trigger a page rebuild.
     && boxKey(a.timer) === boxKey(b.timer)
+    && boxKey(a.image) === boxKey(b.image)
 }
 
 function buildPageDefinition(layout: G2Layout) {
@@ -2905,6 +3570,15 @@ function buildPageDefinition(layout: G2Layout) {
     }))
   }
   const definition: any = { containerTotalNum: objects.length, textObject: objects }
+  // A chart screen adds one image container beside the text column. The SDK
+  // creates it empty; sendChartImage fills it once the rebuild has landed.
+  if (layout.image && typeof ImageContainerProperty === 'function') {
+    definition.imageObject = [new ImageContainerProperty({
+      xPosition: layout.image.x, yPosition: layout.image.y, width: layout.image.width, height: layout.image.height,
+      containerID: layout.image.id, containerName: layout.image.name,
+    })]
+    definition.containerTotalNum += 1
+  }
   // Every rebuild has to re-send the menu. The SDK is explicit that an OMITTED
   // menuObject clears the custom menu and restores the OS default — so a Focus
   // to Wide switch, or the timer appearing, would silently delete the meeting
@@ -2957,6 +3631,8 @@ async function applyG2Layout(layout: G2Layout) {
       // A rebuilt page starts from the content in the definition, so the local
       // mirror has to be dropped or the next upgrade would be deduped away.
       renderedContainerText.clear()
+      // A new page has an empty image container, whatever was sent before.
+      sentChartKey = ''
       perfMark('g2-layout-applied', { mode: layout.mode, x: layout.body.x, y: layout.body.y, w: layout.body.width, h: layout.body.height })
       renderOptimisticG2Page()
     }
@@ -2967,6 +3643,49 @@ async function applyG2Layout(layout: G2Layout) {
     const next = pendingLayout
     pendingLayout = null
     if (next) void applyG2Layout(next)
+    else void sendChartImage()
+  }
+}
+
+// --- Chart images --------------------------------------------------------------
+// One image send at a time, never during a page rebuild (an image sent into a
+// container that is being recreated is lost), and only when the chart changed.
+// A send takes ~300 ms over BLE; the latest chart wins if several queue up.
+let wantedChart: { key: string; spec: any; container: { id: number; name: string } } | null = null
+let sentChartKey = ''
+let chartSendInFlight = false
+
+function noteChart(render: any) {
+  const chart = render?.chart
+  wantedChart = chart && render?.layout?.image ? { key: String(chart.key), spec: chart.spec, container: chart.container } : null
+  if (wantedChart && wantedChart.key !== sentChartKey) void sendChartImage()
+}
+
+async function sendChartImage() {
+  if (chartSendInFlight || layoutRebuildInFlight) return
+  const chart = wantedChart
+  if (!chart || chart.key === sentChartKey || !appliedG2Layout.image) return
+  if (!startupAttempted || !bridgeAvailable || typeof (bridge as any).updateImageRawData !== 'function') return
+  const drawn = g2Chart.renderChart(chart.spec)
+  if (!drawn) return
+  chartSendInFlight = true
+  try {
+    const result = await (bridge as any).updateImageRawData(new ImageRawDataUpdate({
+      containerID: chart.container.id,
+      containerName: chart.container.name,
+      imageData: Array.from(drawn.png as Uint8Array),
+    }))
+    const ok = String(result) === 'success' || result === true || result === 0
+    if (ok) sentChartKey = chart.key
+    else setText('phoneStatus', `G2 chart image not shown (${String(result)}); the text column still has the numbers.`)
+    perfMark('g2-chart-image', { kind: chart.spec?.kind, bytes: drawn.png.length, result: String(result) })
+    if (String((import.meta as any).env?.VITE_G2_SIMULATOR_TRACE || '') === '1') console.info(`[EvenBrainG2] chart kind=${chart.spec?.kind} bytes=${drawn.png.length} result=${String(result)}`)
+  } catch (error: any) {
+    setText('phoneStatus', `G2 chart image failed: ${error?.message || error}`)
+  } finally {
+    chartSendInFlight = false
+    // A newer chart may have been asked for while this one was on the wire.
+    if (wantedChart && wantedChart.key !== sentChartKey && wantedChart.key !== chart.key) void sendChartImage()
   }
 }
 
@@ -3205,11 +3924,14 @@ function applySharedSimulatorFrame(simulator: any, reason = 'shared_core') {
   g2WorkoutCode = String(page.workoutCode ?? g2WorkoutCode)
   g2ExerciseId = String(page.exerciseId ?? g2ExerciseId)
   g2ServiceId = String(page.serviceId ?? g2ServiceId)
+  g2ReaderItemId = String(page.readerItemId ?? g2ReaderItemId)
+  g2ReaderKind = page.readerKind === 'conversation' ? 'conversation' : (page.readerKind === 'document' ? 'document' : g2ReaderKind)
   g2Revision = Number(page.revision ?? g2Revision)
   workoutSubMenu = page.workoutSubMenu || workoutSubMenu
   workoutProfileSelected = page.workoutProfileSelected || workoutProfileSelected
   const layout: G2Layout = render.layout || WIDE_LAYOUT
   if (!sameLayout(layout, appliedG2Layout)) void applyG2Layout(layout)
+  noteChart(render)
   // The body is the touch target. Handing it an empty string is what silently
   // killed the touchpad in the middle of a meeting, so it always gets text.
   upgrade(1, 'transcript', render.containers[1] || render.body || 'Even Brain')
@@ -3239,6 +3961,8 @@ function localG2State() {
     workoutCode: g2WorkoutCode,
     exerciseId: g2ExerciseId,
     serviceId: g2ServiceId,
+    readerItemId: g2ReaderItemId,
+    readerKind: g2ReaderKind,
     revision: g2Revision,
     workoutProfileSelected,
     voiceSearchListening,
@@ -3273,6 +3997,12 @@ function localG2Context() {
     summaryStatusLine: summaryStatusLine(),
     workoutPlan: mobileWorkoutPlan || { workouts: [] },
     todayWorkout: mobileToday?.workoutPreview || null,
+    reader: readerStore.context(),
+    readerAutoScroll,
+    readerWpm,
+    health: healthStore.context(),
+    workoutLog: workoutLog.context(),
+    glassesBattery,
     systemHealth: mobileSystemHealth || { status: wsStateLabel(), services: [] },
     connectionPresence: ws?.readyState === WebSocket.OPEN ? 'connected' : 'attention',
     recording: Boolean(mobileMeetingState?.active),
@@ -3402,6 +4132,7 @@ async function publishSearchResultToSharedCore(data: any) {
 
 // First G2 paint is cache/local-state driven; provider reconciliation is
 // background work and cannot hold the display on a loading frame.
+g2LayoutReady = true
 renderOptimisticG2Page()
 void syncSharedHudFromProvider()
 
@@ -4906,6 +5637,46 @@ async function applyG2Effect(effect: any): Promise<boolean> {
       selectedItemIndex = 0
       renderOptimisticG2Page()
     }
+  } else if (effect?.type === 'workout_set_done') {
+    effectHandled = true
+    workoutLog.markSet({ workoutCode: String(effect.workoutCode || ''), exerciseId: String(effect.exerciseId || ''), exerciseName: String(effect.exerciseName || ''), restSeconds: Number(effect.restSeconds) || 90, source: 'g2' })
+    const done = workoutLog.setsDone(String(effect.exerciseId || ''))
+    transientStatus.push(effect.sets ? `Set ${done}/${effect.sets} saved` : `Set ${done} saved`, 'confirmation', 2500)
+    renderOptimisticG2Page()
+  } else if (effect?.type === 'workout_set_undo') {
+    effectHandled = true
+    workoutLog.undo(String(effect.exerciseId || ''))
+    transientStatus.push('Last set removed', 'confirmation', 2500)
+    renderOptimisticG2Page()
+  } else if (effect?.type === 'workout_rest_skip') {
+    effectHandled = true
+    workoutLog.skipRest()
+    renderOptimisticG2Page()
+  } else if (effect?.type === 'reader_autoscroll') {
+    effectHandled = true
+    readerAutoScroll = effect.on === true
+    readerAutoPageKey = ''
+    if (readerAutoScroll) transientStatus.push(`Auto-scroll on · ${readerWpm} wpm`, 'confirmation', 2500)
+    renderOptimisticG2Page()
+    if (currentView === 'reader') renderMobileReader()
+  } else if (effect?.type === 'health_refresh') {
+    effectHandled = true
+    void healthStore.refresh()
+  } else if (effect?.type === 'reader_refresh') {
+    effectHandled = true
+    void readerStore.refresh()
+  } else if (effect?.type === 'reader_conversations_refresh') {
+    effectHandled = true
+    void readerStore.refreshConversations()
+  } else if (effect?.type === 'reader_open') {
+    effectHandled = true
+    const kind: ReaderKind = effect.kind === 'conversation' ? 'conversation' : 'document'
+    readerStore.setPosition(kind, String(effect.id), readerStore.positionOf(kind, String(effect.id))?.page || 0, readerStore.positionOf(kind, String(effect.id))?.total || 1, String(effect.title || ''))
+    void readerStore.openItem(kind, String(effect.id), String(effect.title || ''))
+  } else if (effect?.type === 'reader_position') {
+    effectHandled = true
+    readerStore.setPosition(effect.kind === 'conversation' ? 'conversation' : 'document', String(effect.id), Number(effect.page) || 0, Number(effect.total) || 1, String(effect.title || ''))
+    if (currentView === 'reader') renderMobileReader()
   } else if (effect?.type === 'open_phone_answer') {
     effectHandled = true
     setView('search')
@@ -5169,8 +5940,46 @@ setInterval(() => {
     // container and is drawn for the whole recording, so it has to keep ticking
     // even while the user is looking at Cockpit or Search.
     renderOptimisticG2Page()
+  } else {
+    // The rest countdown is drawn on the exercise screen once a second while it
+    // runs (and for the minute of "rest over" after); the renderer dedupes
+    // identical frames, so nothing is sent between changes.
+    if (String(g2Route) === 'exercise_detail' && workoutLog.restVisible()) renderOptimisticG2Page()
+    // On the phone only the banner is redrawn, so a weight being typed keeps focus.
+    const restBanner = currentView === 'workout' ? document.querySelector('#mobileWorkout .workout-rest') : null
+    if (restBanner) restBanner.outerHTML = workoutRestBanner() || ''
+    readerAutoTick()
   }
 }, 1000)
+
+// Teleprompter: turn the page once the wearer has had time to read it. The
+// clock restarts whenever the page changes for any reason (a swipe, Press to
+// the next section), so a manual turn never gets a second, automatic one.
+function readerAutoTick() {
+  if (!readerAutoScroll) return
+  if (String(g2Route) !== 'reader_page') {
+    readerAutoScroll = false
+    readerAutoPageKey = ''
+    return
+  }
+  const key = `${g2ReaderKind}:${g2ReaderItemId}:${g2SemanticPageIndex}`
+  if (key !== readerAutoPageKey) {
+    readerAutoPageKey = key
+    readerAutoPageAt = Date.now()
+    return
+  }
+  const waitMs = g2DisplayCore.readerAutoAdvanceMs(localG2State(), localG2Context())
+  if (!waitMs) {
+    // Last page (or nothing open): stop instead of ticking forever.
+    readerAutoScroll = false
+    showTransient('Auto-scroll finished', 'confirmation', 2500)
+    return
+  }
+  if (Date.now() - readerAutoPageAt < waitMs) return
+  const { effect } = applyLocalG2Gesture('scroll_down')
+  sendG2State('reader_autoscroll')
+  void applyG2Effect(effect)
+}
 
 // --- App lifecycle ---------------------------------------------------------
 // The rule, stated once so both handlers below can be read against it:

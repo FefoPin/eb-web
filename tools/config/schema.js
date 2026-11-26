@@ -198,6 +198,8 @@ function validateConfig(input) {
   for (const device of ["g2", "iphone"]) {
     if (typeof config.devices?.[device]?.enabled !== "boolean") add(`devices.${device}.enabled`, "must be a boolean");
   }
+  // Installation edition (tools/edition.js). Absent means "full".
+  if (config.features?.edition != null && !["full", "meetings"].includes(config.features.edition)) add("features.edition", "must be \"full\" or \"meetings\"");
   for (const [path, value, protocols] of [
     ["integrations.notebooklm.bridgeUrl", config.integrations.notebooklm.bridgeUrl, ["http:", "https:"]],
     ["devices.g2.relayUrl", config.devices.g2.relayUrl, ["https:", "wss:"]],

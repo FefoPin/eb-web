@@ -459,6 +459,33 @@
         .hist-item .m { margin-top: 3px; font-family: var(--font-mono); font-size: 10.5px; color: var(--subtle-foreground); }
         .hist-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
         .hist-actions .btn { padding: 4px 9px; font-size: 11px; }
+
+        /* ---------- In-browser meeting reader (summary / transcript / translation) ---------- */
+        /* Above the history drawer it is opened from (300/301), below confirm modals (400). */
+        .reader-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 350; display: none; }
+        .reader-overlay.open { display: block; }
+        .reader {
+            position: fixed; z-index: 351; display: none; flex-direction: column;
+            left: 50%; top: 4vh; transform: translateX(-50%);
+            width: min(920px, calc(100vw - 32px)); height: 92vh;
+            /* Resizable from the corner; the content scrolls inside. */
+            resize: both; overflow: hidden; min-width: 320px; min-height: 300px; max-width: calc(100vw - 16px);
+            background: var(--elevated); color: var(--foreground);
+            border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.35);
+        }
+        .reader.open { display: flex; }
+        .reader-head { display: flex; align-items: flex-start; gap: 10px; padding: 14px 16px 8px; border-bottom: 1px solid var(--border); }
+        .reader-head h3 { margin: 0; font-size: 16px; }
+        .reader-head .m { margin-top: 3px; font-family: var(--font-mono); font-size: 11px; color: var(--subtle-foreground); }
+        .reader-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--border); }
+        .reader-tools .spacer { flex: 1; }
+        .reader-body { flex: 1; overflow-y: auto; padding: 14px 20px 24px; font-size: 14.5px; line-height: 1.6; }
+        .reader-body h4 { margin: 18px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted-foreground); }
+        .reader-body h4:first-child { margin-top: 0; }
+        .reader-body ul { margin: 4px 0 8px; padding-left: 1.3em; }
+        .reader-body p { margin: 4px 0 8px; }
+        .reader-body .muted { color: var(--subtle-foreground); }
+        .reader-body pre { white-space: pre-wrap; word-wrap: break-word; font: inherit; margin: 0; }
         #historySearch { width: 100%; margin-bottom: 10px; }
 
         /* ---------- reset confirm dialog ---------- */
@@ -520,6 +547,7 @@
                     <button id="btnStart" class="btn btn-outline" onclick="controlMeeting('start')">▶ Start recording</button>
                     <button id="btnPause" class="btn btn-outline" style="display:none;" onclick="controlMeeting('pause')">⏸ Pause</button>
                     <button id="btnStop" class="btn btn-primary" style="display:none;" onclick="controlMeeting('stop')">💾 Save &amp; finish</button>
+                    <button id="btnMiniWindow" class="btn btn-outline" onclick="openMiniWindow()" title="Transcript and tips in a small window that stays on top of the call">⧉ Mini window</button>
                     <div class="menu-wrap">
                         <button class="btn btn-ghost btn-icon" onclick="toggleMenu()" aria-label="More options">⋯</button>
                         <div class="menu-pop" id="overflowMenu">
@@ -747,6 +775,30 @@
             <input id="historySearch" class="field" type="text" placeholder="Search meetings…" oninput="renderHistoryList()">
             <div id="histList"></div>
         </div>
+    </div>
+
+    <!-- In-browser meeting reader: read the summary without downloading -->
+    <div class="reader-overlay" id="readerOverlay" onclick="closeMeetingReader()"></div>
+    <div class="reader" id="meetingReader" role="dialog" aria-modal="true" aria-labelledby="readerTitle">
+        <div class="reader-head">
+            <div style="flex:1;min-width:0;">
+                <h3 id="readerTitle" data-i18n-skip></h3>
+                <div class="m" id="readerMeta" data-i18n-skip></div>
+            </div>
+            <button class="btn btn-ghost btn-icon" onclick="closeMeetingReader()" aria-label="Close">✕</button>
+        </div>
+        <div class="reader-tools">
+            <div class="tabs" id="readerTabs">
+                <button class="active" data-tab="overview" onclick="setReaderTab('overview')">Summary</button>
+                <button data-tab="transcript" onclick="setReaderTab('transcript')">Transcript</button>
+                <button data-tab="translation" onclick="setReaderTab('translation')">Translation</button>
+            </div>
+            <span class="spacer"></span>
+            <button class="btn btn-outline btn-sm" id="readerCopyBtn" onclick="copyReaderText(this)">⧉ Copy</button>
+            <button class="btn btn-outline btn-sm" onclick="downloadReader('txt', this)">⬇ TXT</button>
+            <button class="btn btn-outline btn-sm" onclick="downloadReader('pdf', this)">⬇ PDF</button>
+        </div>
+        <div class="reader-body" id="readerBody" data-i18n-skip></div>
     </div>
 
     <!-- Pipeline sheet -->
@@ -2083,6 +2135,49 @@
         }
 
         // ============================================================
+        // Mini window (transcript + tips over the call)
+        // ============================================================
+        // Document Picture-in-Picture (Chrome/Edge 116+) gives a window that
+        // stays on top of Teams/Meet, which is the whole point. The mini page
+        // runs inside it as an iframe, so it is the same page as the popup
+        // fallback and the meetings-only install: one implementation.
+        let miniPipWindow = null;
+        let miniPopup = null;
+        async function openMiniWindow() {
+            const MINI_URL = "/v1/meeting/mini";
+            if (miniPipWindow && !miniPipWindow.closed) { miniPipWindow.focus(); return; }
+            if (window.documentPictureInPicture && typeof window.documentPictureInPicture.requestWindow === "function") {
+                try {
+                    const pip = await window.documentPictureInPicture.requestWindow({ width: 420, height: 560 });
+                    miniPipWindow = pip;
+                    const doc = pip.document;
+                    doc.title = "Even Brain — Mini";
+                    const style = doc.createElement("style");
+                    style.textContent = "html,body{margin:0;height:100%;background:#0d1117;overflow:hidden}iframe{border:0;width:100%;height:100%;display:block}";
+                    doc.head.appendChild(style);
+                    const frame = doc.createElement("iframe");
+                    frame.src = new URL(MINI_URL, location.href).href;
+                    frame.title = "Even Brain mini meeting window";
+                    // Lets the iframe copy an answer to the clipboard.
+                    frame.allow = "clipboard-write";
+                    doc.body.appendChild(frame);
+                    pip.addEventListener("pagehide", () => { miniPipWindow = null; });
+                    return;
+                } catch (error) {
+                    // Refused (no user gesture, policy) — fall through to a popup.
+                    console.warn("Picture-in-Picture unavailable, opening a popup:", error);
+                }
+            }
+            if (miniPopup && !miniPopup.closed) { miniPopup.focus(); return; }
+            miniPopup = window.open(MINI_URL, "even-brain-mini", "popup,width=420,height=560");
+            if (!miniPopup) {
+                // alert() text is not in the DOM, so the page translator cannot reach it.
+                const msg = "The browser blocked the mini window. Allow pop-ups for this page and try again.";
+                alert((window.EBI18n && window.EBI18n.t(msg)) || msg);
+            }
+        }
+
+        // ============================================================
         // WebSocket / status
         // ============================================================
         // A single socket, torn down explicitly before reconnecting, so a
@@ -2605,6 +2700,7 @@
                     <div class="t">${escapeHtml(title)}</div>
                     <div class="m">${escapeHtml(date)} · ${escapeHtml(String(dur))} · ${escapeHtml(m.language || "")}</div>
                     <div class="hist-actions">
+                        <button class="btn btn-primary btn-sm" data-file="${escapeHtml(m.file || "")}" data-title="${escapeHtml(title)}" data-meta="${escapeHtml(`${date} · ${dur}`)}" onclick="openMeetingReaderFrom(this)" title="Read the summary here, without downloading">👁 View</button>
                         <button class="btn btn-outline btn-sm" onclick="${dl('all', 'txt')}" title="Full transcript, plain text">Full</button>
                         <button class="btn btn-outline btn-sm" onclick="${dl('all', 'pdf')}" title="Full transcript as PDF">PDF</button>
                         <button class="btn btn-outline btn-sm" onclick="${dl('summary', 'txt')}" title="Even Brain summary only">Summary</button>
@@ -2644,6 +2740,96 @@
                 triggerEl.disabled = false;
                 if (triggerEl.innerText === "…") triggerEl.innerText = original;
             }
+        }
+
+        // ============================================================
+        // In-browser meeting reader
+        // ============================================================
+        // The same sections the download buttons fetch, shown in the page.
+        // "overview" is the whole Even Brain block of the note: summary,
+        // actions, decisions, risks, next steps and follow-up draft.
+        const reader = { file: "", tab: "overview", texts: {}, seq: 0 };
+        function openMeetingReaderFrom(btn) {
+            openMeetingReader(btn.dataset.file || "", btn.dataset.title || "", btn.dataset.meta || "");
+        }
+        function openMeetingReader(file, title, meta) {
+            if (!file) return;
+            reader.file = file;
+            reader.texts = {};
+            document.getElementById("readerTitle").textContent = title || file.split(/[\\/]/).pop().replace(/\.md$/i, "");
+            document.getElementById("readerMeta").textContent = meta || "";
+            document.getElementById("readerOverlay").classList.add("open");
+            document.getElementById("meetingReader").classList.add("open");
+            setReaderTab("overview");
+        }
+        function closeMeetingReader() {
+            document.getElementById("readerOverlay").classList.remove("open");
+            document.getElementById("meetingReader").classList.remove("open");
+            reader.seq += 1; // drop any fetch still in flight
+        }
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape" && document.getElementById("meetingReader").classList.contains("open")) closeMeetingReader();
+        });
+        function isEmptySection(text) {
+            return !String(text || "").trim() || /^\((secao|seção) vazia/i.test(String(text).trim());
+        }
+        async function setReaderTab(tab) {
+            reader.tab = tab;
+            document.querySelectorAll("#readerTabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+            const body = document.getElementById("readerBody");
+            body.scrollTop = 0;
+            if (reader.texts[tab] !== undefined) { body.innerHTML = readerHtml(reader.texts[tab]); return; }
+            body.innerHTML = `<p class="muted">${escapeHtml(tr("Loading…"))}</p>`;
+            const seq = ++reader.seq;
+            try {
+                const res = await fetch(`/v1/meeting/download?file=${encodeURIComponent(reader.file)}&section=${encodeURIComponent(tab)}&format=txt`, { cache: "no-store" });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const text = await res.text();
+                if (seq !== reader.seq) return;
+                reader.texts[tab] = isEmptySection(text) ? "" : text;
+                body.innerHTML = readerHtml(reader.texts[tab]);
+            } catch (error) {
+                if (seq !== reader.seq) return;
+                body.innerHTML = `<p class="muted">${escapeHtml(tr("Could not load this section."))} (${escapeHtml(error.message)})</p>`;
+            }
+        }
+        // The reader body is [data-i18n-skip] (it is meeting content), so its
+        // own few UI strings are translated here.
+        function tr(text) { return (window.EBI18n && window.EBI18n.t(text)) || text; }
+        // Just enough Markdown for a meeting note: ### headings, "- " bullets,
+        // **bold**, paragraphs. Everything is escaped first; no HTML from the
+        // note ever reaches the page.
+        function readerHtml(text) {
+            if (isEmptySection(text)) return `<p class="muted">${escapeHtml(tr("Nothing saved for this section."))}</p>`;
+            const inline = (s) => escapeHtml(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+            const out = [];
+            let list = false;
+            const closeList = () => { if (list) { out.push("</ul>"); list = false; } };
+            const clean = String(text).replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, "");
+            for (const raw of clean.split("\n")) {
+                const line = raw.trimEnd();
+                if (!line.trim()) { closeList(); continue; }
+                const heading = line.match(/^#{2,4}\s+(.*)$/);
+                if (heading) { closeList(); out.push(`<h4>${inline(heading[1])}</h4>`); continue; }
+                const bullet = line.match(/^\s*[-*]\s+(.*)$/);
+                if (bullet) { if (!list) { out.push("<ul>"); list = true; } out.push(`<li>${inline(bullet[1])}</li>`); continue; }
+                closeList();
+                out.push(`<p>${inline(line)}</p>`);
+            }
+            closeList();
+            return out.join("");
+        }
+        async function copyReaderText(btn) {
+            const text = reader.texts[reader.tab] || "";
+            if (!text) return;
+            const original = btn.innerText;
+            try { await navigator.clipboard.writeText(text.replace(/<!--[\s\S]*?-->/g, "").trim()); btn.innerText = tr("✓ Copied"); }
+            catch { btn.innerText = tr("Copy failed"); }
+            setTimeout(() => { btn.innerText = original; }, 1400);
+        }
+        function downloadReader(format, btn) {
+            // The download buttons stay: same file, same section as on screen.
+            if (reader.file) downloadHistoryItem(encodeURIComponent(reader.file), reader.tab, format, btn);
         }
 
         // ============================================================

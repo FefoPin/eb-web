@@ -494,6 +494,13 @@ function buildSystemHealth(input = {}, options = {}) {
     push("gmail", gmail.ok === true, gmail.reason || (gmail.ok ? "connected" : "unavailable"), gmail.lastSuccessAt);
   }
 
+  // A meetings-only installation reports only the services it uses; Todoist
+  // or the glasses must not show as faults on a machine that never wanted them.
+  if (Array.isArray(options.only)) {
+    const keep = new Set(options.only);
+    for (let i = entries.length - 1; i >= 0; i -= 1) if (!keep.has(entries[i].id)) entries.splice(i, 1);
+  }
+
   const connected = entries.filter((entry) => entry.state === "connected");
   const attention = entries.filter((entry) => entry.state === "attention");
   const notConfigured = entries.filter((entry) => entry.state === "not_configured");

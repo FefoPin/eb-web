@@ -26,6 +26,7 @@ const fs = require("fs");
 const path = require("path");
 const { listActions, parseFrontmatter, vaultPath } = require("./actions_manager");
 const { isPlaceholderEventTitle } = require("./meeting_postprocess");
+const healthBrief = require("./health_brief");
 
 const MEETINGS_DIR = path.join("20_Trabalho", "Reunioes");
 const OUT_DIR = path.join("20_Trabalho", "Briefings");
@@ -517,13 +518,14 @@ function recapForEvent(event, options = {}) {
   return meetingRecap({ event, date, notes, actions });
 }
 
-function buildMorningBrief({ date, agenda = [], notes = [], actions = [], conversations = [], root }) {
+function buildMorningBrief({ date, agenda = [], notes = [], actions = [], conversations = [], root, health = [] }) {
   const weekday = WEEKDAYS[weekdayIndex(date)];
   const { items, busy } = prepareAgenda({ date, agenda, notes, actions });
   const out = [
     frontmatter({ title: `Briefing ${date}`, type: "briefing", date, generated_at: new Date().toISOString(), tags: ["briefing", "even-brain"] }),
     `# Briefing de ${weekday}, ${shortDate(date)}`,
     "",
+    ...(health.length ? ["## Como você dormiu", "", ...health, ""] : []),
     "## Agenda",
     "",
   ];
@@ -726,7 +728,7 @@ function workoutLine(session) {
   return `${shortDate(parisDate(session.endedAt || session.startedAt))} ${parts.join(" · ")}`;
 }
 
-function buildPersonalWeekly({ date, conversations = [], actions = [], workouts = [], root }) {
+function buildPersonalWeekly({ date, conversations = [], actions = [], workouts = [], root, health = [] }) {
   const monday = addDays(date, -((weekdayIndex(date) + 6) % 7));
   const sunday = addDays(monday, 6);
   const { year, week } = isoWeek(date);
@@ -775,6 +777,7 @@ function buildPersonalWeekly({ date, conversations = [], actions = [], workouts 
     "",
     ...list(trained.map(workoutLine), "Nenhum treino registrado no app nesta semana."),
     "",
+    ...(health.length ? ["## Saúde (Apple Health, só médias)", "", ...health, ""] : []),
     "## Resolvido",
     "",
     ...list(done.map((a) => actionLink(a, root)), "Nenhuma pendência pessoal marcada como concluída."),
@@ -900,14 +903,16 @@ function generate(kind, options = {}) {
   let markdown;
   if (kind === "morning") {
     const agenda = events.filter((event) => event.date === date).sort((a, b) => String(a.start_time).localeCompare(String(b.start_time)));
-    markdown = buildMorningBrief({ date, agenda, notes, actions, conversations, root });
+    const health = options.health || healthBrief.morningHealthLines(options.healthStore || healthBrief.loadStore(), date);
+    markdown = buildMorningBrief({ date, agenda, notes, actions, conversations, root, health });
   } else if (kind === "standup") {
     markdown = buildStandupDraft({ date, notes, actions, conversations, root });
   } else if (kind === "weekly") {
     markdown = buildWeeklyStatus({ date, notes, actions, conversations, root });
   } else if (kind === "personal") {
     const workouts = options.workouts || loadWorkoutSessions(options.workoutProfile);
-    markdown = buildPersonalWeekly({ date, conversations, actions, workouts, root });
+    const health = options.health || healthBrief.weeklyHealthLines(options.healthStore || healthBrief.loadStore(), monday);
+    markdown = buildPersonalWeekly({ date, conversations, actions, workouts, root, health });
   } else {
     throw new Error(`unknown brief: ${kind}`);
   }

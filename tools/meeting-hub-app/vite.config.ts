@@ -9,6 +9,8 @@ const SHARED_CJS = [
   '/tools/mobile_g2_display_core.cjs',
   '/tools/mobile_text_safety.cjs',
   '/tools/mobile_audio_frame.cjs',
+  '/tools/reader_text.cjs',
+  '/tools/g2_chart.cjs',
 ]
 
 export default defineConfig({

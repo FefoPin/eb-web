@@ -181,14 +181,21 @@ function focusWrap(value, width = FOCUS_WIDTH_CHARS) {
 // gestures. This is the last line of defence for that invariant.
 const BODY_NEVER_EMPTY = "Even Brain";
 
-const PAGE_IDS = Object.freeze(["cockpit", "search", "workout", "system", "mobile_meetings"]);
-const PAGE_TITLES = Object.freeze(["Overview", "Search", "Workout", "System", "Meetings"]);
+// Reader is last in the carousel so it sits one swipe *up* from Overview: the
+// way back to the document you are reading is always a single gesture.
+// Health sits next to Workout: training and recovery are read together.
+const PAGE_IDS = Object.freeze(["cockpit", "search", "workout", "health", "system", "mobile_meetings", "reader"]);
+const PAGE_TITLES = Object.freeze(["Overview", "Search", "Workout", "Health", "System", "Meetings", "Reader"]);
 const PAGE_COUNT = PAGE_IDS.length;
-const PAGE_INDEX = Object.freeze({ cockpit: 0, home: 0, search: 1, pesquisa: 1, workout: 2, system: 3, mobile_meetings: 4 });
+const PAGE_INDEX = Object.freeze(Object.assign(Object.fromEntries(PAGE_IDS.map((id, index) => [id, index])), { home: 0, pesquisa: 1 }));
 const PRIMARY_PAGE_IDS = PAGE_IDS;
-const PRIMARY_PAGE_INDEXES = Object.freeze([0, 1, 2, 3, 4]);
-const PRIMARY_PAGE_COUNT = 5;
-const ROOT_ROUTES = Object.freeze(["cockpit", "search", "workout", "system", "mobile_meetings"]);
+const PRIMARY_PAGE_INDEXES = Object.freeze(PAGE_IDS.map((_, index) => index));
+const PRIMARY_PAGE_COUNT = PRIMARY_PAGE_INDEXES.length;
+const ROOT_ROUTES = PAGE_IDS;
+const READER_ROUTES = Object.freeze(["reader", "reader_library", "reader_conversations", "reader_page"]);
+// "COCKPIT 1/6": the position is derived, so adding a product never leaves a
+// stale "/5" behind on some screen.
+function productLabel(id) { return `${PAGE_INDEX[id] + 1}/${PRIMARY_PAGE_COUNT}`; }
 
 const G2_CONTRACT = Object.freeze({
   version: 9,
@@ -348,6 +355,8 @@ function productIndexForRoute(route) {
   if (["search", "search_detail"].includes(route)) return PAGE_INDEX.search;
   if (["workout", "workouts", "workout_list", "exercises", "exercise_detail"].includes(route)) return PAGE_INDEX.workout;
   if (["system", "system_list", "service_detail"].includes(route)) return PAGE_INDEX.system;
+  if (READER_ROUTES.includes(route)) return PAGE_INDEX.reader;
+  if (["health", "health_pages", "health_chart"].includes(route)) return PAGE_INDEX.health;
   if (["mobile_meetings", "mobile_meeting_actions", "meeting_agenda", "mobile_meeting_detail", "mobile_meeting_menu", "mobile_meeting_transcript", "mobile_meeting_copilot", "mobile_meeting_prep", "mobile_meeting_info", "mobile_meeting_controls", "mobile_meeting_finish_confirm", "mobile_meeting_history", "mobile_meeting_answer"].includes(route)) return PAGE_INDEX.mobile_meetings;
   return PAGE_INDEX.cockpit;
 }
@@ -368,8 +377,12 @@ function historyEntry(state) {
     workoutCode: state.workoutCode,
     exerciseId: state.exerciseId,
     serviceId: state.serviceId,
+    readerItemId: state.readerItemId,
+    readerKind: state.readerKind,
   };
 }
+
+function readerKindOf(value) { return value === "conversation" ? "conversation" : "document"; }
 
 function normalizeHistory(value) {
   return contextArray(value).slice(-8).map((item) => {
@@ -387,6 +400,8 @@ function normalizeHistory(value) {
       workoutCode: clean(entry.workoutCode),
       exerciseId: clean(entry.exerciseId),
       serviceId: clean(entry.serviceId),
+      readerItemId: clean(entry.readerItemId),
+      readerKind: readerKindOf(entry.readerKind),
     };
   });
 }
@@ -429,7 +444,7 @@ function normalizeState(input = {}) {
   if (route === "root") route = rootRouteForPage(source.activePage);
   if (route === "workouts") route = "workout_list";
   if (route === "meetings") route = "meeting_agenda";
-  const validRoutes = new Set(["cockpit", "cockpit_menu", "meeting_agenda", "meeting_detail", "summary_projects", "summary_topics", "summary_detail", "search", "search_detail", "workout", "workout_list", "exercises", "exercise_detail", "system", "system_list", "service_detail", "mobile_meetings", "mobile_meeting_actions", "mobile_meeting_detail", "mobile_meeting_menu", "mobile_meeting_transcript", "mobile_meeting_copilot", "mobile_meeting_prep", "mobile_meeting_info", "mobile_meeting_controls", "mobile_meeting_mode", "mobile_meeting_finish_confirm", "mobile_meeting_history", "mobile_meeting_answer", "meeting_reminder"]);
+  const validRoutes = new Set(["cockpit", "cockpit_menu", "meeting_agenda", "meeting_detail", "summary_projects", "summary_topics", "summary_detail", "search", "search_detail", "workout", "workout_list", "exercises", "exercise_detail", "system", "system_list", "service_detail", "mobile_meetings", "mobile_meeting_actions", "mobile_meeting_detail", "mobile_meeting_menu", "mobile_meeting_transcript", "mobile_meeting_copilot", "mobile_meeting_prep", "mobile_meeting_info", "mobile_meeting_controls", "mobile_meeting_mode", "mobile_meeting_finish_confirm", "mobile_meeting_history", "mobile_meeting_answer", "meeting_reminder", ...READER_ROUTES, "health", "health_pages", "health_chart", "cockpit_chart"]);
   if (!validRoutes.has(route)) route = rootRouteForPage(source.activePage);
   const state = {
     route,
@@ -443,6 +458,8 @@ function normalizeState(input = {}) {
     workoutCode: clean(source.workoutCode),
     exerciseId: clean(source.exerciseId),
     serviceId: clean(source.serviceId),
+    readerItemId: clean(source.readerItemId),
+    readerKind: readerKindOf(source.readerKind),
     searchStatus: clean(source.searchStatus) || (source.voiceSearchListening ? "listening" : "idle"),
     searchRequestId: Math.max(0, Number(source.searchRequestId || 0)),
     voiceSearchListening: source.voiceSearchListening === true,
@@ -952,7 +969,22 @@ const MENU_ACTIONS = Object.freeze({
   SUMMARY_DAILY: 301,
   SUMMARY_WEEKLY: 302,
   HOME: 401,
+  // "Go to …": one id per product, in PAGE_IDS order (cockpit … reader).
+  GOTO_COCKPIT: 501,
+  GOTO_SEARCH: 502,
+  GOTO_WORKOUT: 503,
+  GOTO_HEALTH: 504,
+  GOTO_SYSTEM: 505,
+  GOTO_MEETINGS: 506,
+  GOTO_READER: 507,
+  READER_AUTOSCROLL: 601,
+  READER_LIBRARY: 602,
+  WORKOUT_SET_DONE: 701,
+  WORKOUT_UNDO_SET: 702,
+  WORKOUT_SKIP_REST: 703,
+  HEALTH_REFRESH: 801,
 });
+const GOTO_IDS = Object.freeze([501, 502, 503, 504, 505, 506, 507]);
 
 const MENU_NAME_MAX_BYTES = 32;
 const MENU_MAX_ITEMS = 10;
@@ -1010,9 +1042,30 @@ function contextualMenu(inputState, inputContext = {}) {
       add(MENU_ACTIONS.SEARCH_ASK_AGAIN, "Ask Even Brain");
     }
   }
+  // Screen actions first. Their labels do not depend on transient state (a
+  // rest running, a set logged), because a changed label means a page rebuild.
+  if (state.route === "exercise_detail") {
+    add(MENU_ACTIONS.WORKOUT_SET_DONE, "Set done");
+    add(MENU_ACTIONS.WORKOUT_UNDO_SET, "Undo last set");
+    add(MENU_ACTIONS.WORKOUT_SKIP_REST, "Skip rest");
+  }
+  if (state.route === "reader_page") {
+    add(MENU_ACTIONS.READER_AUTOSCROLL, context.readerAutoScroll ? "Stop auto-scroll" : "Auto-scroll pages");
+    add(MENU_ACTIONS.READER_LIBRARY, "Reader library");
+  }
+  // Then "Go to" every product: with seven, the far one is three swipes away,
+  // and a hold-and-pick is one gesture wherever the wearer is.
+  //
+  // All seven, including the one on screen, on purpose. A menu that changes
+  // means a page rebuild, and a rebuild a second after every carousel swipe
+  // swallowed the next swipe (measured: the simulator lost gestures on the
+  // System → Health → Workout walk). With the same list everywhere, swiping
+  // through the products never rebuilds; only entering a screen with its own
+  // actions (exercise, reader page, Search answer) does. "Refresh health" is
+  // left out for the same reason: Press on Health already refreshes.
+  PAGE_IDS.forEach((_, index) => add(GOTO_IDS[index], `Go to ${PAGE_TITLES[index]}`));
   add(MENU_ACTIONS.SUMMARY_DAILY, "Daily summary");
   add(MENU_ACTIONS.SUMMARY_WEEKLY, "Weekly summary");
-  if (!isProductRoot(state.route)) add(MENU_ACTIONS.HOME, "Back to Overview");
   return { items };
 }
 
@@ -1080,6 +1133,42 @@ function reduceMenuSelection(inputState, itemId, inputContext = {}) {
     }
     case MENU_ACTIONS.HOME:
       state = normalizeState({ ...state, route: "cockpit", activePage: PAGE_INDEX.cockpit, history: [], selectedItemIndex: 0, semanticPageIndex: 0 });
+      break;
+    case MENU_ACTIONS.GOTO_COCKPIT:
+    case MENU_ACTIONS.GOTO_SEARCH:
+    case MENU_ACTIONS.GOTO_WORKOUT:
+    case MENU_ACTIONS.GOTO_HEALTH:
+    case MENU_ACTIONS.GOTO_SYSTEM:
+    case MENU_ACTIONS.GOTO_MEETINGS:
+    case MENU_ACTIONS.GOTO_READER: {
+      const index = GOTO_IDS.indexOf(id);
+      state = normalizeState({ ...state, route: rootRouteForPage(index), activePage: index, history: [], selectedItemIndex: 0, semanticPageIndex: 0 });
+      if (PAGE_IDS[index] === "health") effect = { type: "health_refresh" };
+      else if (PAGE_IDS[index] === "reader") effect = { type: "reader_refresh" };
+      break;
+    }
+    case MENU_ACTIONS.READER_AUTOSCROLL:
+      if (state.route !== "reader_page") break;
+      effect = { type: "reader_autoscroll", on: !context.readerAutoScroll };
+      break;
+    case MENU_ACTIONS.READER_LIBRARY:
+      if (!READER_ROUTES.includes(state.route)) break;
+      state = normalizeState({ ...state, route: "reader_library", activePage: PAGE_INDEX.reader, history: [historyEntry(normalizeState({ ...state, route: "reader", activePage: PAGE_INDEX.reader, history: [], selectedItemIndex: 0, semanticPageIndex: 0 }))], selectedItemIndex: 0, semanticPageIndex: 0 });
+      effect = { type: "reader_autoscroll", on: false };
+      break;
+    case MENU_ACTIONS.WORKOUT_SET_DONE:
+    case MENU_ACTIONS.WORKOUT_UNDO_SET:
+    case MENU_ACTIONS.WORKOUT_SKIP_REST: {
+      if (state.route !== "exercise_detail") break;
+      const exercise = currentExercise(state, context);
+      if (!exercise) break;
+      if (id === MENU_ACTIONS.WORKOUT_SET_DONE) effect = workoutSetEffect(state, context, exercise);
+      else if (id === MENU_ACTIONS.WORKOUT_UNDO_SET) effect = { type: "workout_set_undo", workoutCode: state.workoutCode, exerciseId: state.exerciseId, exerciseName: clean(exercise.name) };
+      else effect = { type: "workout_rest_skip" };
+      break;
+    }
+    case MENU_ACTIONS.HEALTH_REFRESH:
+      effect = { type: "health_refresh" };
       break;
     default:
       // An unknown id is a firmware or version mismatch, never a reason to
@@ -1443,6 +1532,671 @@ function searchSourceLabel(value) {
   return labels[clean(value).toLowerCase()] || clean(value || "UNKNOWN SOURCE").toUpperCase();
 }
 
+// --- Workout labels ---------------------------------------------------------
+
+function workoutRowLabel(workout, index) {
+  const item = safeObject(workout);
+  const code = clean(item.code) || (index >= 0 ? `${index + 1}` : "");
+  const focus = clean(item.focus);
+  const name = clean(item.name);
+  // "T1 Quadríceps + panturrilha"; a plan without a focus keeps its name.
+  return [code, focus || name || "Workout"].filter(Boolean).join(" ");
+}
+
+function restLabel(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value <= 0) return "";
+  return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}`;
+}
+
+// --- Sets done today ---------------------------------------------------------
+// context.workoutLog = { date, exercises: { [exerciseId]: { sets: [...] } },
+//   restEndsAt (epoch ms), last: { [nameKey]: { label: "20 kg × 12" } } }.
+// The phone owns it (local first, synced to the PC); the core only reads it.
+function exerciseNameKey(value) {
+  return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+function workoutLog(context) { return safeObject(safeObject(context).workoutLog); }
+function exerciseProgress(state, context, exercise) {
+  const log = workoutLog(context);
+  const item = safeObject(exercise);
+  const done = contextArray(safeObject(safeObject(log.exercises)[state.exerciseId]).sets).length;
+  const total = Number(item.sets) > 0 ? Number(item.sets) : 0;
+  const now = Number(safeObject(context).nowMs || Date.now());
+  const restEndsAt = Number(log.restEndsAt) || 0;
+  // The rest follows the wearer to the next exercise (that is when they rest
+  // longest), and "rest over" stays up for a minute, then gets out of the way.
+  const resting = restEndsAt > 0 && now < restEndsAt + 60000;
+  const restLeft = resting ? Math.ceil((restEndsAt - now) / 1000) : null;
+  const last = clean(safeObject(safeObject(log.last)[exerciseNameKey(item.name)]).label);
+  return { done, total, restLeft, last };
+}
+function workoutSetEffect(state, context, exercise) {
+  const item = safeObject(exercise);
+  const rest = Number(item.rest_seconds);
+  return {
+    type: "workout_set_done",
+    workoutCode: state.workoutCode,
+    exerciseId: state.exerciseId,
+    exerciseName: clean(item.name),
+    sets: Number(item.sets) > 0 ? Number(item.sets) : null,
+    restSeconds: Number.isFinite(rest) && rest > 0 ? rest : 90,
+  };
+}
+function progressRow(progress) {
+  if (!progress || (!progress.done && progress.restLeft === null)) return "";
+  const of = progress.total ? `/${progress.total}` : "";
+  const sets = `SETS ${progress.done}${of} DONE`;
+  if (progress.total && progress.done >= progress.total && (progress.restLeft === null || progress.restLeft <= 0)) return `ALL ${progress.total} SETS DONE · SWIPE NEXT`;
+  if (progress.restLeft !== null && progress.restLeft > 0) return `${sets} · REST ${restLabel(progress.restLeft)}`;
+  if (progress.restLeft !== null) return `${sets} · REST OVER, GO`;
+  return sets;
+}
+
+// Everything the wearer needs at the machine, in reading order, in six rows:
+// prescription, rest (the full prescribed range, not just the timer value),
+// what it works, and the protocol note. Long notes are cut to fit, never
+// pushed onto a page nobody will page to mid-set.
+function exerciseDetailBody(exercise, progress = null) {
+  const item = safeObject(exercise);
+  const rows = [];
+  const sets = item.sets != null ? `${item.sets} × ${clean(item.reps) || "—"}` : clean(item.prescription || "Prescription unavailable");
+  rows.push(item.rir != null ? `${sets}  ·  RIR ${clean(item.rir)}` : sets);
+  // During a set the live line outranks everything but the prescription.
+  const live = progressRow(progress);
+  if (live) rows.push(live);
+  const lastLabel = clean(item.last) || clean(safeObject(progress).last);
+  const notes = clean(item.notes);
+  const range = /descanso\s+(\d+(?:\s*-\s*\d+)?\s*s)/i.exec(notes);
+  const rest = restLabel(item.rest_seconds);
+  if (rest || range) rows.push(`Rest ${rest}${range ? ` (${range[1].replace(/\s+/g, "")})` : ""}`.replace("Rest  (", "Rest ("));
+  if (clean(item.focus)) rows.push(...wrapHudLine(`Focus: ${clean(item.focus)}`, WIDE_WIDTH_CHARS));
+  const protocol = notes.replace(/descanso\s+\d+(?:\s*-\s*\d+)?\s*s\.?\s*/i, "").trim();
+  if (protocol) rows.push(...wrapHudLine(protocol, WIDE_WIDTH_CHARS));
+  if (lastLabel) {
+    // The last weight is what the wearer needs to load the bar: it keeps its
+    // row even when the protocol note has to be cut for it.
+    if (rows.length >= 6) rows.length = 5;
+    rows.push(`Last: ${lastLabel}`);
+  }
+  if (rows.length > 6) {
+    rows.length = 6;
+    rows[5] = trimLine(`${rows[5]} …`, WIDE_WIDTH_CHARS);
+  }
+  return rows.join("\n");
+}
+
+// --- Reader -----------------------------------------------------------------
+//
+// Documents added on the phone and conversations captured on the PC, read
+// page by page. The rules borrowed from the Even Teleprompt and from e-readers:
+//   - resume where you stopped, per document;
+//   - recent first;
+//   - the page is the unit: swipe turns it, Press skips to the next section,
+//     Double goes back to the library;
+//   - a section always starts a page, and its title is never left alone at the
+//     bottom of one.
+
+const READER_PAGE_ROWS = 6;
+const READER_WIDTH = WIDE_WIDTH_CHARS;
+let readerPagesMemo = { key: "", pages: [] };
+
+function readerContext(context) { return safeObject(safeObject(context).reader); }
+function readerDocuments(context) { return contextArray(readerContext(context).documents).filter((item) => item && clean(item.id)); }
+function readerConversations(context) { return contextArray(readerContext(context).conversations).filter((item) => item && clean(item.id)); }
+function readerOpen(context) { return safeObject(readerContext(context).open); }
+function readerPositionKey(kind, id) { return `${readerKindOf(kind)}:${clean(id)}`; }
+function readerPosition(context, kind, id) {
+  return safeObject(safeObject(readerContext(context).positions)[readerPositionKey(kind, id)]);
+}
+function readerPercent(page, total) {
+  const count = Math.max(1, Number(total) || 1);
+  return Math.round(((clamp(page, 0, count - 1) + 1) / count) * 100);
+}
+
+function readerPages(open) {
+  const item = safeObject(open);
+  const sections = contextArray(item.sections);
+  const size = sections.reduce((sum, section) => sum + String(safeObject(section).text || "").length + String(safeObject(section).heading || "").length, 0);
+  const key = `${readerKindOf(item.kind)}:${clean(item.id)}:${clean(item.updated_at)}:${sections.length}:${size}`;
+  if (readerPagesMemo.key === key) return readerPagesMemo.pages;
+  const pages = [];
+  sections.forEach((raw, sectionIndex) => {
+    const section = safeObject(raw);
+    const heading = clean(section.heading);
+    const lines = [];
+    if (heading) for (const line of wrapHudLine(heading.toUpperCase(), READER_WIDTH)) lines.push({ text: line, heading: true });
+    const paragraphs = toDisplayText(section.text, "g2.reader").replace(/\r/g, "").split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+    paragraphs.forEach((paragraph, index) => {
+      // A blank row between paragraphs, but never as the first or last row of
+      // a page (that is decided below, where pages are cut).
+      if (index > 0) lines.push({ text: "", blank: true });
+      for (const part of paragraph.split("\n")) for (const line of wrapHudLine(part, READER_WIDTH)) lines.push({ text: line });
+    });
+    let current = [];
+    const commit = () => {
+      while (current.length && current[current.length - 1].blank) current.pop();
+      if (current.length) pages.push({ text: current.map((line) => line.text).join("\n"), section: sectionIndex, heading });
+      current = [];
+    };
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index];
+      if (line.blank && !current.length) continue;
+      if (current.length >= READER_PAGE_ROWS) commit();
+      if (line.blank && !current.length) continue;
+      // A heading must be followed on its page by at least one line of text.
+      if (line.heading && current.length && current.length >= READER_PAGE_ROWS - 1) commit();
+      current.push(line);
+    }
+    commit();
+  });
+  if (!pages.length) pages.push({ text: "No readable text in this item.", section: 0, heading: "" });
+  readerPagesMemo = { key, pages };
+  return pages;
+}
+
+function readerNextSection(pages, current) {
+  for (let index = current + 1; index < pages.length; index += 1) {
+    if (pages[index].section !== pages[current].section) return index;
+  }
+  return -1;
+}
+
+// The library: what to continue, then documents (recent first), then the
+// entry into the PC conversation history.
+function readerLibraryRows(context) {
+  const docs = readerDocuments(context);
+  const rows = docs.map((doc) => ({ type: "document", id: clean(doc.id), title: clean(doc.title) || "Document", doc }));
+  rows.push({ type: "conversations", id: "__conversations__", title: "PC conversations" });
+  return rows;
+}
+
+function readerLastItem(context) {
+  const last = safeObject(readerContext(context).last);
+  if (!clean(last.id)) return null;
+  const kind = readerKindOf(last.kind);
+  const known = kind === "document"
+    ? readerDocuments(context).find((doc) => clean(doc.id) === clean(last.id))
+    : readerConversations(context).find((item) => clean(item.id) === clean(last.id));
+  return { kind, id: clean(last.id), title: clean((known && known.title) || last.title) || "Untitled" };
+}
+
+function conversationDateLabel(item) {
+  const iso = clean(safeObject(item).updated_at);
+  const day = /^\d{4}-\d{2}-\d{2}/.test(iso) ? compactDateLabel(iso.slice(0, 10)) : clean(safeObject(item).day);
+  return day || "";
+}
+
+function renderReader(state, context, rec) {
+  const reader = readerContext(context);
+  const docs = readerDocuments(context);
+  const chats = readerConversations(context);
+  const chatTotal = Math.max(chats.length, Number(reader.conversationsTotal) || 0);
+  if (state.route === "reader") {
+    const last = readerLastItem(context);
+    const position = last ? readerPosition(context, last.kind, last.id) : {};
+    const lines = [];
+    if (last) {
+      lines.push(`CONTINUE · ${trimLine(last.title, 40)}`);
+      lines.push(position.total ? `Page ${clamp(position.page, 0, position.total - 1) + 1}/${position.total} · ${readerPercent(position.page, position.total)}% read` : "Not started");
+      lines.push("");
+    }
+    lines.push(`${plural(docs.length, "DOCUMENT").toUpperCase()} · ${chatTotal} PC CHATS`);
+    if (!docs.length) lines.push("Add a PDF, DOCX or text in the phone app");
+    else if (!last) lines.push(`Latest: ${trimLine(docs[0].title || "Document", 42)}`);
+    if (clean(reader.status) === "offline" && !docs.length) lines.push("PC unreachable · documents sync when it is back");
+    return { status: `${rec}READER ${productLabel("reader")}`, body: lines.join("\n"), footer: "Swipe apps · Press library · Double exit" };
+  }
+  if (state.route === "reader_library") {
+    const rows = readerLibraryRows(context);
+    const last = readerLastItem(context);
+    const all = last ? [{ type: "continue", id: last.id, kind: last.kind, title: last.title }, ...rows] : rows;
+    state.selectedItemIndex = clamp(state.selectedItemIndex, 0, all.length - 1);
+    const body = visibleRows(all, state.selectedItemIndex, (row) => {
+      if (row.type === "continue") return trimLine(`Continue: ${row.title}`, 48);
+      if (row.type === "conversations") return `PC CONVERSATIONS (${chatTotal})`;
+      const position = readerPosition(context, "document", row.id);
+      const progress = position.total ? ` ${readerPercent(position.page, position.total)}%` : "";
+      return `${trimLine(row.title, 46 - progress.length)}${progress}`;
+    }).join("\n");
+    return { status: `${rec}READER · LIBRARY · ${countLabel(state.selectedItemIndex, all.length)}`, body, footer: "Swipe choose · Press open · Double back" };
+  }
+  if (state.route === "reader_conversations") {
+    if (!chats.length) {
+      const loading = ["loading", "idle", ""].includes(clean(reader.conversationsStatus));
+      return {
+        status: `${rec}READER · PC CONVERSATIONS`,
+        body: loading ? "Loading conversations from the PC…" : (clean(reader.conversationsStatus) === "offline" ? "PC unreachable\n\nConversation history lives on the PC.\nIt appears here when Even Brain is running." : "No captured conversations yet"),
+        footer: "Double back",
+      };
+    }
+    state.selectedItemIndex = clamp(state.selectedItemIndex, 0, chats.length - 1);
+    const body = visibleRows(chats, state.selectedItemIndex, (item) => {
+      const date = conversationDateLabel(item);
+      return trimLine(`${date ? `${date} ` : ""}${clean(item.title) || "Untitled"}`, 48);
+    }).join("\n");
+    return { status: `${rec}PC CONVERSATIONS · ${countLabel(state.selectedItemIndex, chats.length)}`, body, footer: "Swipe choose · Press read · Double back" };
+  }
+  // reader_page
+  const open = readerOpen(context);
+  if (clean(open.id) !== state.readerItemId || readerKindOf(open.kind) !== state.readerKind || ["loading", "error"].includes(clean(open.status))) {
+    const failed = clean(open.id) === state.readerItemId && clean(open.status) === "error";
+    return {
+      status: `${rec}READER`,
+      body: failed ? `Could not open this item\n\n${trimLine(clean(open.error) || "Unavailable", 52)}` : `Opening…\n\n${trimLine(clean(open.title), 52)}`,
+      footer: "Double back",
+    };
+  }
+  const pages = readerPages(open);
+  state.semanticPageIndex = clamp(state.semanticPageIndex, 0, pages.length - 1);
+  const page = pages[state.semanticPageIndex];
+  const label = state.semanticPageIndex === 0 || !page.heading ? clean(open.title) : page.heading;
+  const counter = `${state.semanticPageIndex + 1}/${pages.length} · ${readerPercent(state.semanticPageIndex, pages.length)}%`;
+  const last = state.semanticPageIndex === pages.length - 1;
+  const next = readerNextSection(pages, state.semanticPageIndex);
+  const auto = context.readerAutoScroll && !last ? `AUTO ${Math.round(readerAutoAdvanceMs(state, context) / 1000)}s · ` : "";
+  return {
+    status: `${rec}${trimLine(label.toUpperCase(), Math.max(12, 52 - counter.length - 3))} · ${counter}`,
+    body: page.text,
+    footer: last ? "End of document · Double back" : `${auto}${next >= 0 ? "Swipe page · Press next section · Double back" : "Swipe page · Double back"}`,
+  };
+}
+
+// Teleprompter mode: how long the current page stays up before the phone turns
+// it, from its word count at a reading pace (context.readerWpm, default 200 —
+// a comfortable pace for text floating in front of you, below the 250 of a
+// printed page). Clamped so a heading-only page does not flash past and a
+// dense one does not stall. 0 when auto-scroll does not apply.
+const READER_DEFAULT_WPM = 200;
+function readerAutoAdvanceMs(inputState, inputContext = {}) {
+  const state = normalizeState(inputState);
+  const context = safeObject(inputContext);
+  if (state.route !== "reader_page" || !context.readerAutoScroll) return 0;
+  const open = readerOpen(context);
+  if (clean(open.id) !== state.readerItemId || readerKindOf(open.kind) !== state.readerKind || ["loading", "error"].includes(clean(open.status))) return 0;
+  const pages = readerPages(open);
+  const at = clamp(state.semanticPageIndex, 0, pages.length - 1);
+  if (at >= pages.length - 1) return 0;
+  const words = String(pages[at].text || "").split(/\s+/).filter(Boolean).length;
+  const wpm = clamp(Number(context.readerWpm) || READER_DEFAULT_WPM, 80, 600);
+  return Math.round(clamp((words / wpm) * 60000, 4000, 40000) / 1000) * 1000;
+}
+
+function reduceReader(inputState, gesture, delta, context) {
+  let state = inputState;
+  let effect = null;
+  if (state.route === "reader") {
+    if (gesture === "tap") {
+      state = pushRoute(state, "reader_library");
+      effect = { type: "reader_refresh" };
+    }
+  } else if (state.route === "reader_library") {
+    const rows = readerLibraryRows(context);
+    const last = readerLastItem(context);
+    const all = last ? [{ type: "continue", id: last.id, kind: last.kind, title: last.title }, ...rows] : rows;
+    if (delta) moveIndex(state, all.length, delta);
+    else if (gesture === "tap" && all.length) {
+      const row = all[clamp(state.selectedItemIndex, 0, all.length - 1)];
+      if (row.type === "conversations") {
+        state = pushRoute(state, "reader_conversations");
+        effect = { type: "reader_conversations_refresh" };
+      } else {
+        const kind = row.type === "continue" ? row.kind : "document";
+        const position = readerPosition(context, kind, row.id);
+        // Whatever is opened becomes "Continue", the library's first row, so
+        // Double must come back with the cursor there — not on whichever row
+        // slid into the old index when that row appeared.
+        state.selectedItemIndex = 0;
+        state = pushRoute(state, "reader_page", { readerItemId: row.id, readerKind: kind, semanticPageIndex: Math.max(0, Number(position.page) || 0) });
+        effect = { type: "reader_open", kind, id: row.id, title: row.title };
+      }
+    }
+  } else if (state.route === "reader_conversations") {
+    const chats = readerConversations(context);
+    if (delta) moveIndex(state, chats.length, delta);
+    else if (gesture === "tap" && chats.length) {
+      const item = chats[clamp(state.selectedItemIndex, 0, chats.length - 1)];
+      const position = readerPosition(context, "conversation", item.id);
+      state = pushRoute(state, "reader_page", { readerItemId: clean(item.id), readerKind: "conversation", semanticPageIndex: Math.max(0, Number(position.page) || 0) });
+      effect = { type: "reader_open", kind: "conversation", id: clean(item.id), title: clean(item.title) };
+    }
+  } else if (state.route === "reader_page") {
+    const open = readerOpen(context);
+    const ready = clean(open.id) === state.readerItemId && readerKindOf(open.kind) === state.readerKind && clean(open.status) !== "loading" && clean(open.status) !== "error";
+    if (!ready) return { state, effect };
+    const pages = readerPages(open);
+    const before = clamp(state.semanticPageIndex, 0, pages.length - 1);
+    if (delta) movePage(state, pages.length, delta);
+    else if (gesture === "tap") {
+      const next = readerNextSection(pages, before);
+      if (next >= 0) state.semanticPageIndex = next;
+    }
+    if (state.semanticPageIndex !== before) {
+      effect = { type: "reader_position", kind: state.readerKind, id: state.readerItemId, title: clean(open.title), page: state.semanticPageIndex, total: pages.length };
+    }
+  }
+  return { state, effect };
+}
+
+// --- Health ------------------------------------------------------------------
+// Apple Health, summarised on the PC (tools/health_data.js) and cached on the
+// phone. The root is a glance: last night, today, heart, last workout. Press
+// opens pages the wearer swipes through, the way the best Even Hub dashboards
+// (Weather's nine screens) work: one idea per page, numbers first.
+//
+// Bars use only "█": the firmware font has it, and silently drops the shading
+// ramp and the eighth-blocks. Bars sit at the END of a row so the numbers
+// before them stay aligned in a proportional font.
+const HEALTH_ROUTES = Object.freeze(["health", "health_pages", "health_chart"]);
+const WEEKDAYS = Object.freeze(["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]);
+const MONTHS = Object.freeze(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]);
+
+function healthSummary(context) { return safeObject(safeObject(context).health); }
+function healthHasData(summary) { return Number(safeObject(summary.coverage).days) > 0 || contextArray(safeObject(summary.workouts).recent).length > 0; }
+function hm(minutes) {
+  const n = Number(minutes);
+  if (minutes === null || minutes === undefined || !Number.isFinite(n)) return "—";
+  const m = Math.round(n);
+  return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`;
+}
+function shortMinutes(minutes) {
+  const n = Math.round(Number(minutes));
+  if (!Number.isFinite(n)) return "—";
+  return n < 60 ? `${n}m` : hm(n);
+}
+function thousands(value) {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) ? String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",") : "—";
+}
+function kSteps(value) {
+  const n = Number(value);
+  if (value === null || value === undefined || !Number.isFinite(n)) return "—";
+  return n >= 10000 ? `${Math.round(n / 1000)}k` : `${(n / 1000).toFixed(1)}k`;
+}
+function healthDayLabel(dateKey) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean(dateKey));
+  if (!match) return "";
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  return `${WEEKDAYS[date.getUTCDay()]} ${String(Number(match[3])).padStart(2, "0")}`;
+}
+function relativeDay(dateKey, today) {
+  if (!dateKey) return "";
+  if (dateKey === today) return "today";
+  if (nextDateKey(dateKey) === today) return "yesterday";
+  return healthDayLabel(dateKey);
+}
+function bar(value, perBlock, max = 12) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  return "█".repeat(clamp(Math.round(n / perBlock), 1, max));
+}
+function signedNumber(delta, digits = 0) {
+  const n = Number(delta);
+  if (!Number.isFinite(n)) return "";
+  const rounded = Number(n.toFixed(digits));
+  if (rounded === 0) return "=";
+  return `${rounded > 0 ? "+" : "−"}${Math.abs(rounded)}`;
+}
+
+function healthRootBody(summary) {
+  const night = safeObject(summary.last_night);
+  const act = safeObject(summary.today_activity);
+  const avg = safeObject(summary.averages);
+  const lastWorkout = safeObject(contextArray(safeObject(summary.workouts).recent)[0]);
+  const lines = [];
+  if (night.asleep_min) {
+    lines.push(trimLine(`SLEEP ${hm(night.asleep_min)}${night.start ? ` · ${night.start}-${night.end}` : ""}${avg.sleep_90 ? ` · avg ${hm(avg.sleep_90)}` : ""}`, 52));
+    const stages = [night.deep_min ? `Deep ${hm(night.deep_min)}` : "", night.rem_min ? `REM ${hm(night.rem_min)}` : "", night.core_min ? `Core ${hm(night.core_min)}` : ""].filter(Boolean);
+    if (stages.length) lines.push(stages.join(" · "));
+  } else lines.push("SLEEP no data for last night");
+  if (act.date) {
+    const label = act.date === clean(summary.today) ? "TODAY" : "YESTERDAY";
+    lines.push(trimLine(`${label} ${thousands(act.steps)} steps${act.exercise_min !== undefined ? ` · ${act.exercise_min} min exercise` : ""}`, 52));
+  }
+  const heart = [avg.resting_hr_7 ? `RESTING HR ${avg.resting_hr_7}${avg.resting_hr_90 ? ` (${signedNumber(avg.resting_hr_7 - avg.resting_hr_90)})` : ""}` : "", avg.hrv_7 ? `HRV ${avg.hrv_7} ms` : ""].filter(Boolean);
+  if (heart.length) lines.push(heart.join(" · "));
+  if (lastWorkout.type) lines.push(trimLine(`LAST ${lastWorkout.type} ${shortMinutes(lastWorkout.duration_min)} · ${relativeDay(clean(lastWorkout.date), clean(summary.today))}`, 52));
+  const insight = safeObject(contextArray(summary.insights)[0]);
+  if (lines.length < 6 && insight.text) lines.push(trimLine(`! ${insight.text}`, 52));
+  return lines.slice(0, 6).join("\n");
+}
+
+/** Every page of the Health detail view: [{ title, text }], never empty. */
+function healthPages(summary) {
+  const pages = [];
+  const avg = safeObject(summary.averages);
+  const insights = contextArray(summary.insights).map((item) => clean(safeObject(item).text)).filter(Boolean);
+  if (insights.length) {
+    const rows = insights.flatMap((text) => wrapHudLine(`• ${text}`, 50));
+    for (let i = 0; i < rows.length; i += 6) pages.push({ title: "INSIGHTS", text: rows.slice(i, i + 6).join("\n") });
+  }
+  const nights = contextArray(summary.nights).slice(0, 6);
+  if (nights.some((n) => safeObject(n).asleep_min)) {
+    pages.push({
+      title: `SLEEP · AVG ${hm(avg.sleep_7)}${avg.sleep_90 ? ` · 90D ${hm(avg.sleep_90)}` : ""}`,
+      text: nights.map((n) => {
+        const night = safeObject(n);
+        if (!night.asleep_min) return `${healthDayLabel(night.date)}  —`;
+        return `${healthDayLabel(night.date)}  ${hm(night.asleep_min)}  ${night.start || "--:--"}-${night.end || "--:--"}  ${bar(night.asleep_min, 45, 12)}`;
+      }).join("\n"),
+    });
+  }
+  const night = safeObject(summary.last_night);
+  if (night.asleep_min) {
+    const efficiency = night.inbed_min ? Math.round((night.asleep_min / night.inbed_min) * 100) : null;
+    const staged = night.deep_min || night.rem_min || night.core_min;
+    const rows = staged
+      ? [`Deep   ${hm(night.deep_min)}  ${bar(night.deep_min, 15, 8)}`, `REM    ${hm(night.rem_min)}  ${bar(night.rem_min, 15, 8)}`, `Core   ${hm(night.core_min)}  ${bar(night.core_min, 30, 10)}`, `Awake  ${hm(night.awake_min)}`]
+      : [`Asleep ${hm(night.asleep_min)}`];
+    rows.push(`In bed ${hm(night.inbed_min)}${efficiency ? ` · efficiency ${efficiency}%` : ""}`);
+    rows.push(trimLine(`${night.start ? `Asleep ${night.start} · up ${night.end}` : ""}${avg.bedtime_14 ? ` · usual ${avg.bedtime_14}` : ""}`, 52));
+    pages.push({ title: `LAST NIGHT · ${hm(night.asleep_min)}`, text: rows.filter(Boolean).slice(0, 6).join("\n") });
+  }
+  const days = contextArray(summary.activity_days).slice(0, 6);
+  if (days.some((d) => safeObject(d).steps !== null && safeObject(d).steps !== undefined)) {
+    pages.push({
+      title: `ACTIVITY · AVG ${kSteps(avg.steps_7)} STEPS${avg.steps_90 ? ` · 90D ${kSteps(avg.steps_90)}` : ""}`,
+      text: days.map((d) => {
+        const day = safeObject(d);
+        if (day.steps === null || day.steps === undefined) return `${healthDayLabel(day.date)}  —`;
+        return `${healthDayLabel(day.date)}  ${thousands(day.steps)}${day.exercise_min !== null && day.exercise_min !== undefined ? `  ${day.exercise_min}m` : ""}  ${bar(day.steps, 1500, 10)}`;
+      }).join("\n"),
+    });
+  }
+  const body = safeObject(summary.body);
+  const heartRows = [
+    avg.resting_hr_7 ? `Resting HR  ${avg.resting_hr_7} bpm${avg.resting_hr_90 ? ` · 90-day ${avg.resting_hr_90}` : ""}` : "",
+    avg.hrv_7 ? `HRV  ${avg.hrv_7} ms${avg.hrv_90 ? ` · 90-day ${avg.hrv_90}` : ""}` : "",
+    body.vo2max ? `VO2 max  ${body.vo2max}` : "",
+    body.weight_kg ? `Weight  ${body.weight_kg} kg${body.weight_change_90 ? ` · ${signedNumber(body.weight_change_90, 1)} in 90 days` : ""}` : "",
+    avg.sleep_after_training && avg.sleep_after_rest ? `Sleep after training ${hm(avg.sleep_after_training)} · rest ${hm(avg.sleep_after_rest)}` : "",
+  ].filter(Boolean);
+  if (heartRows.length) pages.push({ title: "HEART & BODY", text: heartRows.map((row) => trimLine(row, 52)).join("\n") });
+  const workouts = safeObject(summary.workouts);
+  const recent = contextArray(workouts.recent).slice(0, 6);
+  if (recent.length) {
+    pages.push({
+      title: `WORKOUTS · ${workouts.week_count || 0} THIS WEEK${workouts.weekly_avg_12 ? ` · AVG ${workouts.weekly_avg_12}` : ""}`,
+      text: recent.map((w) => {
+        const item = safeObject(w);
+        const extra = [item.distance_km ? `${item.distance_km} km` : "", item.kcal ? `${item.kcal} kcal` : "", item.avg_hr ? `${item.avg_hr} bpm` : ""].filter(Boolean).slice(0, 2).join(" · ");
+        return trimLine(`${healthDayLabel(item.date)}  ${item.type || "Workout"} ${shortMinutes(item.duration_min)}${extra ? ` · ${extra}` : ""}`, 52);
+      }).join("\n"),
+    });
+  }
+  const trend = contextArray(summary.trend).slice().reverse();
+  const monthLabel = (m) => { const [y, mo] = clean(m.month).split("-"); return `${MONTHS[Number(mo) - 1] || "?"} ${String(y || "").slice(2)}`; };
+  for (let i = 0; i < trend.length; i += 6) {
+    const chunk = trend.slice(i, i + 6).map(safeObject);
+    pages.push({
+      title: `MONTHS · ${monthLabel(chunk[chunk.length - 1]).toUpperCase()} - ${monthLabel(chunk[0]).toUpperCase()}`,
+      text: chunk.map((m) => trimLine(`${monthLabel(m)}  ${m.sleep_min ? hm(m.sleep_min) : "—"}  ${m.steps ? kSteps(m.steps) : "—"} steps${m.resting_hr ? `  RHR ${m.resting_hr}` : ""}  ${plural(m.workouts || 0, "workout")}`, 52)).join("\n"),
+    });
+  }
+  return pages.length ? pages : [{ title: "HEALTH", text: "No health details yet" }];
+}
+
+// One Cockpit row for the body: how the night went, today's steps, and
+// whether there was a workout today. Empty without health data, so a Cockpit
+// for someone who never imported anything looks exactly as before.
+function cockpitBodyLine(context) {
+  const summary = healthSummary(context);
+  if (!healthHasData(summary)) return "";
+  const night = safeObject(summary.last_night);
+  const act = safeObject(summary.today_activity);
+  const today = clean(summary.today);
+  const parts = [];
+  if (night.asleep_min && (!today || night.date === today)) parts.push(`SLEEP ${hm(night.asleep_min)}`);
+  if (act.date && act.date === today && act.steps !== null && act.steps !== undefined) parts.push(`${kSteps(act.steps)} steps`);
+  const trained = contextArray(safeObject(summary.workouts).recent).some((w) => clean(safeObject(w).date) === today);
+  const sets = Object.values(safeObject(workoutLog(context).exercises)).reduce((sum, item) => sum + contextArray(safeObject(item).sets).length, 0);
+  if (trained || sets) parts.push(sets ? `${plural(sets, "set")} today` : "trained today");
+  return parts.length ? trimLine(parts.join(" · "), 52) : "";
+}
+
+function batteryLabel(context) {
+  const level = Number(safeObject(context).glassesBattery);
+  if (safeObject(context).glassesBattery === null || safeObject(context).glassesBattery === undefined || !Number.isFinite(level)) return "";
+  return ` · G2 ${clamp(Math.round(level), 0, 100)}%`;
+}
+
+// --- Charts (image container) -------------------------------------------------
+// A chart screen is text on the left (CHART_TEXT_WIDTH characters) and a
+// 288×144 image on the right; renderG2Display switches to that layout when a
+// render carries `chart`. The spec is plain data and the phone draws it
+// (g2_chart.cjs), so this module stays free of pixels and easy to test.
+//
+// Charts live only on screens the wearer chooses to enter (Health → Press,
+// Cockpit → Week chart): a layout change is a page rebuild, and a rebuild on a
+// carousel root would swallow the next swipe (see the contextual menu).
+const CHART_TEXT_WIDTH = 24;
+const CHART_TEXT_LAYOUT = Object.freeze({ x: 0, y: 56, width: 284, height: 190 });
+const CHART_IMAGE_LAYOUT = Object.freeze({ id: 7, name: "chart", x: 288, y: 72, width: 288, height: 144 });
+
+function sleepChartNights(summary) {
+  return contextArray(safeObject(summary).nights).map(safeObject).filter((n) => clean(n.date)).slice(0, 14).reverse();
+}
+
+function renderSleepChart(summary, rec) {
+  const nights = sleepChartNights(summary);
+  const avg = safeObject(summary.averages);
+  const night = safeObject(summary.last_night);
+  const slept = nights.filter((n) => n.asleep_min);
+  const short = slept.filter((n) => n.asleep_min < 420).length;
+  const rows = [
+    `Last night ${hm(night.asleep_min)}`,
+    `7-day avg ${hm(avg.sleep_7)}`,
+    avg.sleep_90 ? `90-day avg ${hm(avg.sleep_90)}` : "",
+    avg.bedtime_14 ? `Bedtime ~${avg.bedtime_14}` : "",
+    slept.length ? `Under 7h: ${short} of ${slept.length}` : "",
+    "Dashes = 7h goal",
+  ].filter(Boolean).slice(0, 6);
+  return {
+    status: `${rec}HEALTH · SLEEP · ${nights.length} NIGHTS`,
+    body: rows.map((row) => trimLine(row, CHART_TEXT_WIDTH)).join("\n"),
+    footer: "Swipe details · Double back",
+    chart: { kind: "sleep", targetMin: 420, nights: nights.map((n) => ({ date: clean(n.date), minutes: Number(n.asleep_min) || 0 })) },
+  };
+}
+
+function previousDateKey(dateKey) {
+  const d = new Date(`${dateKey}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+
+function weekChartDays(context) {
+  const summary = healthSummary(context);
+  const log = workoutLog(context);
+  const today = clean(summary.today) || clean(log.date);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(today)) return [];
+  const nights = new Map(contextArray(summary.nights).map(safeObject).map((n) => [clean(n.date), Number(n.asleep_min) || 0]));
+  const steps = new Map(contextArray(summary.activity_days).map(safeObject).map((d) => [clean(d.date), Number(d.steps) || 0]));
+  const trained = new Set(contextArray(safeObject(summary.workouts).recent).map((w) => clean(safeObject(w).date)));
+  if (clean(log.date) && Object.values(safeObject(log.exercises)).some((item) => contextArray(safeObject(item).sets).length)) trained.add(clean(log.date));
+  const days = [];
+  let date = today;
+  for (let i = 0; i < 7; i += 1) {
+    days.unshift({ date, sleepMin: nights.get(date) || 0, steps: steps.get(date) || 0, trained: trained.has(date) });
+    date = previousDateKey(date);
+  }
+  return days;
+}
+
+function renderWeekChart(context, rec) {
+  const days = weekChartDays(context);
+  if (!days.length) return { status: `${rec}COCKPIT · WEEK`, body: "No health data yet\nImport it on the phone", footer: "Double back", chart: null };
+  const avg = (key) => {
+    const values = days.map((d) => d[key]).filter((v) => v > 0);
+    return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
+  };
+  return {
+    status: `${rec}COCKPIT · WEEK`,
+    // The renderer collapses runs of spaces, so no column alignment here.
+    body: [
+      "SLEEP (bars up)",
+      `avg ${hm(avg("sleepMin"))}`,
+      "STEPS (bars down)",
+      `avg ${kSteps(avg("steps"))}`,
+      `TRAINED ${days.filter((d) => d.trained).length}/7 (dots)`,
+    ].join("\n"),
+    footer: "Press refresh · Double back",
+    chart: { kind: "week", days },
+  };
+}
+
+function healthEmptyBody(summary) {
+  const job = safeObject(summary.import);
+  if (job.running) return `IMPORTING ${trimLine(clean(job.file) || "export", 40)}\n${Number(job.progress_mb) ? `${job.progress_mb} MB read so far` : "Starting…"}\n\nA full export takes a few minutes.`;
+  if (clean(summary.status) === "offline") return "PC UNREACHABLE\n\nHealth data lives on the PC.\nIt appears here when Even Brain is running.";
+  if (clean(summary.status) === "loading") return "Loading health data…";
+  return "NO HEALTH DATA YET\niPhone: Health › photo › Export All Health Data\nSave export.zip to OneDrive in\nPersonalCommandCenter/07_Health/inbox\nThe phone app's Health tab shows how";
+}
+
+function renderHealth(state, context, rec) {
+  const summary = healthSummary(context);
+  if (state.route === "health_chart") return renderSleepChart(summary, rec);
+  if (state.route === "health") {
+    if (!healthHasData(summary)) return { status: `${rec}HEALTH ${productLabel("health")}`, body: healthEmptyBody(summary), footer: "Swipe apps · Double exit" };
+    const coverage = safeObject(summary.coverage);
+    const through = coverage.last_day ? ` · DATA TO ${healthDayLabel(coverage.last_day).toUpperCase()}` : "";
+    return { status: `${rec}HEALTH ${productLabel("health")}${through}`, body: healthRootBody(summary), footer: "Swipe apps · Press details · Double exit" };
+  }
+  const pages = healthPages(summary);
+  state.semanticPageIndex = clamp(state.semanticPageIndex, 0, pages.length - 1);
+  const page = pages[state.semanticPageIndex];
+  const counter = `${state.semanticPageIndex + 1}/${pages.length}`;
+  return {
+    status: `${rec}${trimLine(page.title, 52 - counter.length - 3)} · ${counter}`,
+    body: page.text,
+    footer: state.semanticPageIndex === pages.length - 1 ? "Last page · Press first · Double back" : "Swipe page · Press next · Double back",
+  };
+}
+
+function reduceHealth(inputState, gesture, delta, context) {
+  let state = inputState;
+  let effect = null;
+  if (state.route === "health") {
+    if (gesture === "tap") {
+      const summary = healthSummary(context);
+      // The chart comes first: it is the one view text cannot give.
+      if (healthHasData(summary)) state = pushRoute(state, sleepChartNights(summary).filter((n) => n.asleep_min).length >= 2 ? "health_chart" : "health_pages");
+      effect = { type: "health_refresh" };
+    }
+  } else if (state.route === "health_chart") {
+    // Swipe down or Press continues into the text pages. The chart and the
+    // pages REPLACE each other, so Double from either returns to the root.
+    if (delta > 0 || gesture === "tap") state = normalizeState({ ...state, route: "health_pages", semanticPageIndex: 0 });
+  } else if (state.route === "health_pages") {
+    const pages = healthPages(healthSummary(context));
+    const chartAvailable = sleepChartNights(healthSummary(context)).filter((n) => n.asleep_min).length >= 2;
+    if (delta < 0 && state.semanticPageIndex === 0 && chartAvailable) state = normalizeState({ ...state, route: "health_chart", semanticPageIndex: 0 });
+    else if (delta) movePage(state, pages.length, delta);
+    else if (gesture === "tap") state.semanticPageIndex = state.semanticPageIndex >= pages.length - 1 ? 0 : state.semanticPageIndex + 1;
+  }
+  return { state, effect };
+}
+
 function renderState(inputState, inputContext = {}) {
   const state = normalizeState(inputState);
   const context = safeObject(inputContext);
@@ -1450,20 +2204,23 @@ function renderState(inputState, inputContext = {}) {
   let status = `${rec}EVEN BRAIN`;
   let body = "";
   let footer = "Swipe move · Press open · Double back";
+  let chart = null;
 
   if (state.route === "cockpit") {
     const meeting = nextMeeting(context);
     const day = meeting ? meetingDayLabel(meeting, context) : "";
     const daily = safeObject(safeObject(context.conversationsSummary || context.sumexamples).day);
     const weekly = safeObject(safeObject(context.conversationsSummary || context.sumexamples).week);
-    status = `${rec}COCKPIT 1/5`;
+    status = `${rec}COCKPIT ${productLabel("cockpit")}${batteryLabel(context)}`;
     const health = summaryHealthLine(context);
     const summaryRows = health
       ? health
       : `TODAY  ${plural(Number(daily.total || 0), "conversation")}\nWEEK   ${Number(weekly.total || 0)} · ${plural(contextArray(weekly.projects).length, "group")}`;
+    const bodyRow = cockpitBodyLine(context);
     body = meeting
       ? `NEXT · ${day}\n${meetingTime(meeting)}  ${trimLine(meetingTitle(meeting), 43)}\n${summaryRows}`
       : `NEXT · NOT AVAILABLE\n${summaryRows}`;
+    if (bodyRow) body = `${body}\n${bodyRow}`;
     footer = "Swipe apps · Press explore · Double exit";
   } else if (state.route === "cockpit_menu") {
     const meeting = nextMeeting(context);
@@ -1476,11 +2233,14 @@ function renderState(inputState, inputContext = {}) {
       { label: `Upcoming · ${meeting ? `${meetingDayLabel(meeting, context)} ${meetingTime(meeting)}` : "Not available"}` },
       { label: `Daily summary · ${Number(daily.total || 0)}${summarySuffix}` },
       { label: `Weekly summary · ${Number(weekly.total || 0)}${summarySuffix}` },
+      { label: "Week chart · sleep, steps, training" },
     ];
     state.selectedItemIndex = clamp(state.selectedItemIndex, 0, sections.length - 1);
     status = `${rec}COCKPIT · EXPLORE`;
     body = visibleRows(sections, state.selectedItemIndex, (item) => item.label).join("\n");
     footer = "Swipe choose · Press open · Double back";
+  } else if (state.route === "cockpit_chart") {
+    ({ status, body, footer, chart } = renderWeekChart(context, rec));
   } else if (state.route === "meeting_agenda") {
     const items = meetings(context);
     state.selectedItemIndex = clamp(state.selectedItemIndex, 0, Math.max(0, items.length - 1));
@@ -1540,7 +2300,7 @@ function renderState(inputState, inputContext = {}) {
       ? `Swipe pages · Press ${/^Q\b/.test(pages[jump].label) ? "next question" : "considerations"} · Double back`
       : (pages.length > 1 ? "Swipe pages · Double back" : "Double back");
   } else if (state.route === "search") {
-    status = `${rec}SEARCH 2/5 · ${state.searchStatus.toUpperCase()}`;
+    status = `${rec}SEARCH ${productLabel("search")} · ${state.searchStatus.toUpperCase()}`;
     // Reading your own words back is the whole point of the listening screen:
     // it is the only confidence you get before committing the query.
     const spoken = clean(state.lastSearchPartial);
@@ -1580,7 +2340,7 @@ function renderState(inputState, inputContext = {}) {
       // The page count belongs in the status line: the wearer has to be able to
       // see that there IS more before deciding whether to keep reading. Showing
       // page one with no indicator is what made a long answer look truncated.
-      status = `${rec}SEARCH 2/5 · ANSWER${multi ? ` ${state.semanticPageIndex + 1}/${pages.length}` : ""}`;
+      status = `${rec}SEARCH ${productLabel("search")} · ANSWER${multi ? ` ${state.semanticPageIndex + 1}/${pages.length}` : ""}`;
       // The answer leads; the provenance is a single trailing word, not a
       // banner above the thing the user asked for. On a paged answer the source
       // line moves to the last page so it never steals a line of the answer.
@@ -1609,22 +2369,26 @@ function renderState(inputState, inputContext = {}) {
   } else if (state.route === "workout") {
     const items = workouts(context);
     const today = safeObject(context.todayWorkout);
-    const names = items.map((item) => clean(item.name || item.code || "Workout"));
-    status = `${rec}WORKOUT 3/5`;
-    body = items.length
-      ? [
-        today.name ? `TODAY · ${trimLine(today.name, 42)}` : "",
-        plural(items.length, "WORKOUT").toUpperCase(),
-        names.slice(0, 3).join(" · "),
-        names.slice(3, 6).join(" · "),
-      ].filter(Boolean).join("\n")
-      : "WORKOUTS NOT AVAILABLE\n\nReconnect to refresh your plan";
+    status = `${rec}WORKOUT ${productLabel("workout")}`;
+    // One row per workout with its focus: "T1 Quadríceps + panturrilha" says
+    // which day is which, "Treino 1 · Treino 2" said nothing.
+    if (items.length) {
+      const header = today.name
+        ? `TODAY · ${trimLine(workoutRowLabel(today, -1), 44)}`
+        : (items.length <= 5 ? plural(items.length, "WORKOUT").toUpperCase() : "");
+      const room = 6 - (header ? 1 : 0);
+      const rows = items.map((item, index) => trimLine(workoutRowLabel(item, index), 52));
+      const shown = rows.length > room ? [...rows.slice(0, room - 1), `+${rows.length - room + 1} more · Press to choose`] : rows;
+      body = [header, ...shown].filter(Boolean).join("\n");
+    } else {
+      body = "WORKOUTS NOT AVAILABLE\n\nReconnect to refresh your plan";
+    }
     footer = "Swipe apps · Press choose · Double exit";
   } else if (state.route === "workout_list") {
     const items = workouts(context);
     state.selectedItemIndex = clamp(state.selectedItemIndex, 0, Math.max(0, items.length - 1));
     status = `${rec}WORKOUT · CHOOSE · ${countLabel(state.selectedItemIndex, items.length)}`;
-    body = items.length ? visibleRows(items, state.selectedItemIndex, (workout, index) => `${String.fromCharCode(65 + index)} ${trimLine(workout.name || workout.code || "Workout", 42).toUpperCase()}`).join("\n") : "Workouts unavailable";
+    body = items.length ? visibleRows(items, state.selectedItemIndex, (workout, index) => trimLine(workoutRowLabel(workout, index), 48)).join("\n") : "Workouts unavailable";
     footer = items.length ? "Swipe choose · Press open · Double back" : "Double back";
   } else if (state.route === "exercises") {
     const workout = currentWorkout(state, context) || {};
@@ -1634,11 +2398,16 @@ function renderState(inputState, inputContext = {}) {
     body = items.length ? visibleRows(items, state.selectedItemIndex, (exercise, index) => `${index + 1} ${trimLine(exercise.name || "Exercise", 43)}`).join("\n") : "No exercises available";
     footer = items.length ? "Swipe choose · Press details · Double back" : "Double back";
   } else if (state.route === "exercise_detail") {
+    const items = exercises(state, context);
+    const at = Math.max(0, items.findIndex((item, index) => exerciseKey(item, index) === state.exerciseId));
     const exercise = currentExercise(state, context) || {};
-    const sets = exercise.sets != null ? `${exercise.sets} × ${exercise.reps || "—"}` : clean(exercise.prescription || "Prescription unavailable");
-    status = `${rec}${trimLine(exercise.name || "EXERCISE", 48).toUpperCase()}`;
-    body = `${sets}\n${exercise.rir != null ? `RIR ${exercise.rir}\n` : ""}${exercise.rest_seconds != null ? `Rest ${Math.floor(Number(exercise.rest_seconds) / 60)}:${String(Number(exercise.rest_seconds) % 60).padStart(2, "0")}` : ""}${exercise.last ? `\nLast: ${clean(exercise.last)}` : ""}`;
-    footer = "Double back";
+    status = `${rec}${at + 1}/${items.length || 1} · ${trimLine(exercise.name || "EXERCISE", 44).toUpperCase()}`;
+    body = exerciseDetailBody(exercise, exerciseProgress(state, context, exercise));
+    footer = items.length > 1 ? "Press set done · Swipe next exercise · Double back" : "Press set done · Double back";
+  } else if (READER_ROUTES.includes(state.route)) {
+    ({ status, body, footer } = renderReader(state, context, rec));
+  } else if (HEALTH_ROUTES.includes(state.route)) {
+    ({ status, body, footer, chart = null } = renderHealth(state, context, rec));
   } else if (state.route === "mobile_meetings") {
     const active = mobileMeeting(context);
     const recent = contextArray(context.mobileMeetingRecent);
@@ -1705,16 +2474,16 @@ function renderState(inputState, inputContext = {}) {
     } else if (context.mobileMeetingStarting) {
       // A press that reaches the engine over a slow link must still show that
       // something happened. Silence here reads as a dead button.
-      status = "MEETINGS 5/5 · STARTING";
+      status = `MEETINGS ${productLabel("mobile_meetings")} · STARTING`;
       body = `STARTING ${mobileStartModeLabel(context).toUpperCase()}…\nAsking the mobile engine\nAUDIO · G2 GLASSES`;
       footer = "Double cancel";
     } else if (clean(context.mobileMeetingError)) {
-      status = "MEETINGS 5/5 · NOT STARTED";
+      status = `MEETINGS ${productLabel("mobile_meetings")} · NOT STARTED`;
       body = `COULD NOT START\n${trimLine(clean(context.mobileMeetingError), 52)}\nPress to try again`;
       footer = "Press retry · Swipe apps · Double exit";
     } else {
       const next = nextMeeting(context);
-      status = `MEETINGS 5/5 · ${mobileMeetingStatus(active, context)}`;
+      status = `MEETINGS ${productLabel("mobile_meetings")} · ${mobileMeetingStatus(active, context)}`;
       body = next
         ? `NEXT · ${meetingDayLabel(next, context)} ${meetingTime(next)}\n${trimLine(meetingTitle(next), 48)}\n\n${plural(recent.length, "saved meeting")}`
         : `NO ACTIVE MEETING\n\nPress to start one\n${plural(recent.length, "saved meeting")}`;
@@ -1796,7 +2565,7 @@ function renderState(inputState, inputContext = {}) {
     const services = systemServices(context);
     const overall = clean(safeObject(context.systemHealth).status || (services.some((item) => item.state === "attention") ? "Needs attention" : "Healthy"));
     const unhealthy = servicesNeedingAttention(services);
-    status = `${rec}SYSTEM 4/5 · ${overall.toUpperCase()}`;
+    status = `${rec}SYSTEM ${productLabel("system")} · ${overall.toUpperCase()}`;
     // Naming what is broken beats counting it. "2 SERVICES NEED ATTENTION" made
     // the wearer walk two more screens to learn which two, every single time.
     body = unhealthy.length
@@ -1842,7 +2611,7 @@ function renderState(inputState, inputContext = {}) {
   // The body container is the only one that captures touch input. Handing it an
   // empty string is how the touchpad went dead mid-meeting.
   if (!clean(body)) body = BODY_NEVER_EMPTY;
-  return { state, status, body, footer };
+  return { state, status, body, footer, chart };
 }
 
 function renderG2Display(inputState, context = {}) {
@@ -1862,6 +2631,11 @@ function renderG2Display(inputState, context = {}) {
   const timerText = recording ? mobileMeetingElapsed(meeting) : "";
   const containers = focus ? { 1: body } : { 1: body, 2: footer, 3: header };
   if (recording) containers[TIMER_LAYOUT.id] = timerText;
+  // A chart screen: narrow text column on the left, the image on the right.
+  // The key changes only when what is drawn changes, so the phone sends the
+  // image once per change, never on every repaint.
+  const chartSpec = !focus && rendered.chart ? rendered.chart : null;
+  const chart = chartSpec ? { spec: chartSpec, key: `${chartSpec.kind}:${JSON.stringify(chartSpec)}`, container: { ...CHART_IMAGE_LAYOUT } } : null;
   return {
     canvas: G2_CANVAS,
     palette: G2_PALETTE,
@@ -1875,9 +2649,11 @@ function renderG2Display(inputState, context = {}) {
     // In Focus the status bar and footer are not drawn at all: the request is a
     // single centred hint with almost no surrounding chrome, and every pixel of
     // label is eye movement away from it.
+    chart,
     layout: {
-      mode: focus ? "focus" : "wide",
-      body: focus ? focusBodyLayout(body.split("\n")) : { ...WIDE_BODY_LAYOUT },
+      mode: focus ? "focus" : (chart ? "chart" : "wide"),
+      body: focus ? focusBodyLayout(body.split("\n")) : (chart ? { ...CHART_TEXT_LAYOUT } : { ...WIDE_BODY_LAYOUT }),
+      image: chart ? { ...CHART_IMAGE_LAYOUT } : null,
       showStatus: !focus,
       showFooter: !focus,
       // The status bar yields the corner rather than sitting underneath the
@@ -1900,6 +2676,8 @@ function renderG2Display(inputState, context = {}) {
       workoutCode: rendered.state.workoutCode,
       exerciseId: rendered.state.exerciseId,
       serviceId: rendered.state.serviceId,
+      readerItemId: rendered.state.readerItemId,
+      readerKind: rendered.state.readerKind,
       history: rendered.state.history,
       menuOpen: rendered.state.menuOpen,
       workoutSubMenu: rendered.state.workoutSubMenu,
@@ -1979,14 +2757,19 @@ function reduceGesture(inputState, gestureInput, inputContext = {}) {
   } else if (state.route === "cockpit") {
     if (gesture === "tap") state = pushRoute(state, "cockpit_menu");
   } else if (state.route === "cockpit_menu") {
-    if (delta) moveIndex(state, 3, delta);
+    if (delta) moveIndex(state, 4, delta);
     else if (gesture === "tap") {
       if (state.selectedItemIndex === 0 && meetings(context).length) state = pushRoute(state, "meeting_agenda");
-      else if (state.selectedItemIndex > 0) {
+      else if (state.selectedItemIndex === 3) {
+        state = pushRoute(state, "cockpit_chart");
+        effect = { type: "health_refresh" };
+      } else if (state.selectedItemIndex > 0) {
         const summaryPeriod = state.selectedItemIndex === 1 ? "day" : "week";
         if (summaryProjects({ ...state, summaryPeriod }, context).length) state = pushRoute(state, "summary_projects", { summaryPeriod });
       }
     }
+  } else if (state.route === "cockpit_chart") {
+    if (gesture === "tap") effect = { type: "health_refresh" };
   } else if (state.route === "meeting_agenda") {
     if (delta) moveIndex(state, meetings(context).length, delta);
     else if (gesture === "tap" && meetings(context).length) state = pushRoute(state, "meeting_detail", { selectedItemIndex: state.selectedItemIndex });
@@ -2058,6 +2841,25 @@ function reduceGesture(inputState, gestureInput, inputContext = {}) {
     const items = exercises(state, context);
     if (delta) moveIndex(state, items.length, delta);
     else if (gesture === "tap" && items.length) { const at = clamp(state.selectedItemIndex, 0, items.length - 1); state = pushRoute(state, "exercise_detail", { exerciseId: exerciseKey(items[at], at) }); }
+  } else if (state.route === "exercise_detail") {
+    // In the gym the next thing after one exercise is the next exercise, not
+    // the list: swipe walks the workout, and Double returns to the list on the
+    // exercise you reached.
+    const items = exercises(state, context);
+    if (delta && items.length) {
+      const current = Math.max(0, items.findIndex((item, index) => exerciseKey(item, index) === state.exerciseId));
+      const next = clamp(current + delta, 0, items.length - 1);
+      state.exerciseId = exerciseKey(items[next], next);
+      const parent = state.history[state.history.length - 1];
+      if (parent && parent.route === "exercises") parent.selectedItemIndex = next;
+    } else if (gesture === "tap" && items.length) {
+      const exercise = currentExercise(state, context);
+      if (exercise) effect = workoutSetEffect(state, context, exercise);
+    }
+  } else if (READER_ROUTES.includes(state.route)) {
+    ({ state, effect } = reduceReader(state, gesture, delta, context));
+  } else if (HEALTH_ROUTES.includes(state.route)) {
+    ({ state, effect } = reduceHealth(state, gesture, delta, context));
   } else if (state.route === "mobile_meetings") {
     if (gesture === "tap") {
       // While a start is in flight, a second Press must not queue a second
@@ -2229,4 +3031,6 @@ module.exports = {
   serviceStateLabel, servicesNeedingAttention,
   transcriptVisible, liveTranscriptLines,
   INTERVIEW_WIDTHS, interviewWidthChars, renderInterviewHintBody, renderInterviewerHintBody,
+  HEALTH_ROUTES, healthPages, healthRootBody,
+  READER_ROUTES, READER_PAGE_ROWS, readerPages, readerNextSection, readerLibraryRows, exerciseDetailBody, workoutRowLabel, readerAutoAdvanceMs, exerciseProgress, exerciseKey, cockpitBodyLine, batteryLabel, GOTO_IDS, sleepChartNights, weekChartDays, CHART_IMAGE_LAYOUT, CHART_TEXT_LAYOUT,
 };
