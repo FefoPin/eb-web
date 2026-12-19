@@ -18,6 +18,15 @@ if (!/^\d+\.\d+\.\d+$/.test(version)) {
   process.exit(1);
 }
 
+// The phone blocks origins the manifest does not declare; fail here instead.
+const { checkNetworkOrigins } = require('./check-network-origins.cjs');
+const origins = checkNetworkOrigins({ distDir: path.join(appRoot, 'dist'), manifest: JSON.parse(fs.readFileSync(path.join(appRoot, 'app.json'), 'utf8')) });
+if (!origins.ok) {
+  for (const item of origins.undeclared) console.error(`Even Brain pack failed: undeclared network origin ${item.origin} (dist/${item.file}).`);
+  console.error('Add it to app.json permissions[network].whitelist, or remove it from the code.');
+  process.exit(1);
+}
+
 const versionedName = `even-brain-${version}.ehpk`;
 // Resolved to the CLI's own entry point and run with this Node binary: the
 // repository path contains spaces, so a shell shim would need quoting.

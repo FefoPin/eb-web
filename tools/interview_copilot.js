@@ -18,6 +18,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { searchPack, loadPack, sectionById } = require("./interview_prep_pack");
+const userPersona = require("./user_persona");
 
 const QUESTION_TYPES = Object.freeze([
   "INTRODUCTION", "MOTIVATION", "COMPANY", "BEHAVIORAL", "TECHNICAL", "BA_PO",
@@ -769,7 +770,11 @@ class InterviewCopilot {
 
   buildPrompt(hint, packText, context, language) {
     const langName = { pt: "Brazilian Portuguese", en: "English", fr: "French" }[language] || "English";
-    const role = this.config.target_role || "Business Analyst / Product Owner";
+    // The role being interviewed for comes from the interview's own settings,
+    // then the user's profile. It used to default to the maintainer's
+    // "Business Analyst / Product Owner", which a fresh public install then
+    // assumed for every candidate.
+    const role = this.config.target_role || userPersona.readProfile().role || "";
     const company = this.config.target_company || "";
     const personal = PERSONAL_TYPES.has(hint.questionType);
     const toneRule = language === "pt"
@@ -778,7 +783,7 @@ class InterviewCopilot {
         ? "Use natural conversational French: direct, human and idiomatic."
         : "Use natural conversational English: direct, human and idiomatic.";
     return {
-      system: `You are a silent live interview copilot for a candidate in an interview (${role}${company ? ` at ${company}` : ""}). ` +
+      system: `You are a silent live interview copilot for a candidate in an interview${role || company ? ` (${role || "role not specified"}${company ? ` at ${company}` : ""})` : ""}. ` +
         `Return JSON with THREE keys: "keyPoints", "shortAnswer", and "extendedAnswer".\n` +
         `STRUCTURE REQUIREMENTS:\n` +
         `- keyPoints: exactly 3 short cue phrases (2-5 words each), following the ANSWER SHAPE below.\n` +

@@ -2,7 +2,7 @@
 
 O macOS utiliza **Browser audio**, selecionado automaticamente por `npm start`.
 O Windows mantém o auxiliar WASAPI. Os dois caminhos alimentam a mesma
-transcrição, tradução, histórico e os três modos do Copilot.
+transcrição, tradução, histórico e os quatro modos do Copilot.
 
 ![Opções de captura pelo navegador](screenshots/browser-audio.png)
 
@@ -56,7 +56,7 @@ ainda não usa o Keychain. Não sincronizes a pasta de segredos com o Git.
 4. Clica **Start recording**. No seletor do navegador, escolhe a **aba da
    chamada** e ativa **Share tab audio**. Autoriza o microfone quando solicitado.
 5. Mantém a janela de gravação aberta; podes continuar a usar o cockpit noutra
-   janela. Escolhe um dos três modos e configura tradução/contexto conforme necessário.
+   janela. Escolhe um dos quatro modos e configura tradução/contexto conforme necessário.
 6. Usa **Pause** para interromper ou **Save & finish** para guardar a sessão.
 
 Escolher uma janela ou um ecrã inteiro pode não fornecer áudio. Se faltar a

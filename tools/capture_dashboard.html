@@ -105,6 +105,35 @@
   .toggle { display:flex; align-items:center; gap:8px; font-size:12.5px; color:#b9c2d0; }
   a.note { color:#7fb3ff; text-decoration:none; }
   a.note:hover { text-decoration:underline; }
+
+  /* alerts */
+  #alerts { display:flex; flex-direction:column; gap:8px; margin-bottom:16px; }
+  .alert { border-radius:8px; padding:10px 14px; border:1px solid; display:flex; gap:10px; align-items:flex-start; }
+  .alert.error { background:#2a1517; border-color:#7a2f2f; color:#f6c2c2; }
+  .alert.warn { background:#2a2312; border-color:#7a5f1f; color:#f0d9a0; }
+  .alert.info { background:#16202e; border-color:#2f4a6e; color:#bcd3f0; }
+  .alert .ic { flex:none; }
+  .alert .at { font-weight:600; }
+  .alert .ar { font-size:12.5px; opacity:.9; margin-top:2px; }
+  .alert a.btn { margin-left:auto; flex:none; color:inherit; border:1px solid currentColor; border-radius:6px; padding:3px 10px; text-decoration:none; font-size:12.5px; white-space:nowrap; }
+
+  /* search */
+  .searchbar { display:flex; gap:8px; margin-bottom:10px; }
+  .searchbar input { flex:1; font:inherit; font-size:15px; padding:9px 12px; border-radius:8px; border:1px solid #3a4150; background:#0f131a; color:#e6e6e6; }
+  .searchbar input:focus { outline:none; border-color:#4d7bb0; }
+  .sanswer { font-size:14.5px; color:#dbe7ff; margin:6px 0 12px; }
+  .sgroup { background:#161b24; border:1px solid #242a35; border-radius:10px; padding:10px 16px 6px; margin-bottom:10px; }
+  .sgroup h3 { font-size:14px; margin:4px 0 8px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .sgroup h3 .projs { font-weight:400; color:#8b93a3; font-size:12px; }
+  .shit { padding:8px 0; border-top:1px solid #222834; }
+  .shit:first-of-type { border-top:0; }
+  .shit .st { font-weight:600; color:#e6e6e6; }
+  .shit .sm { color:#6b7280; font-size:12px; }
+  .shit .sn { font-size:12.8px; color:#c3cbd8; margin:4px 0 0 0; padding-left:10px; border-left:2px solid #2a3342; }
+  .shit .sn .who { color:#7fb3ff; font-size:11px; text-transform:uppercase; letter-spacing:.04em; margin-right:6px; }
+  .shit mark { background:#4d3c10; color:#ffe6a3; border-radius:3px; padding:0 2px; }
+  .prov.antigravity { color:#b9a6ff; border-color:#4b3f8a; }
+  .prov.claude_code { color:#f0b0d0; border-color:#7a2f5a; }
 </style>
 </head>
 <body>
@@ -117,6 +146,17 @@
 </header>
 <main>
   <div id="banner" class="banner"></div>
+  <div id="alerts"></div>
+
+  <!-- ===== ONDE EU JÁ FALEI DISSO? ===== -->
+  <section>
+    <h2><span data-t="searchTitle">Onde eu já falei sobre isso?</span></h2>
+    <form class="searchbar" id="searchForm">
+      <input id="searchQ" type="search" autocomplete="off" data-tp="searchPh" placeholder="Ex.: projeto alfa" />
+      <button class="primary" type="submit" data-t="searchBtn">Buscar</button>
+    </form>
+    <div id="searchOut"></div>
+  </section>
 
   <!-- ===== RESUMOS + CALENDÁRIO (TOPO) ===== -->
   <section>
@@ -236,10 +276,16 @@ const I18N = {
     windowLbl: "janela", hours: "h", refining: "Refinando resumos com IA…", archived: "arquivado",
     calLegend: "Ponto verde = conversas nesse dia. ▪ = resumo arquivado.",
     dows: ["S","T","Q","Q","S","S","D"],
+    searchTitle: "Onde eu já falei sobre isso?", searchBtn: "Buscar", searchPh: "Um tema, projeto ou palavra — ex.: projeto alfa",
+    searching: "Procurando em todas as conversas…", sNone: "Não encontrei esse tema em nenhuma conversa.",
+    sAnswer: (n, where) => `Você falou sobre isso em ${n} conversa(s): ${where}.`,
+    sPartial: "Nenhuma conversa tem todos os termos; estas têm parte deles.",
+    sSearched: (n) => `${n} conversas pesquisadas`, sOpen: "abrir conversa original", sYou: "você", sAi: "IA",
+    sAsked: "começou com", sIn: "em", sMore: (n) => `+${n} não listadas`, updateScript: "Atualizar script",
   },
   en: {
     title: "Even Brain — Conversation Capture", refresh: "Refresh", token: "Token",
-    sumexamples: "Sumexamples by project & topic", sumDay: "Daily summary", sumWeek: "Weekly summary",
+    sumexamples: "Summaries by project & topic", sumDay: "Daily summary", sumWeek: "Weekly summary",
     sumToday: "Today", sumRefresh: "Rebuild",
     expandAll: "Expand all", collapseAll: "Collapse all",
     sumHint: 'Pick a day in the calendar or click "Daily summary".', generating: "Generating…",
@@ -262,9 +308,15 @@ const I18N = {
     healthNever: "Never reported. Open the site and check the Tampermonkey userscript is active.",
     gateBlocked: "Blocked by the company policy page — accept it next time you open the site; the missed sync then runs on its own.",
     gateSeen: "Last policy block",
-    windowLbl: "window", hours: "h", refining: "Refining sumexamples with AI…", archived: "archived",
+    windowLbl: "window", hours: "h", refining: "Refining summaries with AI…", archived: "archived",
     calLegend: "Green dot = conversations that day. ▪ = archived summary.",
     dows: ["M","T","W","T","F","S","S"],
+    searchTitle: "Where did I already talk about this?", searchBtn: "Search", searchPh: "A topic, project or word — e.g. project alpha",
+    searching: "Searching every conversation…", sNone: "That topic is in none of your conversations.",
+    sAnswer: (n, where) => `You talked about this in ${n} conversation(s): ${where}.`,
+    sPartial: "No conversation has every term; these have some of them.",
+    sSearched: (n) => `${n} conversations searched`, sOpen: "open original conversation", sYou: "you", sAi: "AI",
+    sAsked: "started with", sIn: "in", sMore: (n) => `+${n} not listed`, updateScript: "Update script",
   },
   fr: {
     title: "Even Brain — Capture de Conversations", refresh: "Actualiser", token: "Jeton",
@@ -294,6 +346,12 @@ const I18N = {
     windowLbl: "fenêtre", hours: "h", refining: "Affinage des résumés par IA…", archived: "archivé",
     calLegend: "Point vert = conversations ce jour-là. ▪ = résumé archivé.",
     dows: ["L","M","M","J","V","S","D"],
+    searchTitle: "Où ai-je déjà parlé de ça ?", searchBtn: "Chercher", searchPh: "Un sujet, projet ou mot — ex. : projet alpha",
+    searching: "Recherche dans toutes les conversations…", sNone: "Ce sujet n'apparaît dans aucune conversation.",
+    sAnswer: (n, where) => `Vous en avez parlé dans ${n} conversation(s) : ${where}.`,
+    sPartial: "Aucune conversation n'a tous les termes ; celles-ci en ont une partie.",
+    sSearched: (n) => `${n} conversations parcourues`, sOpen: "ouvrir la conversation d'origine", sYou: "vous", sAi: "IA",
+    sAsked: "a commencé par", sIn: "dans", sMore: (n) => `+${n} non listées`, updateScript: "Mettre à jour le script",
   },
 };
 function detectLang() {
@@ -307,6 +365,7 @@ function t(k) { const v = (I18N[LANG] && I18N[LANG][k]); return v !== undefined 
 function applyStaticI18n() {
   document.documentElement.lang = LANG;
   document.querySelectorAll("[data-t]").forEach(el => { el.textContent = t(el.getAttribute("data-t")); });
+  document.querySelectorAll("[data-tp]").forEach(el => { el.placeholder = t(el.getAttribute("data-tp")); });
 }
 
 const EXPAND_KEY = "even_capture_expand_pref";
@@ -337,9 +396,85 @@ async function api(path, opts) {
 
 let SETTINGS = { auto_approve: true, llm_digests: true };
 
+// --------------------------------------------------------------------------
+// Alerts: anything in capture that stopped working, at the very top.
+// --------------------------------------------------------------------------
+
+function renderAlerts(alerts) {
+  const icon = { error: "⛔", warn: "⚠️", info: "ℹ️" };
+  document.getElementById("alerts").innerHTML = (alerts || []).map(a =>
+    `<div class="alert ${esc(a.severity)}"><span class="ic">${icon[a.severity] || "•"}</span>
+      <div><div class="at">${esc(a.title)}</div><div class="ar">${esc(a.remedy || "")}</div></div>
+      ${a.code === "outdated_script" || a.code === "sweep_empty"
+        ? `<a class="btn" href="/even-capture.user.js" target="_blank" rel="noopener">${esc(t("updateScript"))}</a>` : ""}
+    </div>`).join("");
+}
+
+// --------------------------------------------------------------------------
+// "Where did I already talk about this?"
+// --------------------------------------------------------------------------
+
+function markSnippet(sn) {
+  const [at, len] = sn.match || [-1, 0];
+  if (at < 0 || !len) return esc(sn.text);
+  return esc(sn.text.slice(0, at)) + "<mark>" + esc(sn.text.slice(at, at + len)) + "</mark>" + esc(sn.text.slice(at + len));
+}
+
+function fmtDate(iso) {
+  if (!iso) return "";
+  const locale = LANG === "en" ? "en-GB" : LANG === "fr" ? "fr-FR" : "pt-BR";
+  try { return new Date(iso).toLocaleDateString(locale, { day: "2-digit", month: "short", year: "numeric" }); } catch { return iso.slice(0, 10); }
+}
+
+function renderSearch(r) {
+  if (!r || !r.ok) return `<div class="empty">${esc((r && r.error) || t("failed"))}</div>`;
+  if (!r.total) return `<div class="empty">${t("sNone")} <span class="muted">(${t("sSearched")(r.searched)})</span></div>`;
+  const where = r.providers.map(g => {
+    const top = (g.projects || []).slice(0, 2).map(p => p.name).join(", ");
+    return `${g.label} (${g.count}${top ? ` — ${top}` : ""})`;
+  }).join(", ");
+  let html = `<div class="sanswer">${esc(t("sAnswer")(r.total, where))}</div>`;
+  if (r.partial) html += `<p class="muted">${t("sPartial")}</p>`;
+  for (const g of r.providers) {
+    const projs = (g.projects || []).map(p => `${esc(p.name)} (${p.count})`).join(" · ");
+    const hidden = g.count - g.conversations.length;
+    html += `<div class="sgroup"><h3><span class="prov ${esc(g.provider)}">${esc(g.label)}</span> ${g.count} ${t("conv")}
+      ${projs ? `<span class="projs">${t("sIn")} ${projs}</span>` : ""}${hidden > 0 ? `<span class="projs">${esc(t("sMore")(hidden))}</span>` : ""}</h3>`;
+    for (const c of g.conversations) {
+      const meta = [c.project, fmtDate(c.updated_at), c.message_count ? `${c.message_count} msgs` : ""].filter(Boolean).join(" · ");
+      html += `<div class="shit"><div><span class="st">${esc(c.title)}</span> <span class="sm">${esc(meta)}</span>
+        ${/^https?:\/\//i.test(c.source_url || "") ? ` · <a class="note" href="${esc(c.source_url)}" target="_blank" rel="noopener">${t("sOpen")}</a>` : ""}</div>`;
+      const sn = c.snippets || [];
+      if (sn.length) {
+        html += sn.map(s => `<div class="sn"><span class="who">${s.role === "user" ? t("sYou") : t("sAi")}</span>${markSnippet(s)}</div>`).join("");
+      } else if (c.first_question) {
+        html += `<div class="sn"><span class="who">${t("sAsked")}</span>${esc(c.first_question)}</div>`;
+      }
+      html += `<div class="sm" style="margin-top:3px">${esc(c.note)}</div></div>`;
+    }
+    html += `</div>`;
+  }
+  return html;
+}
+
+let searchSeq = 0;
+async function runSearch(e) {
+  if (e) e.preventDefault();
+  const q = document.getElementById("searchQ").value.trim();
+  const out = document.getElementById("searchOut");
+  if (!q) { out.innerHTML = ""; return; }
+  const seq = ++searchSeq;
+  out.innerHTML = `<div class="empty">${t("searching")}</div>`;
+  try {
+    const r = await api(`/v1/capture/search?q=${encodeURIComponent(q)}`);
+    if (seq === searchSeq) out.innerHTML = renderSearch(r);
+  } catch { if (seq === searchSeq) out.innerHTML = `<div class="empty">${t("failed")}</div>`; }
+}
+
 async function loadStatus() {
-  const s = await api("/v1/capture/status");
+  const s = await api(`/v1/capture/status?lang=${LANG}`);
   document.getElementById("conn").textContent = "online";
+  renderAlerts(s.alerts || []);
   const c = s.counts || {};
   const q = s.queue_depth || 0;
   const cards = [
@@ -636,6 +771,7 @@ async function load() {
 
 applyStaticI18n();
 document.getElementById("refresh").addEventListener("click", load);
+document.getElementById("searchForm").addEventListener("submit", runSearch);
 document.getElementById("settoken").addEventListener("click", setToken);
 document.getElementById("approveAll").addEventListener("click", () => reviewAll("approve"));
 document.getElementById("rejectAll").addEventListener("click", () => reviewAll("reject"));

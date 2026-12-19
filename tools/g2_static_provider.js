@@ -4,11 +4,22 @@ const os = require("os");
 const path = require("path");
 const https = require("https");
 const tls = require("tls");
+// Trust the Windows certificate store even when the launcher's
+// NODE_USE_SYSTEM_CA=1 got lost or malformed (see system_ca.js). Must run before
+// any outbound connection is made.
+const SYSTEM_CA_STATUS = require("./system_ca").ensureSystemCa();
+if (SYSTEM_CA_STATUS.applied) console.warn(`[even-brain] NODE_USE_SYSTEM_CA was ${SYSTEM_CA_STATUS.reason}; loaded ${SYSTEM_CA_STATUS.system} system certificates at runtime.`);
+else if (!["env", "disabled"].includes(SYSTEM_CA_STATUS.reason)) console.warn(`[even-brain] Windows certificates NOT loaded (${SYSTEM_CA_STATUS.reason}${SYSTEM_CA_STATUS.message ? `: ${SYSTEM_CA_STATUS.message}` : ""}); HTTPS behind the corporate proxy will fail.`);
 const { spawn } = require("child_process");
 const { WebSocket, WebSocketServer } = require("ws");
 const PROJECT_ROOT = path.join(__dirname, "..");
+// Trimmed: `cmd /c set EB_INSTANCE_KIND=personal && ...` stores "personal ",
+// which silently dropped the Personal badge and the capture watchdog.
+const INSTANCE_KIND = String(process.env.EB_INSTANCE_KIND || "").trim();
 const runtimePaths = require("./runtime_paths");
 const { audioCapturePlatform } = require("./meeting_audio_platform");
+const dailyBrief = require("./daily_brief");
+const sttVocabulary = require("./stt_vocabulary");
 const { optionalDevices, unavailableDevice } = require("./optional_devices");
 const { getDefaultConfigService } = require("./config");
 const { handleConfigurationRoute, isLoopbackAddress, sameOriginOrCli } = require("./config/configuration_routes");
@@ -28,14 +39,61 @@ if (require.main === module) {
 }
 const workoutManager = require("./workout_manager");
 const workoutV2 = require("./workout/service");
+const healthAnswer = require("./health_answer");
+const workoutSetLog = require("./workout/set_log");
+let setLogInstance = null;
+function setLog() {
+  if (!setLogInstance) {
+    setLogInstance = workoutSetLog.createSetLog({
+      dir: process.env.G2_WORKOUT_SET_LOG_DIR || runtimePaths.vaultPath("PersonalCommandCenter", "02_Workouts"),
+    });
+  }
+  return setLogInstance;
+}
 let captureSummary = null;
 try { captureSummary = require("./conversation_capture_summary"); } catch { captureSummary = null; }
+
+// Created on first use so a provider without the Reader's dependencies still
+// starts; the vault root is resolved then, the same way every other store is.
+let readerLibraryInstance = null;
+// Health: Apple Health exports and Health Auto Export JSON, kept on this PC
+// (PersonalCommandCenter/07_Health, gitignored). See tools/health_service.js.
+let healthServiceInstance = null;
+function healthService() {
+  if (!healthServiceInstance) {
+    const { createHealthService } = require("./health_service");
+    const { defaultStoreDir } = require("./health_import");
+    healthServiceInstance = createHealthService({
+      // The store is local to this PC (special-category data, kept out of the
+      // synced vault); the vault folder is only a drop-off inbox.
+      dir: defaultStoreDir(),
+      extraInboxes: [runtimePaths.vaultPath("PersonalCommandCenter", "07_Health", "inbox")],
+    });
+  }
+  return healthServiceInstance;
+}
+function readerLibrary() {
+  if (!readerLibraryInstance) {
+    const { createReaderLibrary } = require("./reader_library");
+    let parseTranscript = null;
+    let vaultRoot = runtimePaths.vaultRoot();
+    try { parseTranscript = require("./conversation_digest").parseTranscript; } catch { parseTranscript = null; }
+    try { vaultRoot = require("./conversation_capture_writer").VAULT_ROOT || vaultRoot; } catch { /* keep runtime root */ }
+    readerLibraryInstance = createReaderLibrary({
+      dir: process.env.EVEN_BRAIN_READER_DIR || runtimePaths.vaultPath("PersonalCommandCenter", "05_Reader"),
+      captureSummary,
+      parseTranscript,
+      vaultRoot,
+    });
+  }
+  return readerLibraryInstance;
+}
 // Optional by construction: Search must answer even if the history store is
 // unavailable. Every call site treats a missing module as "no history".
 let searchHistory = null;
 try { searchHistory = require("./search_history"); } catch { searchHistory = null; }
 const { answerWorkoutQuestion, isWorkoutQuery } = workoutManager;
-const { answerKnowledgeQuestion, answerKnowledgeQuestionDetailed, isKnowledgeQuery, getApiKey, generateText, indexVault } = require("./knowledge_vault");
+const { answerKnowledgeQuestion, answerKnowledgeQuestionDetailed, isKnowledgeQuery, getApiKey, clearApiKeyCache, generateText, indexVault } = require("./knowledge_vault");
 const { answerCalendarQuestion, isCalendarQuery, loadDefaultMeetings } = require("./calendar_manager");
 const { syncGoogleCalendar } = require("./google_calendar_sync");
 const { sync: syncOutlookCalendar } = require("./sync_outlook_calendar");
@@ -54,6 +112,10 @@ const irisQuickActions = require("./iris_quick_actions");
 const g2DisplayCore = require("./g2_display_core.cjs");
 const evenBrainToday = require("./even_brain_today");
 const providerHealth = require("./provider_health");
+const edition = require("./edition");
+// "full" or "meetings" (tools/edition.js). Read per call: the System tab can
+// change the saved choice while the provider runs.
+const currentEdition = () => edition.resolveEdition(configService);
 const logRotation = require("./log_rotation");
 const vaultIndexWarmer = require("./vault_index_warmer");
 const architectureModel = require("./architecture_model_worker");
@@ -72,6 +134,8 @@ const { answerPersonQuestion } = require("./person_lookup");
 const { SpeakerRegistry, SpeakerTurnStabilizer, appendSpeakerSegment, formatSpeakerSegments, groupTokensBySpeaker, localizedSpeakerLabel, speakerLabelSet } = require("./speaker_diarization");
 const interviewPrepPack = require("./interview_prep_pack");
 const InterviewerHints = require("./interviewer_hints");
+const { LiveProductCase, listScenarios: listLiveCaseScenarios } = require("./live_product_case");
+const { CareerEvidence } = require("./career_evidence");
 const { InterviewDetector } = require("./interview_detector");
 const { PipelineMonitor } = require("./meeting_pipeline");
 const vaultAutosave = require("./vault_autosave");
@@ -124,7 +188,10 @@ const DISPLAY_SETTINGS_FILE = runtimePaths.vaultPath("99_Config", "even-brain-di
 const USER_MEMORY_FILE = runtimePaths.vaultPath("99_Config", "even-brain-user-memory.json");
 const VOICE_SETTINGS_FILE = runtimePaths.vaultPath("99_Config", "even-brain-voice-settings.json");
 const UI_SETTINGS_FILE = runtimePaths.vaultPath("99_Config", "even-brain-ui-settings.json");
-const MEETING_SETTINGS_FILE = runtimePaths.vaultPath("99_Config", "even-brain-meeting-settings.json");
+// Overridable so a test run never reads, or rewrites, the language the user
+// picked for real meetings.
+const MEETING_SETTINGS_FILE = process.env.EVEN_BRAIN_MEETING_SETTINGS_FILE
+  || runtimePaths.vaultPath("99_Config", "even-brain-meeting-settings.json");
 let g2SimulatorSearchSequence = 0;
 let g2SimulatorLastSearchMeta = null;
 
@@ -142,6 +209,143 @@ function activePrepFile(perspective) {
     "99_Config",
     perspective === "interviewer" ? "active_interviewer_context.txt" : "active_prep_note.txt",
   );
+}
+
+/**
+ * Writes the active prep notes and rebuilds what is derived from them: the
+ * topic list (background LLM call) and the perspective's knowledge pack.
+ */
+function applyActivePrep(textToSave, perspective) {
+  const prepFile = activePrepFile(perspective);
+  fs.mkdirSync(path.dirname(prepFile), { recursive: true });
+  fs.writeFileSync(prepFile, textToSave, "utf8");
+
+  meetingSession.extractedTopics = [];
+  meetingSession.prepTopicsToken = null;
+  const hasKeys = getApiKey("glm") || getApiKey("anthropic") || getApiKey("openai") || getApiKey("gemini");
+  if (textToSave.trim() && hasKeys) {
+    // In the background (2026-10-03): the save used to wait for this
+    // optional LLM call, and with GLM out of balance the cascade made every
+    // prep-notes save take ~10 s. The topics land on the session when ready
+    // (GET returns them); a late answer for older notes is dropped.
+    const extractionToken = Symbol("prep-topics");
+    meetingSession.prepTopicsToken = extractionToken;
+    const sysPrompt = "Você é um extrator de tópicos. Extraia uma lista em JSON com até 15 palavras-chave ou tópicos importantes (ex: ['orçamento', 'prazo', 'migração']) do texto de preparação fornecido. Retorne APENAS um array JSON de strings, sem formatação markdown.";
+    generateText(sysPrompt, textToSave.slice(0, 4000), { maxTokens: 100 })
+      .then((response) => {
+        if (meetingSession.prepTopicsToken !== extractionToken) return;
+        const parsed = JSON.parse(String(response || "").replace(/```json|```/g, "").trim());
+        meetingSession.extractedTopics = Array.isArray(parsed) ? parsed.slice(0, 15).map(String) : [];
+        console.log("[Prep Notes] Tópicos extraídos:", meetingSession.extractedTopics);
+      })
+      .catch((e) => console.error("Falha ao extrair tópicos das notas de preparação:", e.message));
+  }
+
+  // Auto-build the correct perspective-specific knowledge pack. Candidate
+  // preparation and information about a person being interviewed must
+  // never share a derived pack.
+  //
+  // This is
+  // the fast deterministic parse (prepared answers, STAR, questions) — the
+  // optional LLM enrichment is left for an idle moment, never required.
+  try {
+    const pack = interviewPrepPack.buildPack(textToSave, {
+      perspective,
+      role: perspective === "interviewer" ? interviewerHints.config.target_role : interviewCopilot.config.target_role,
+      company: perspective === "interviewer" ? interviewerHints.config.company : interviewCopilot.config.target_company,
+      language: perspective === "interviewer" ? interviewerHints.config.language : interviewCopilot.config.interview_language,
+    });
+    if (perspective === "interviewer") {
+      interviewerHints.setPack(pack);
+    } else {
+      interviewPrepPack.savePack(pack, runtimePaths.vaultRoot());
+      interviewCopilot.setPack(pack);
+    }
+  } catch (e) {
+    console.error("[Live Hints] auto pack build:", e.message);
+  }
+}
+
+/** Removes the active prep notes of one perspective and what was derived from them. */
+function clearActivePrep(perspective) {
+  const prepFile = activePrepFile(perspective);
+  if (fs.existsSync(prepFile)) fs.unlinkSync(prepFile);
+  if (perspective === "interviewer") {
+    interviewerHints.setPack(null);
+  } else {
+    interviewCopilot.setPack(null);
+    const candidatePack = runtimePaths.vaultPath("99_Config", "interview-pack.json");
+    if (fs.existsSync(candidatePack)) fs.unlinkSync(candidatePack);
+  }
+  meetingSession.extractedTopics = [];
+  meetingSession.prepTopicsToken = null;
+}
+
+let autoPrepInstance = null;
+function autoPrep() {
+  if (!autoPrepInstance) {
+    autoPrepInstance = require("./meeting_auto_prep").createAutoPrep({
+      root: runtimePaths.vaultRoot(),
+      generateText: (sys, user, opts) => generateText(sys, user, opts),
+    });
+  }
+  return autoPrepInstance;
+}
+
+/**
+ * A meeting started from a calendar event gets that event's automatic prep in
+ * its prep notes (unless the user unticked it). Only a prep already built is
+ * used: starting a meeting never waits for a model.
+ */
+function includeAutoPrepForMeeting(event, perspective) {
+  try {
+    const autoPrepLib = require("./meeting_auto_prep");
+    const prep = autoPrep().get(event);
+    if (!prep) {
+      // Build it now for the next look at the prep panel; not awaited.
+      autoPrep().ensure(event).catch(() => {});
+      return false;
+    }
+    const prepFile = activePrepFile(perspective);
+    const current = fs.existsSync(prepFile) ? fs.readFileSync(prepFile, "utf8") : "";
+    if (current.includes(`— ${prep.title} (`) && autoPrepLib.hasAutoBlock(current)) return false;
+    applyActivePrep(autoPrepLib.withAutoBlock(current, prep), perspective);
+    return true;
+  } catch (error) {
+    console.warn("[Auto Prep] include falhou:", safeError(error));
+    return false;
+  }
+}
+
+/**
+ * After a meeting is saved its prep notes go to the history
+ * (20_Trabalho/Reunioes/_prep/<mês>/) and the active prep is cleared, so the
+ * next interview or meeting starts empty (user request 2026-12-04).
+ */
+function archiveActivePrepAfterMeeting({ title, calendarEvent, savedPath }) {
+  try {
+    const texts = {};
+    for (const perspective of ["candidate", "interviewer"]) {
+      const file = activePrepFile(perspective);
+      if (fs.existsSync(file)) texts[perspective] = fs.readFileSync(file, "utf8");
+    }
+    if (!Object.values(texts).some((t) => String(t || "").trim())) return null;
+    const archived = autoPrep().archivePrep({
+      texts,
+      meeting: {
+        title: title || calendarEvent?.title || "",
+        date: calendarEvent?.date || "",
+        start_time: calendarEvent?.start_time || "",
+        note: savedPath ? path.relative(runtimePaths.vaultRoot(), savedPath).replace(/\\/g, "/") : "",
+      },
+    });
+    for (const perspective of Object.keys(texts)) clearActivePrep(perspective);
+    if (archived) console.log(`[Prep Notes] Arquivadas em ${archived}`);
+    return archived;
+  } catch (error) {
+    console.warn("[Prep Notes] arquivar falhou:", safeError(error));
+    return null;
+  }
 }
 
 function readMeetingSettings() {
@@ -611,6 +815,9 @@ function isAnswerableQuery(text) {
 
 function rememberSearchInHistory(input = {}) {
   if (!searchHistory) return null;
+  // Health answers carry Apple Health numbers. search-history.json lives in the
+  // vault and is auto-committed, so they must never be recorded here.
+  if (input.origin === "health" || input.sourceType === "health") return null;
   try {
     return searchHistory.record({
       question: input.question,
@@ -663,6 +870,8 @@ function compactLine(value, max = 42) {
 
 function normalizeMeetings(input) {
   if (Array.isArray(input)) return input;
+  // No calendar connected yet (a fresh install) loads as null.
+  if (!input || typeof input !== "object") return [];
   if (Array.isArray(input.meetings)) return input.meetings;
   if (Array.isArray(input.events)) return input.events;
   return [];
@@ -711,16 +920,27 @@ function meetingStartMs(meeting, timezone = "Europe/Paris") {
   }
 }
 
+// The meeting status is polled every ~1.3 s by the capture alone, and this
+// parsed every calendar entry (900+) with Intl on each call: ~0.7 s of every
+// 70 s on the live provider. The calendar changes a few times a day.
+const UPCOMING_MEETINGS_TTL_MS = 30_000;
+let upcomingMeetingsCache = { at: 0, list: null };
 function upcomingMeetings(limit = 3) {
   try {
-    const loaded = loadDefaultMeetings();
-    const timezone = loaded?.timezone || "Europe/Paris";
-    const all = normalizeMeetings(loaded);
     const now = Date.now();
-    return all
-      .filter((meeting) => meetingStartMs(meeting, timezone) >= now - 5 * 60 * 1000)
-      .sort((a, b) => meetingStartMs(a, timezone) - meetingStartMs(b, timezone))
-      .slice(0, limit);
+    if (!upcomingMeetingsCache.list || now - upcomingMeetingsCache.at > UPCOMING_MEETINGS_TTL_MS) {
+      const loaded = loadDefaultMeetings();
+      const timezone = loaded?.timezone || "Europe/Paris";
+      const list = normalizeMeetings(loaded)
+        .map((meeting) => ({ meeting, startMs: meetingStartMs(meeting, timezone) }))
+        .filter((entry) => entry.startMs >= now - 5 * 60 * 1000)
+        .sort((a, b) => a.startMs - b.startMs);
+      upcomingMeetingsCache = { at: now, list };
+    }
+    return upcomingMeetingsCache.list
+      .filter((entry) => entry.startMs >= now - 5 * 60 * 1000)
+      .slice(0, limit)
+      .map((entry) => entry.meeting);
   } catch {
     return [];
   }
@@ -852,7 +1072,37 @@ function conversationSummaryCached() {
     value = { day: { total: 0, projects: [] }, week: { total: 0, projects: [] }, error: safeError(error) };
   }
   conversationSummaryCache = { at: now, value };
+  try { nudgePendingDigests(value); } catch { /* a nudge never fails a read */ }
   return value;
+}
+
+// The glasses and the phone only read digests; the capture server writes them,
+// and only when EB-Web opened that summary. A chat read only on the glasses
+// stayed "SUMMARY PENDING" until the evening routine. A pending digest seen
+// here asks the capture server for it (its job skips what is already cached),
+// at most every 15 minutes per period; the next summary refresh shows it.
+const DIGEST_NUDGE_MS = 15 * 60_000;
+const digestNudgedAt = { day: 0, week: 0 };
+function nudgePendingDigests(value) {
+  for (const period of ["day", "week"]) {
+    // Stale: shown, but written without the chat's earlier history.
+    const coverage = value?.[period]?.digest_coverage;
+    const pending = Number(coverage?.pending || 0) + Number(coverage?.stale || 0);
+    if (!pending || Date.now() - digestNudgedAt[period] < DIGEST_NUDGE_MS) continue;
+    let token = "";
+    try { token = configService.getSecret("capture.shared_token") || ""; } catch { /* capture not set up */ }
+    if (!token) continue;
+    digestNudgedAt[period] = Date.now();
+    const request = http.get({
+      host: "127.0.0.1",
+      port: 4025,
+      path: `/v1/capture/summary?period=${period}`,
+      headers: { "x-even-capture-token": token },
+      timeout: 20_000,
+    }, (response) => response.resume());
+    request.on("timeout", () => request.destroy());
+    request.on("error", () => { /* capture server down: the capture watchdog restarts it */ });
+  }
 }
 
 function loadWorkoutSnapshot(profile = "primary") {
@@ -921,6 +1171,7 @@ function completeActionForSimulator(effect = {}) {
   const target = effect.file || effect.id || "";
   if (!target) return null;
   const result = completeAction(target);
+  invalidateSnapshotContext(); // the glasses must not show the completed action again
   if (result.metadata && result.metadata.todoist_task_id) {
     closeTodoistTask(result.metadata.todoist_task_id)
       .catch((err) => console.error(`[Todoist] Falha ao fechar via simulador: ${err.message}`));
@@ -928,11 +1179,67 @@ function completeActionForSimulator(effect = {}) {
   return result;
 }
 
+// The vault-reading half of the glasses/app context, cached and shared.
+//
+// 2026-10-14: every call to buildG2SimulatorContext() re-read every action note
+// (twice), every captured AI chat, the brain sync state and the calendar —
+// 13-20 s of synchronous file reads on the OneDrive-backed vault, measured on
+// the live provider. It ran on every /v1/meeting/stream connection, every
+// simulator read and every glasses gesture, about once a minute, and froze the
+// whole process each time: audio queued up in the capture and was thrown away,
+// Deepgram's KeepAlive timer missed its 10 s window, Soniox lagged 3 s, and
+// meetings reached the provider with 53-79% of their audio. Live meeting state
+// is NOT in here; it is read fresh on every call below.
+const G2_HEAVY_CONTEXT_TTL_MS = Number(process.env.G2_HEAVY_CONTEXT_TTL_MS || 60_000);
+const G2_HEAVY_CONTEXT_TTL_RECORDING_MS = Number(process.env.G2_HEAVY_CONTEXT_TTL_RECORDING_MS || 10 * 60_000);
+let g2HeavyContextCache = { at: 0, profile: "", value: null, inFlight: null };
+
+function invalidateG2HeavyContext() {
+  g2HeavyContextCache = { at: 0, profile: "", value: null, inFlight: null };
+}
+
+async function g2HeavyContext(profile) {
+  const ttl = meetingSession.recording ? G2_HEAVY_CONTEXT_TTL_RECORDING_MS : G2_HEAVY_CONTEXT_TTL_MS;
+  const cache = g2HeavyContextCache;
+  if (cache.value && cache.profile === profile && Date.now() - cache.at < ttl) return cache.value;
+  if (cache.inFlight && cache.profile === profile) return cache.inFlight;
+  const inFlight = (async () => {
+    const brain = safeRun(() => brainStatus({ fast: true, includeInlineTasks: false }), { error: "brain_status_unavailable", state: {} });
+    const today = safeRun(() => buildTodayPayload(profile), null);
+    const calendarLoaded = safeRun(() => loadDefaultMeetings(), null);
+    const actionList = safeRun(() => listActions({ status: "open", includeInlineTasks: false }), []);
+    const notebook = await notebookLmStatus({ timeoutMs: 1000 })
+      .catch((error) => ({ ready: false, reason: safeError(error) || "offline" }));
+    const meetingBrief = safeRun(() => businessWorkspaceTools.buildMeetingBrief(), null);
+    const businessOverview = safeRun(() => businessWorkspaceTools.businessOverview({ notebookHealth: notebook }), {});
+    const jira = safeRun(() => businessWorkspaceTools.jiraFocus(), { counts: {}, health: { status: "unavailable" } });
+    const decisions = safeRun(() => businessWorkspaceTools.listDecisions({ limit: 3 }), []);
+    const todoist = safeRun(() => todoistHealth(), { status: "unknown", counts: { active: 0, today: 0 } });
+    const conversationsToday = (() => {
+      try { return captureSummary ? captureSummary.todayDigestCached() : { total: 0, grandTotal: 0, projects: [] }; }
+      catch { return { total: 0, grandTotal: 0, projects: [] }; }
+    })();
+    const conversationsSummary = safeRun(() => conversationSummaryCached(), null);
+    const systemHealth = safeRun(() => collectSystemHealth(), null);
+    return { brain, today, calendarLoaded, actionList, notebook, meetingBrief, businessOverview, jira, decisions, todoist, conversationsToday, conversationsSummary, systemHealth };
+  })();
+  g2HeavyContextCache = { at: 0, profile, value: null, inFlight };
+  try {
+    const value = await inFlight;
+    if (g2HeavyContextCache.inFlight === inFlight) g2HeavyContextCache = { at: Date.now(), profile, value, inFlight: null };
+    return value;
+  } catch (error) {
+    if (g2HeavyContextCache.inFlight === inFlight) invalidateG2HeavyContext();
+    throw error;
+  }
+}
+
 async function buildG2SimulatorContext(stateOverride = null) {
   const state = stateOverride || g2SimulatorState || g2DisplayCore.defaultState();
-  const brain = safeRun(() => brainStatus({ fast: true, includeInlineTasks: false }), { error: "brain_status_unavailable", state: {} });
-  const today = safeRun(() => buildTodayPayload(state.workoutProfileSelected || "primary"), null);
-  const calendarLoaded = safeRun(() => loadDefaultMeetings(), null);
+  const heavy = await g2HeavyContext(state.workoutProfileSelected || "primary");
+  const brain = heavy.brain;
+  const today = heavy.today;
+  const calendarLoaded = heavy.calendarLoaded;
   const allMeetings = normalizeMeetings(calendarLoaded).filter(isInformativeMeeting);
   const listDate = today?.nextMeeting?.date || today?.dateKey || "";
   const meetings = listDate
@@ -946,22 +1253,21 @@ async function buildG2SimulatorContext(stateOverride = null) {
     ? new Date(new Date(`${tomorrowKey}T12:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10)
     : "";
   const meetingListLabel = listDate === today?.dateKey ? "Today" : (listDate === nextDayKey ? "Tomorrow" : listDate);
-  const actions = safeRun(() => listActions({ status: "open", includeInlineTasks: false }), [])
+  const actions = (heavy.actionList || [])
     .map((action) => ({
       file: action.file,
       title: action.metadata?.title || action.title || "",
       status: action.metadata?.status || action.status || "open",
       metadata: action.metadata || {},
     }));
-  const notebook = await notebookLmStatus({ timeoutMs: 1000 })
-    .catch((error) => ({ ready: false, reason: safeError(error) || "offline" }));
+  const notebook = heavy.notebook;
   const workout = safeRun(() => loadWorkoutSnapshot(state.workoutProfileSelected || "primary"), null);
-  const meetingBrief = safeRun(() => businessWorkspaceTools.buildMeetingBrief(), null);
-  const businessOverview = safeRun(() => businessWorkspaceTools.businessOverview({ notebookHealth: notebook }), {});
+  const meetingBrief = heavy.meetingBrief;
+  const businessOverview = heavy.businessOverview || {};
   const qaCurrent = safeRun(() => qaEngine?.getCurrent?.() || businessOverview.currentQaCue || null, null);
-  const jira = safeRun(() => businessWorkspaceTools.jiraFocus(), { counts: {}, health: { status: "unavailable" } });
-  const decisions = safeRun(() => businessWorkspaceTools.listDecisions({ limit: 3 }), []);
-  const todoist = safeRun(() => todoistHealth(), { status: "unknown", counts: { active: 0, today: 0 } });
+  const jira = heavy.jira;
+  const decisions = heavy.decisions;
+  const todoist = heavy.todoist;
   const displaySettings = readDisplaySettings();
   const order = Array.isArray(displaySettings.menu_order) ? displaySettings.menu_order.join(" > ") : "default";
   const startedAtMs = meetingSession?.startedAt ? new Date(meetingSession.startedAt).getTime() : 0;
@@ -997,15 +1303,12 @@ async function buildG2SimulatorContext(stateOverride = null) {
     openActions: actions,
     // Compact ChatGPT/Claude capture digest for the G2 "Conversas" page. Never
     // let a capture-side hiccup break the whole HUD context.
-    conversationsToday: (() => {
-      try { return captureSummary ? captureSummary.todayDigestCached() : { total: 0, grandTotal: 0, projects: [] }; }
-      catch { return { total: 0, grandTotal: 0, projects: [] }; }
-    })(),
+    conversationsToday: heavy.conversationsToday,
     // Day and week digests for the Resumo page, grouped by project with each
     // conversation's opening question. Cached, because loadCaptureNotes() reads
     // every captured note off the vault.
-    conversationsSummary: conversationSummaryCached(),
-    systemHealth: collectSystemHealth(),
+    conversationsSummary: heavy.conversationsSummary,
+    systemHealth: heavy.systemHealth,
     meetingBrief,
     meetingBriefCompact: businessWorkspaceTools.compactMeetingBrief(meetingBrief),
     businessOverview,
@@ -1125,6 +1428,7 @@ async function snapshotContext(profile) {
 // refresh, not up to a TTL later.
 function invalidateSnapshotContext() {
   snapshotContextCache = { at: 0, context: null, profile: "", inFlight: null };
+  invalidateG2HeavyContext();
 }
 
 function leanAction(action) {
@@ -1294,6 +1598,32 @@ function conversationCaptureState(provider) {
   }
 }
 
+// Capture alerts written by the capture server every 2 minutes
+// (capture_alerts.js). A file older than 15 minutes means the capture server
+// itself stopped refreshing it — which is an alert of its own.
+function captureAlertsSnapshot(now = Date.now()) {
+  const file = path.join(runtimePaths.vaultRoot(), "99_Config", "capture-review", "capture-alerts.json");
+  const captureOn = configService.get("features.conversationIngestion", false) === true
+    || configService.get("integrations.chatgpt.enabled", false) === true
+    || configService.get("integrations.claude.enabled", false) === true;
+  if (!captureOn) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    const age = now - Date.parse(data.generated_at || 0);
+    const alerts = Array.isArray(data.alerts) ? data.alerts : [];
+    const alertsPt = Array.isArray(data.alerts_pt) ? data.alerts_pt : alerts;
+    if (!Number.isFinite(age) || age > 15 * 60 * 1000) {
+      const stale = { severity: "error", code: "capture_server_silent", title: "Conversation capture server is not responding", remedy: "Restart Even Brain" };
+      const stalePt = { ...stale, title: "O servidor de captura de conversas não responde", remedy: "Reinicie o Even Brain" };
+      return { checked: true, generatedAt: data.generated_at || null, alerts: [stale, ...alerts], alerts_pt: [stalePt, ...alertsPt] };
+    }
+    return { checked: true, generatedAt: data.generated_at, alerts, alerts_pt: alertsPt };
+  } catch {
+    // Not written yet (first 45 s after a capture restart): missing info, not a fault.
+    return { checked: false, generatedAt: null, alerts: [], alerts_pt: [] };
+  }
+}
+
 function vaultHealthSnapshot() {
   try {
     const root = require("./knowledge_vault").vaultPath();
@@ -1428,14 +1758,47 @@ function collectSystemHealth() {
     claude: conversationCaptureState("claude"),
     notebook: { ready: notebook.ready === true, reason: notebook.reason || notebook.status || "", lastCheckedAt: notebook.checkedAt || null },
     ai: aiHealthSnapshot(),
+    autosave: safeRun(() => vaultAutosaver.status().health, null),
+    capture: safeRun(() => captureAlertsSnapshot(), null),
     gmail: brain?.gmail_cloudflare
       ? { ok: brain.gmail_cloudflare.synced === true || brain.gmail_cloudflare.status === "ok", reason: brain.gmail_cloudflare.status || "", lastSuccessAt: brain.gmail_cloudflare.last_sync_at || null }
       : null,
-  }, { now: new Date() });
+  }, {
+    now: new Date(),
+    // Meetings-only installs hear only about the services they use.
+    only: edition.healthServicesFor(currentEdition(), {
+      calendarConfigured: configService.get("integrations.google.enabled", false) === true
+        || configService.get("integrations.outlook.enabled", false) === true,
+    }) || undefined,
+  });
 
+  payload.edition = currentEdition();
   payload.lastBrainSync = brain?.state?.last_run_at || null;
   healthCache = { at: Date.now(), payload };
   return payload;
+}
+
+// What the glasses show five minutes before the next meeting: the last
+// occurrence of its series, what was decided and what is still open
+// (daily_brief.meetingRecap). Only for a meeting within the hour, and the
+// meeting notes are listed at most every 10 minutes (~0.2 s each time).
+const RECAP_WINDOW_MIN = 60;
+const RECAP_NOTES_TTL_MS = 10 * 60 * 1000;
+let recapNotesCache = { at: 0, notes: null };
+function nextMeetingRecap(meeting, openActions) {
+  if (!meeting || meeting.minutesUntil == null || meeting.minutesUntil > RECAP_WINDOW_MIN) return null;
+  try {
+    if (!recapNotesCache.notes || Date.now() - recapNotesCache.at > RECAP_NOTES_TTL_MS) {
+      const from = new Date(Date.now() - 120 * 86_400_000).toISOString().slice(0, 10);
+      recapNotesCache = { at: Date.now(), notes: dailyBrief.listMeetingNotes(runtimePaths.vaultRoot(), { from }) };
+    }
+    return dailyBrief.recapForEvent(
+      { title: meeting.title, date: meeting.date, start_time: meeting.startTime },
+      { notes: recapNotesCache.notes, actions: openActions },
+    );
+  } catch {
+    return null;
+  }
 }
 
 function buildTodayPayload(profile = "primary") {
@@ -1448,8 +1811,8 @@ function buildTodayPayload(profile = "primary") {
   // Deliberately the *unfiltered* meeting list: the Today card shows the whole
   // day, including meetings that already happened, not only what is still ahead.
   const meetings = normalizeMeetings(calendarLoaded).filter(isInformativeMeeting);
-  const actions = safeRun(() => listActions({ status: "open", includeInlineTasks: false }), [])
-    .map((action) => actionToApi(action));
+  const openActions = safeRun(() => listActions({ status: "open", includeInlineTasks: false }), []);
+  const actions = openActions.map((action) => actionToApi(action));
   const workout = safeRun(() => loadWorkoutSnapshot(safeProfile), null);
   const health = collectSystemHealth();
 
@@ -1474,6 +1837,7 @@ function buildTodayPayload(profile = "primary") {
     { limit: evenBrainToday.NOTES_VISIBLE, nextMeetingTitle: model.nextMeeting?.title || "" },
   );
   model.recording = Boolean(getMeetingStatus()?.recording);
+  if (model.nextMeeting) model.nextMeeting.recap = nextMeetingRecap(model.nextMeeting, openActions);
 
   todayCache = { at: Date.now(), payload: model, profile: safeProfile };
   return model;
@@ -1930,6 +2294,7 @@ async function executeQuickAction(id, body = {}) {
       source: body.source || "quick_action",
       tags: ["quick-action", "todoist", ...(Array.isArray(body.tags) ? body.tags : [])],
     });
+    invalidateSnapshotContext();
     return { ok: true, action, created: result };
   }
   if (id === "notebooklm_status") {
@@ -1956,7 +2321,12 @@ function createServer(options = {}) {
 
     const url = new URL(req.url, `http://${req.headers.host || `${HOST}:${PORT}`}`);
 
-    if (await handleConfigurationRoute({ req, res, url, configService: activeConfigService })) return;
+    if (await handleConfigurationRoute({ req, res, url, configService: activeConfigService })) {
+      // A key saved or removed must count on the next recording, not after the
+      // 30 s key cache expires.
+      if (req.method !== "GET" && url.pathname.startsWith("/v1/config/secrets/")) clearApiKeyCache();
+      return;
+    }
 
     const disabledDevice = unavailableDevice(url.pathname, activeConfigService);
     if (disabledDevice) {
@@ -2027,7 +2397,9 @@ function createServer(options = {}) {
     }
 
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "")) {
-      res.writeHead(302, { "Location": "/v1/dashboard" });
+      // A meetings-only install (tools/edition.js) opens straight on the
+      // meeting assistant.
+      res.writeHead(302, { "Location": currentEdition() === "meetings" ? "/v1/meeting/dashboard" : "/v1/dashboard" });
       res.end();
       return;
     }
@@ -2338,6 +2710,20 @@ function createServer(options = {}) {
       } else {
         res.end("<h1>Dashboard not found. Create tools/meeting_dashboard.html</h1>");
       }
+      return;
+    }
+
+    // The mini meeting window: transcript + tips only, to sit over the other
+    // person's video in a call. A read-only viewer of /v1/meeting/stream.
+    if (req.method === "GET" && url.pathname === "/v1/meeting/mini") {
+      const filePath = path.join(__dirname, "meeting_mini.html");
+      if (!fs.existsSync(filePath)) {
+        res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+        res.end("meeting_mini.html not found");
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" });
+      res.end(fs.readFileSync(filePath));
       return;
     }
 
@@ -2673,6 +3059,7 @@ function createServer(options = {}) {
         meetingTitle: body.meetingTitle || body.title,
         mode: body.mode,
         calendarEvent: body.calendarEvent,
+        autoPrep: body.autoPrep,
       });
       return sendJson(res, 200, getMeetingStatus());
     }
@@ -2773,7 +3160,7 @@ function createServer(options = {}) {
     // copy of the published EB-Web side by side). Set by each launcher; unset on
     // a normal installation, which then shows no badge at all.
     if (req.method === "GET" && url.pathname === "/v1/instance") {
-      const kind = ["personal", "test"].includes(process.env.EB_INSTANCE_KIND) ? process.env.EB_INSTANCE_KIND : null;
+      const kind = ["personal", "test"].includes(INSTANCE_KIND) ? INSTANCE_KIND : null;
       return sendJson(res, 200, {
         kind,
         label: kind ? String(process.env.EB_INSTANCE_LABEL || "").slice(0, 60) || null : null,
@@ -2807,6 +3194,9 @@ function createServer(options = {}) {
     }
     if (req.method === "GET" && url.pathname === "/v1/meeting/modes") {
       return sendJson(res, 200, { modes: listModes(), active: meetingSession.mode });
+    }
+    if (url.pathname === "/v1/live-case" || url.pathname.startsWith("/v1/live-case/")) {
+      if (await handleLiveCaseRoute(req, res, url)) return;
     }
     if (req.method === "POST" && url.pathname === "/v1/meeting/mode") {
       const body = JSON.parse(await readBody(req));
@@ -2948,6 +3338,7 @@ function createServer(options = {}) {
       const raw = await readBody(req);
       const body = raw.trim() ? JSON.parse(raw) : {};
       const updated = updateAction(existing.file, body);
+      invalidateSnapshotContext();
       return sendJson(res, 200, { ok: true, action: actionToApi(updated) });
     }
     if (actionRoute && req.method === "POST" && actionRoute[2]) {
@@ -2955,6 +3346,7 @@ function createServer(options = {}) {
       const operation = actionRoute[2];
       const existing = findActionById(id);
       if (!existing) return sendJson(res, 404, { ok: false, error: "action_not_found" });
+      invalidateSnapshotContext(); // every operation below changes an action
       if (operation === "complete") {
         const completed = completeAction(id);
         let todoist = null;
@@ -3092,6 +3484,22 @@ function createServer(options = {}) {
       try {
         const sub = url.pathname.slice("/v1/workout/".length);
         const qProfile = url.searchParams.get("profile") || "primary";
+        // Sets marked on the G2 / phone, with the last weight per exercise.
+        if (sub === "sets") {
+          const log = setLog();
+          if (req.method === "GET") {
+            const date = url.searchParams.get("date") || "";
+            return sendJson(res, 200, { ok: true, ...log.day({ profile: qProfile, date }), last: log.last({ profile: qProfile, before: date }) });
+          }
+          if (req.method === "POST") {
+            const raw = await readBody(req);
+            const body = raw.trim() ? JSON.parse(raw) : {};
+            const input = { ...body, profile: body.profile || qProfile };
+            const action = String(body.action || "add");
+            const dayResult = action === "undo" ? log.undo(input) : (action === "weight" ? log.setWeight(input) : log.add(input));
+            return sendJson(res, 200, { ok: true, ...dayResult, last: log.last({ profile: input.profile, before: input.date }) });
+          }
+        }
         if (req.method === "GET") {
           if (sub === "state") return sendJson(res, 200, workoutV2.getState(qProfile));
           if (sub === "template") {
@@ -3300,12 +3708,120 @@ function createServer(options = {}) {
       }
     }
 
+    const buildLiveWidgetSnapshot = (profile = "primary") => {
+      const widgetSnapshot = require("./widget_snapshot");
+      const today = safeRun(() => buildTodayPayload(profile), {});
+      const sumexamples = safeRun(() => conversationSummaryCached(), {});
+      const nextRaw = today?.nextMeeting?.raw || (today?.nextMeeting ? {
+        title: today.nextMeeting.title,
+        date: today.nextMeeting.date,
+        start_time: today.nextMeeting.startTime,
+        end_time: today.nextMeeting.endTime,
+      } : null);
+      const prep = nextRaw ? safeRun(() => autoPrep().get(nextRaw), null) : null;
+      return widgetSnapshot.buildWidgetSnapshot({
+        today,
+        sumexamples,
+        prep,
+      });
+    };
+
+    if (req.method === "GET" && url.pathname === "/v1/widget/snapshot") {
+      try {
+        const widgetSnapshot = require("./widget_snapshot");
+        const syncedFile = process.env.EVEN_BRAIN_WIDGET_SNAPSHOT_FILE;
+        const synced = syncedFile ? widgetSnapshot.readSyncedSnapshot(syncedFile) : null;
+        if (synced) {
+          return sendJson(res, 200, { ...synced, source: "digitalocean_sync" });
+        }
+        const profile = url.searchParams.get("profile") || "primary";
+        const nowMs = Date.now();
+        if (
+          globalThis.__ebWidgetSnapshotCache &&
+          globalThis.__ebWidgetSnapshotCache.profile === profile &&
+          nowMs - globalThis.__ebWidgetSnapshotCache.at < 60_000
+        ) {
+          return sendJson(res, 200, globalThis.__ebWidgetSnapshotCache.payload);
+        }
+        const payload = buildLiveWidgetSnapshot(profile);
+        globalThis.__ebWidgetSnapshotCache = { at: nowMs, profile, payload };
+        return sendJson(res, 200, payload);
+      } catch (error) {
+        return sendJson(res, 200, { ok: false, error: safeError(error) });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/v1/widget/snapshot") {
+      try {
+        const syncedFile = process.env.EVEN_BRAIN_WIDGET_SNAPSHOT_FILE;
+        if (!syncedFile) {
+          return sendJson(res, 400, { ok: false, error: "widget snapshot file store not configured on this host" });
+        }
+        const raw = await readBody(req);
+        const body = raw.trim() ? JSON.parse(raw) : null;
+        if (!body || body.ok !== true || typeof body.card_calendar !== "string" || typeof body.card_chats !== "string") {
+          return sendJson(res, 400, { ok: false, error: "invalid widget snapshot payload" });
+        }
+        const widgetSnapshot = require("./widget_snapshot");
+        const savedPayload = { ...body, source: "digitalocean_sync", synced_at: new Date().toISOString() };
+        widgetSnapshot.writeSyncedSnapshot(syncedFile, savedPayload);
+        return sendJson(res, 200, { ok: true, saved: true, synced_at: savedPayload.synced_at });
+      } catch (error) {
+        return sendJson(res, 500, { ok: false, error: safeError(error) });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/v1/widget/refresh") {
+      try {
+        const profile = url.searchParams.get("profile") || "primary";
+        globalThis.__ebWidgetSnapshotCache = null;
+        todayCache = { at: 0, payload: null, profile: "" };
+        conversationSummaryCache = { at: 0, value: null };
+        const snapshot = buildLiveWidgetSnapshot(profile);
+        globalThis.__ebWidgetSnapshotCache = { at: Date.now(), profile, payload: snapshot };
+
+        let vmSynced = false;
+        let vmError = null;
+        const vmTokenFile = path.join(os.homedir(), ".openclaw", "even-brain-vm-relay-client-token.txt");
+        if (!process.env.EVEN_BRAIN_WIDGET_SNAPSHOT_FILE && fs.existsSync(vmTokenFile)) {
+          try {
+            const vmToken = fs.readFileSync(vmTokenFile, "utf8").trim();
+            const vmUrl = (process.env.EVEN_BRAIN_VM_RELAY_URL || "https://YOUR-VM-RELAY.example.workers.dev").replace(/\/$/, "");
+            if (vmToken) {
+              const pushRes = await fetch(`${vmUrl}/api/v1/widget/snapshot`, {
+                method: "POST",
+                headers: { "content-type": "application/json", authorization: `Bearer ${vmToken}` },
+                body: JSON.stringify({ ...snapshot, source: "digitalocean_sync" }),
+                signal: AbortSignal.timeout(8000),
+              });
+              const pushBody = await pushRes.json().catch(() => null);
+              vmSynced = Boolean(pushRes.ok && pushBody && pushBody.ok === true);
+              if (!vmSynced) vmError = `HTTP ${pushRes.status}`;
+            }
+          } catch (err) {
+            vmError = safeError(err);
+          }
+        }
+        return sendJson(res, 200, { ok: true, snapshot, vm_synced: vmSynced, ...(vmError ? { vm_error: vmError } : {}) });
+      } catch (error) {
+        return sendJson(res, 500, { ok: false, error: safeError(error) });
+      }
+    }
+
     if (req.method === "GET" && url.pathname === "/v1/system/health") {
       try {
         return sendJson(res, 200, collectSystemHealth());
       } catch (error) {
         return sendJson(res, 200, { ok: false, error: safeError(error), status: "offline", services: [], attention: [], connected: [] });
       }
+    }
+
+    // Capture alerts for the cockpit's Conversas tab badge (no capture token here).
+    if (req.method === "GET" && url.pathname === "/v1/capture/alerts") {
+      const snap = captureAlertsSnapshot();
+      const lang = url.searchParams.get("lang") === "pt" ? "pt" : "en";
+      const alerts = snap ? (lang === "pt" ? snap.alerts_pt : snap.alerts) : [];
+      return sendJson(res, 200, { ok: true, enabled: Boolean(snap), checked: snap?.checked === true, generatedAt: snap?.generatedAt || null, alerts });
     }
 
     // Everything ever asked through Search, newest first, optionally filtered.
@@ -3337,6 +3853,109 @@ function createServer(options = {}) {
     // reachable window was the current day and week. This is that archive,
     // flattened, newest first, with the same asked/answered/considerations
     // digest the sumexamples carry.
+    // --- Reader: documents added from the phone (PDF/DOCX/TXT/pasted text)
+    // and the conversations captured on this PC, as sections the G2 pages
+    // through. See tools/reader_library.js.
+    if (url.pathname === "/v1/health/app" && req.method === "GET") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      return res.end(fs.readFileSync(path.join(__dirname, "health_app.html")));
+    }
+    if (url.pathname.startsWith("/v1/health/")) {
+      try {
+        const service = healthService();
+        if (req.method === "GET" && url.pathname === "/v1/health/summary") {
+          // Files dropped into the inbox start importing in the background; the
+          // summary answers at once with whatever is already there.
+          const scan = service.scanInbox();
+          return sendJson(res, 200, { ...service.summary(), inbox: scan });
+        }
+        if (req.method === "GET" && url.pathname === "/v1/health/day") {
+          const day = service.day(url.searchParams.get("date") || "");
+          return day ? sendJson(res, 200, { ok: true, day }) : sendJson(res, 400, { ok: false, error: "date_required" });
+        }
+        if (req.method === "GET" && url.pathname === "/v1/health/series") {
+          return sendJson(res, 200, service.series(url.searchParams.get("days") || 730));
+        }
+        if (req.method === "GET" && url.pathname === "/v1/health/status") {
+          return sendJson(res, 200, { ok: true, import: service.status() });
+        }
+        if (req.method === "POST" && url.pathname === "/v1/health/import-inbox") {
+          return sendJson(res, 200, { ok: true, ...service.scanInbox() });
+        }
+        if (req.method === "POST" && url.pathname.startsWith("/v1/health/upload/")) {
+          const body = JSON.parse((await readBody(req, 1024 * 1024)) || "{}");
+          if (url.pathname === "/v1/health/upload/begin") return sendJson(res, 200, { ok: true, ...service.beginUpload({ fileName: body.fileName, size: body.size }) });
+          if (url.pathname === "/v1/health/upload/chunk") return sendJson(res, 200, { ok: true, ...service.appendChunk(body.uploadId, body.index, body.data) });
+          if (url.pathname === "/v1/health/upload/finish") return sendJson(res, 200, { ok: true, ...service.finishUpload(body.uploadId) });
+        }
+        if (req.method === "POST" && url.pathname === "/v1/health/ingest") {
+          const raw = await readBody(req, 8 * 1024 * 1024);
+          const result = service.ingest(raw);
+          return sendJson(res, result.ok ? 200 : (result.status || 400), result);
+        }
+        return sendJson(res, 404, { ok: false, error: "health_route_not_found" });
+      } catch (error) {
+        return sendJson(res, Number(error && error.status) || 500, { ok: false, error: safeError(error) });
+      }
+    }
+    if (url.pathname.startsWith("/v1/reader/")) {
+      const library = readerLibrary();
+      const fail = (error) => sendJson(res, Number(error && error.status) || 500, { ok: false, error: safeError(error) });
+      try {
+        if (req.method === "GET" && url.pathname === "/v1/reader/library") {
+          // New files in the OneDrive drop folder are imported first (bounded:
+          // three per request, each in its own child process with a deadline).
+          let inbox = [];
+          try { inbox = await library.importInbox({ max: 3, timeoutMs: 45000 }); } catch { inbox = []; }
+          const conversations = library.listConversations({ q: url.searchParams.get("q") || "", limit: Number(url.searchParams.get("limit") || 80) });
+          return sendJson(res, 200, {
+            ok: true,
+            generated_at: new Date().toISOString(),
+            documents: library.list(),
+            conversations: conversations.conversations,
+            conversationsTotal: conversations.total,
+            conversationsCaptured: conversations.captured,
+            inboxImported: inbox,
+          });
+        }
+        if (req.method === "GET" && url.pathname === "/v1/reader/document") {
+          const doc = library.get(url.searchParams.get("id") || "");
+          return doc ? sendJson(res, 200, { ok: true, document: doc }) : sendJson(res, 404, { ok: false, error: "document_not_found" });
+        }
+        if (req.method === "GET" && url.pathname === "/v1/reader/conversation") {
+          const conversation = library.getConversation(url.searchParams.get("id") || "");
+          return conversation ? sendJson(res, 200, { ok: true, conversation }) : sendJson(res, 404, { ok: false, error: "conversation_not_found" });
+        }
+        if (req.method === "POST") {
+          const raw = await readBody(req, 4 * 1024 * 1024);
+          const body = raw.trim() ? JSON.parse(raw) : {};
+          if (url.pathname === "/v1/reader/text") {
+            return sendJson(res, 200, { ok: true, document: library.importText({ title: body.title, text: body.text, source: "phone" }) });
+          }
+          if (url.pathname === "/v1/reader/upload/begin") {
+            return sendJson(res, 200, { ok: true, ...library.beginUpload({ fileName: body.fileName, size: body.size, title: body.title }) });
+          }
+          if (url.pathname === "/v1/reader/upload/chunk") {
+            return sendJson(res, 200, { ok: true, ...library.appendChunk(body.uploadId, body.index, body.data) });
+          }
+          if (url.pathname === "/v1/reader/upload/finish") {
+            return sendJson(res, 200, { ok: true, document: await library.finishUpload(body.uploadId, { title: body.title }) });
+          }
+          if (url.pathname === "/v1/reader/document/delete") {
+            return sendJson(res, 200, { ok: library.remove(String(body.id || "")) });
+          }
+          if (url.pathname === "/v1/reader/document/rename") {
+            const renamed = library.rename(String(body.id || ""), body.title);
+            return renamed ? sendJson(res, 200, { ok: true, document: renamed }) : sendJson(res, 404, { ok: false, error: "document_not_found" });
+          }
+        }
+        return sendJson(res, 404, { ok: false, error: "reader_route_not_found" });
+      } catch (error) {
+        if (error instanceof SyntaxError) return sendJson(res, 400, { ok: false, error: "invalid_json" });
+        return fail(error);
+      }
+    }
+
     if (req.method === "GET" && url.pathname === "/v1/mobile/conversations") {
       try {
         const query = String(url.searchParams.get("q") || "").trim().toLowerCase();
@@ -3776,45 +4395,7 @@ function createServer(options = {}) {
       if (existingPrep && savedAttachments.length && body.text === undefined) {
         textToSave = existingPrep + (textToSave ? "\n\n" + textToSave : "");
       }
-      fs.writeFileSync(prepFile, textToSave, "utf8");
-      
-      meetingSession.extractedTopics = [];
-      const hasKeys = getApiKey("glm") || getApiKey("anthropic") || getApiKey("openai") || getApiKey("gemini");
-      if (textToSave.trim() && hasKeys) {
-        try {
-          const sysPrompt = "Você é um extrator de tópicos. Extraia uma lista em JSON com até 15 palavras-chave ou tópicos importantes (ex: ['checkout', 'voucher', '3ds']) do texto de preparação fornecido. Retorne APENAS um array JSON de strings, sem formatação markdown.";
-          const response = await generateText(sysPrompt, textToSave.slice(0, 4000), { maxTokens: 100 });
-          const cleanedJson = response.replace(/```json|```/g, "").trim();
-          meetingSession.extractedTopics = JSON.parse(cleanedJson);
-          console.log("[Prep Notes] Tópicos extraídos:", meetingSession.extractedTopics);
-        } catch (e) {
-          console.error("Falha ao extrair tópicos das notas de preparação:", e.message);
-        }
-      }
-      
-      // Auto-build the correct perspective-specific knowledge pack. Candidate
-      // preparation and information about a person being interviewed must
-      // never share a derived pack.
-      //
-      // This is
-      // the fast deterministic parse (prepared answers, STAR, questions) — the
-      // optional LLM enrichment is left for an idle moment, never required.
-      try {
-        const pack = interviewPrepPack.buildPack(textToSave, {
-          perspective,
-          role: perspective === "interviewer" ? interviewerHints.config.target_role : interviewCopilot.config.target_role,
-          company: perspective === "interviewer" ? interviewerHints.config.company : interviewCopilot.config.target_company,
-          language: perspective === "interviewer" ? interviewerHints.config.language : interviewCopilot.config.interview_language,
-        });
-        if (perspective === "interviewer") {
-          interviewerHints.setPack(pack);
-        } else {
-          interviewPrepPack.savePack(pack, runtimePaths.vaultRoot());
-          interviewCopilot.setPack(pack);
-        }
-      } catch (e) {
-        console.error("[Live Hints] auto pack build:", e.message);
-      }
+      applyActivePrep(textToSave, perspective);
 
       return sendJson(res, 200, {
         ok: true,
@@ -3823,6 +4404,48 @@ function createServer(options = {}) {
         topics: meetingSession.extractedTopics || [],
         attachments: meetingSession.attachments.map((att) => ({ name: att.name, chars: att.chars })),
       });
+    }
+
+    // Automatic prep for a calendar event, from every captured conversation.
+    // GET returns the cached prep (never builds: building calls a model);
+    // POST builds it (force=true rebuilds).
+    if (url.pathname === "/v1/meeting/auto-prep" && (req.method === "GET" || req.method === "POST")) {
+      let event;
+      let force = false;
+      if (req.method === "POST") {
+        const body = JSON.parse((await readBody(req)) || "{}");
+        event = body.event || {};
+        force = body.force === true;
+      } else {
+        event = { title: url.searchParams.get("title") || "", date: url.searchParams.get("date") || "", start_time: url.searchParams.get("start_time") || "" };
+      }
+      const prepEvent = {
+        title: String(event.title || "").slice(0, 200),
+        date: String(event.date || "").slice(0, 10),
+        start_time: String(event.start_time || "").slice(0, 5),
+        end_time: String(event.end_time || "").slice(0, 5),
+        summary: String(event.summary || "").slice(0, 1500),
+        attendees: Array.isArray(event.attendees) ? event.attendees.slice(0, 30).map(String) : [],
+      };
+      const prep = autoPrep();
+      if (!prep.eligible(prepEvent)) return sendJson(res, 200, { ok: true, eligible: false, prep: null });
+      if (req.method === "GET") return sendJson(res, 200, { ok: true, eligible: true, prep: prep.get(prepEvent) });
+      if (meetingSession.recording && force) return sendJson(res, 409, { ok: false, error: "recording" });
+      try {
+        const built = await prep.ensure(prepEvent, { force });
+        return sendJson(res, 200, { ok: true, eligible: true, prep: built });
+      } catch (error) {
+        return sendJson(res, 500, { ok: false, error: safeError(error) });
+      }
+    }
+
+    if (req.method === "GET" && url.pathname === "/v1/meeting/prep-history") {
+      const id = url.searchParams.get("id");
+      if (id) {
+        const item = autoPrep().readHistory(id);
+        return item ? sendJson(res, 200, { ok: true, item }) : sendJson(res, 404, { ok: false, error: "not_found" });
+      }
+      return sendJson(res, 200, { ok: true, items: autoPrep().history({ limit: Number(url.searchParams.get("limit") || 30) }) });
     }
 
     if (req.method === "GET" && url.pathname === "/v1/meeting/prep-notes") {
@@ -3840,16 +4463,7 @@ function createServer(options = {}) {
 
     if (req.method === "DELETE" && url.pathname === "/v1/meeting/prep-notes") {
       const perspective = prepPerspective(url.searchParams.get("perspective"));
-      const prepFile = activePrepFile(perspective);
-      if (fs.existsSync(prepFile)) fs.unlinkSync(prepFile);
-      if (perspective === "interviewer") {
-        interviewerHints.setPack(null);
-      } else {
-        interviewCopilot.setPack(null);
-        const candidatePack = runtimePaths.vaultPath("99_Config", "interview-pack.json");
-        if (fs.existsSync(candidatePack)) fs.unlinkSync(candidatePack);
-      }
-      meetingSession.extractedTopics = [];
+      clearActivePrep(perspective);
       meetingSession.attachments = [];
       return sendJson(res, 200, { ok: true, perspective });
     }
@@ -4499,7 +5113,7 @@ Retorne a resposta estruturada em seções markdown exatamente assim:` +
           const existing = findActionById(event.convertedActionId, options.root ? { root: options.root } : {});
           return sendJson(res, 200, { ok: true, action: existing ? actionToApi(existing) : { id: event.convertedActionId }, event, duplicatePrevented: true, externalWritePerformed: false });
         }
-        const draftPayload = { title: body.title || event.suggestion || event.triggerText, description: body.description || event.triggerText, project: body.project || event.sources?.find((source) => source.project)?.project || "Business Analysis", sourceMeeting: event.meetingId, triggerText: event.triggerText, confidence: event.confidence, qaEventId: event.id };
+        const draftPayload = { title: body.title || event.suggestion || event.triggerText, description: body.description || event.triggerText, project: body.project || event.sources?.find((source) => source.project)?.project || readActionConfig().default_project, sourceMeeting: event.meetingId, triggerText: event.triggerText, confidence: event.confidence, qaEventId: event.id };
         if (body.confirm !== true) {
           let draft = businessWorkspaceTools.approvalQueue(options.root ? { root: options.root } : {}).approvals.find((item) => item.id === event.actionDraftId || item.payload?.qaEventId === event.id);
           if (!draft) draft = businessWorkspaceTools.createApproval({ id: `qa-action-${event.id}`, type: "action", title: draftPayload.title, summary: event.triggerText, payload: draftPayload, source: "qa_copilot" }, options.root ? { root: options.root } : {});
@@ -5119,6 +5733,12 @@ const WATCHDOG_ABANDON_NO_AUDIO_MS = Number(process.env.G2_WATCHDOG_ABANDON_MS |
 // only the far side is talking all still register as speech, because the gate
 // listens to the loopback mix as well as the microphone.
 const WATCHDOG_ABANDON_NO_SPEECH_MS = Number(process.env.G2_WATCHDOG_ABANDON_NO_SPEECH_MS || 45 * 60_000);
+// A call app was playing earlier in this meeting and has been silent this long.
+const WATCHDOG_CALL_ENDED_MS = Number(process.env.G2_WATCHDOG_CALL_ENDED_MS || 30 * 60_000);
+// Optional extra condition: nobody spoke for this long either. Off by default:
+// the 2026-09-30 sessions ran on with family conversation and videos the
+// whole time, so "silence" would never have come — the call is the signal.
+const WATCHDOG_CALL_ENDED_QUIET_MS = Number(process.env.G2_WATCHDOG_CALL_ENDED_QUIET_MS || 0);
 // Ceiling: no meeting anybody actually attends runs twelve hours. Deliberately
 // far above the longest real session in this vault (5 h 16 m on 2026-09-02) so
 // it can only ever catch a session nobody ended. Without it, a laptop left open
@@ -5198,6 +5818,11 @@ function freshAudioSourceStats(source) {
     micPeak: 0,
     loopPeak: 0,
     loopBlocksMixed: 0,
+    loopEndpoints: [],
+    loopMsSinceBlock: null,
+    loopSamplesDropped: 0,
+    loopEverReceived: false,
+    loopLost: false,
     usedForStt: true,
     lastPacketAt: null,
     lastTelemetryAt: null,
@@ -5263,6 +5888,14 @@ function audioSourceSnapshot(stats, now = Date.now()) {
     micPeak: stats.micPeak || 0,
     loopPeak: stats.loopPeak || 0,
     loopBlocksMixed: stats.loopBlocksMixed || 0,
+    loopEndpoints: Array.isArray(stats.loopEndpoints) ? stats.loopEndpoints.slice() : [],
+    loopMsSinceBlock: Number.isFinite(stats.loopMsSinceBlock) ? stats.loopMsSinceBlock : null,
+    loopSamplesDropped: stats.loopSamplesDropped || 0,
+    loopLost: stats.loopLost === true,
+    loopFailedEndpoints: Array.isArray(stats.loopFailedEndpoints) ? stats.loopFailedEndpoints.slice() : [],
+    callActive: stats.callActive === true,
+    callApps: Array.isArray(stats.callApps) ? stats.callApps.slice() : [],
+    callUncaptured: Array.isArray(stats.callUncaptured) ? stats.callUncaptured.slice() : [],
     usedForStt: stats.usedForStt !== false,
     lastPacketAt: stats.lastPacketAt ? new Date(stats.lastPacketAt).toISOString() : null,
     lastTelemetryAt: stats.lastTelemetryAt ? new Date(stats.lastTelemetryAt).toISOString() : null,
@@ -5373,9 +6006,116 @@ function handlePcAudioState(payload = {}) {
   stats.micPeak = clamp01(payload.micPeak);
   stats.loopPeak = clamp01(payload.loopPeak);
   stats.loopBlocksMixed = Math.max(0, Math.round(Number(payload.loopBlocksMixed || 0)));
+  if (Array.isArray(payload.loopEndpoints)) stats.loopEndpoints = payload.loopEndpoints.map((name) => String(name).slice(0, 120)).slice(0, 12);
+  const sinceBlock = Number(payload.loopMsSinceBlock);
+  stats.loopMsSinceBlock = payload.loopMsSinceBlock === null || !Number.isFinite(sinceBlock) ? null : Math.max(0, Math.round(sinceBlock));
+  stats.loopSamplesDropped = Math.max(0, Math.round(Number(payload.loopSamplesDropped || 0)));
+  stats.micSamplesDropped = Math.max(0, Math.round(Number(payload.micSamplesDropped || 0)));
+  // Older captures do not send the flag; treat them as before.
+  stats.loopHasBlocks = payload.loopHasBlocks !== false;
+  if (Array.isArray(payload.loopFailedEndpoints)) stats.loopFailedEndpoints = payload.loopFailedEndpoints.map((name) => String(name).slice(0, 120)).slice(0, 12);
+  // Which call app is playing, where, and whether we capture that endpoint.
+  // null = this capture cannot tell (older capture, or Windows did not answer).
+  const call = payload.callAudio && typeof payload.callAudio === "object" ? payload.callAudio : null;
+  const names = (list) => (Array.isArray(list) ? list.slice(0, 8).map((name) => String(name).slice(0, 120)) : []);
+  // A restarted capture sends null until its first session read (~30 s). Keep
+  // the last known call state through that gap: "unknown" must not read as
+  // "the call ended", nor close an open uncaptured episode.
+  if (!call && meetingSession.recording && stats.callKnown) {
+    stats.lastTelemetryAt = Date.now();
+    stats.usedForStt = true;
+    updateSystemAudioLane(stats);
+    return audioSourceSnapshot(stats);
+  }
+  stats.callKnown = Boolean(call);
+  stats.callActive = Boolean(call && call.active);
+  stats.callApps = call ? names(call.apps) : [];
+  stats.callEndpoints = call ? names(call.endpoints) : [];
+  stats.callUncaptured = call ? names(call.uncaptured) : [];
+  if (meetingSession.recording && stats.callActive) {
+    stats.lastCallActiveAt = Date.now();
+    if (!stats.callSeenAt) stats.callSeenAt = stats.lastCallActiveAt;
+  }
   stats.lastTelemetryAt = Date.now();
   stats.usedForStt = true;
+  updateSystemAudioLane(stats);
   return audioSourceSnapshot(stats);
+}
+
+// The system-audio (loopback) lane is "lost" when, during a recording, it HAD
+// been delivering blocks and then delivered none for SYSTEM_AUDIO_LOST_MS.
+// WASAPI loopback only produces blocks while its endpoint is rendering, and a
+// Teams/Meet call renders continuously (silence included), so a live call
+// whose lane goes quiet this long means the capture is no longer on the
+// endpoint the call plays into — on 2026-09-28 a Bluetooth headset switching
+// to Hands-Free did exactly that for two hours. A meeting that never had
+// system audio (in person) never reaches "lost": it was never received.
+const SYSTEM_AUDIO_LOST_MS = Number(process.env.G2_SYSTEM_AUDIO_LOST_MS || 15000);
+function updateSystemAudioLane(stats) {
+  if (!meetingSession.recording) {
+    stats.loopEverReceived = false;
+    stats.loopLost = false;
+    stats.callSeenAt = null;
+    stats.lastCallActiveAt = null;
+    stats.callUncapturedSince = null;
+    return;
+  }
+  // Teams (or another call app) is playing into an endpoint the capture does
+  // not hear: the most precise diagnosis there is, so it is tracked on its own.
+  if (stats.callActive && stats.callUncaptured.length) {
+    if (!stats.callUncapturedSince) {
+      stats.callUncapturedSince = Date.now();
+      const detail = { apps: stats.callApps, endpoints: stats.callUncaptured };
+      sttJournal.record("call_audio_uncaptured", detail);
+      logEvent({ event: "system_audio_call_uncaptured", apps: stats.callApps.join(", "), endpoints: stats.callUncaptured.join(", ") });
+    }
+  } else {
+    stats.callUncapturedSince = null;
+  }
+  const since = stats.loopMsSinceBlock;
+  // "Ever received" needs a real block. The capture measures silence from its
+  // own start when it has none, so a young process must not count as
+  // receiving — and it persists across capture restarts within one meeting,
+  // which is exactly how the 2026-09-28 restart that never got a block is
+  // still recognised as a lost lane.
+  if (stats.loopHasBlocks && Number.isFinite(since) && since < SYSTEM_AUDIO_LOST_MS) stats.loopEverReceived = true;
+  // With the call state known, silence after the call has ENDED is not a loss
+  // (2026-09-30: hours of "lost" alarms in a recording left on at home).
+  const callOngoing = !stats.callKnown || stats.callActive;
+  const lost = stats.loopEverReceived && Number.isFinite(since) && since >= SYSTEM_AUDIO_LOST_MS && callOngoing;
+  if (lost === stats.loopLost) return;
+  stats.loopLost = lost;
+  const detail = { endpoints: stats.loopEndpoints, failedEndpoints: stats.loopFailedEndpoints || [], msSinceBlock: since };
+  sttJournal.record(lost ? "system_audio_lost" : "system_audio_restored", detail);
+  logEvent({ event: lost ? "system_audio_lost" : "system_audio_restored", ...detail });
+}
+
+/**
+ * How much of the meeting's audio actually reached the provider, from the
+ * byte counters (16 kHz mono PCM = 32 bytes/ms) against the meeting clock.
+ *
+ * 2026-10-14: this ratio was 100% in every meeting up to 2026-09-29 and
+ * 53-79% afterwards — half the audio was lost before it was ever transcribed,
+ * and the only trace was a raw byte count nobody could read. Shown in the
+ * note, the health and the Pipeline. null until there is a minute to judge.
+ */
+function audioReceivedRatio() {
+  if (!meetingSession.recording && !meetingSession.startedAt) return null;
+  const elapsedMs = meetingClock.elapsedMs();
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 60_000) return null;
+  const bytes = (audioSourceStats[AUDIO_SOURCE_PC]?.bytes || 0) + (audioSourceStats[AUDIO_SOURCE_G2]?.bytes || 0);
+  return Math.min(1.5, bytes / 32 / elapsedMs);
+}
+
+/** Ms since a call app last played in THIS meeting, or null if none ever did. */
+function callEndedForMs(now = Date.now()) {
+  if (!meetingSession.recording || !pcAudioState.callSeenAt) return null;
+  if (pcAudioState.callActive) return 0;
+  return Math.max(0, now - (pcAudioState.lastCallActiveAt || pcAudioState.callSeenAt));
+}
+
+function systemAudioLaneLost() {
+  return meetingSession.recording && pcAudioState.loopLost === true;
 }
 
 function handleG2AudioState(payload = {}) {
@@ -5474,16 +6214,27 @@ function meetingWatchdogTick() {
   const silentMs = meetingSession.firstSpeechAt && meetingSession.lastSpeechAt
     ? now - meetingSession.lastSpeechAt
     : 0;
+  // Case 4 (2026-10-03): the CALL ended and the recording was left running.
+  // Two sessions of 3 h 53 and 5 h 40 on 2026-09-30 kept recording home
+  // conversation and videos long after the call. Only a meeting in which a
+  // call app (Teams, Zoom…) was seen playing can end this way — an in-person
+  // meeting never shows one — and only when nobody has spoken for a while too.
+  const callEndedMs = callEndedForMs(now);
+  const callEnded = callEndedMs != null
+    && callEndedMs > WATCHDOG_CALL_ENDED_MS
+    && (!WATCHDOG_CALL_ENDED_QUIET_MS || !meetingSession.lastSpeechAt || now - meetingSession.lastSpeechAt > WATCHDOG_CALL_ENDED_QUIET_MS);
   const abandonReason = (lastAudioMs && now - lastAudioMs > WATCHDOG_ABANDON_NO_AUDIO_MS)
     ? "no_audio"
     : (silentMs > WATCHDOG_ABANDON_NO_SPEECH_MS)
       ? "no_speech"
-      : (elapsedMs > WATCHDOG_MEETING_CEILING_MS)
-        ? "duration_ceiling"
-        : null;
+      : callEnded
+        ? "call_ended"
+        : (elapsedMs > WATCHDOG_MEETING_CEILING_MS)
+          ? "duration_ceiling"
+          : null;
   if (abandonReason) {
     const idleMin = Math.round(
-      (abandonReason === "no_speech" ? silentMs : abandonReason === "duration_ceiling" ? elapsedMs : now - lastAudioMs) / 60000,
+      (abandonReason === "no_speech" ? silentMs : abandonReason === "duration_ceiling" ? elapsedMs : abandonReason === "call_ended" ? callEndedMs : now - lastAudioMs) / 60000,
     );
     console.warn(`[Watchdog] Reuniao encerrada (${abandonReason}, ${idleMin} min); sessao abandonada.`);
     logEvent({
@@ -5656,6 +6407,8 @@ function computeMeetingHealth() {
   let loopback;
   if (!recording) loopback = "idle";
   else if (!pcSocketUp) loopback = "unavailable";
+  else if (pcAudioState.callUncapturedSince && now - pcAudioState.callUncapturedSince >= 5000) loopback = "call_uncaptured";
+  else if (pcAudioState.loopLost) loopback = "lost";
   else if (pcLoopPeak > 0.001) loopback = "receiving";
   else if (pcMicPeak > 0.005) loopback = "silent";
   else loopback = "waiting";
@@ -5746,6 +6499,18 @@ function computeMeetingHealth() {
       message = `GRAVANDO SEM TRANSCREVER há ${Math.round(msSinceFirstSpeech / 1000)}s — ${deadAirReason}`;
     }
     else if (stt === "not_configured") { overall = "error"; message = "STT não configurado."; }
+    // The remote participants' audio stopped arriving. This is a capture fault,
+    // so it outranks any STT symptom it causes: with no system audio the
+    // provider "stalls" on silence, and blaming it sent 2026-09-28 through 44
+    // provider switches while the real problem was the loopback endpoint.
+    else if (loopback === "call_uncaptured") {
+      overall = "degraded";
+      message = `${(pcAudioState.callApps || []).join(", ") || "A chamada"} está tocando em ${(pcAudioState.callUncaptured || []).join(", ")}, que não está sendo capturado — o som dos outros não será transcrito.`;
+    }
+    else if (loopback === "lost") {
+      overall = "degraded";
+      message = `Áudio do sistema (Teams/Meet) sem sinal há ${Math.round((pcAudioState.loopMsSinceBlock || 0) / 1000)}s — confira o fone/saída de áudio.`;
+    }
     else if (stt === "error") { overall = "degraded"; message = "Áudio ok, transcrição com erro."; }
     else if (stt === "delayed") { overall = "degraded"; message = "Áudio ok, transcrição atrasada."; }
     else if (loopback === "silent") { overall = "degraded"; message = "Só microfone local; áudio do Meet/Teams não chegou no loopback."; }
@@ -5771,6 +6536,23 @@ function computeMeetingHealth() {
     loopback,
     pcMicPeak,
     pcLoopPeak,
+    loopMsSinceBlock: pcAudioState.loopMsSinceBlock,
+    loopEndpoints: pcAudioState.loopEndpoints || [],
+    loopFailedEndpoints: pcAudioState.loopFailedEndpoints || [],
+    callKnown: pcAudioState.callKnown === true,
+    callActive: pcAudioState.callActive === true,
+    callApps: pcAudioState.callApps || [],
+    callEndpoints: pcAudioState.callEndpoints || [],
+    callUncaptured: pcAudioState.callUncaptured || [],
+    callEndedForMs: callEndedForMs(now),
+    audioReceivedPct: (() => { const r = audioReceivedRatio(); return r == null ? null : Math.round(r * 100); })(),
+    micSamplesDropped: pcAudioState.micSamplesDropped || 0,
+    loopHasBlocks: pcAudioState.loopHasBlocks === true,
+    loopEverReceived: pcAudioState.loopEverReceived === true,
+    // A telemetry-only source (the Windows capture) knows its endpoints; the
+    // macOS browser path sends none, so the pipeline must not judge a lane it
+    // cannot see.
+    loopTelemetry: Array.isArray(pcAudioState.loopEndpoints) && pcAudioState.loopEndpoints.length > 0,
     msSinceAudioPacket: Number.isFinite(msSinceAudio) ? msSinceAudio : null,
     msSinceStt: Number.isFinite(msSinceStt) ? msSinceStt : null,
     msSinceTranscript: Number.isFinite(msSinceTranscript) ? msSinceTranscript : null,
@@ -6048,7 +6830,7 @@ function createActionFromQaEvent(event, body = {}, options = {}) {
   return createAction({
     title: body.title || event.suggestion || event.triggerText,
     description: body.description || event.triggerText,
-    project: body.project || event.sources?.find((source) => source.project)?.project || "Business Analysis",
+    project: body.project || event.sources?.find((source) => source.project)?.project || readActionConfig().default_project,
     priority: body.priority || (event.priority === "high" ? "P2" : "P3"),
     dueDate: body.dueDate || "", owner: body.owner || "", status: body.status || "open",
     source: "qa", sourceId: event.id, meetingId: event.meetingId,
@@ -6646,6 +7428,17 @@ function commitMeetingTranscriptText(text, meta = {}) {
     } catch (e) {
       console.error("[Interviewer Hints] enqueueFinal:", e.message);
     }
+  } else if (assistanceStrategy === "live_product_case") {
+    // Only a started case listens: practice (the learner rehearsing aloud) or
+    // an authorized session with both permissions confirmed. The engine itself
+    // refuses speech otherwise, so recording alone never turns it on.
+    try {
+      if (liveProductCase.isAcceptingSpeech()) {
+        liveProductCase.input({ text: cleanText, role: "unknown", source: "speech" });
+      }
+    } catch (e) {
+      console.error("[Live Case] input:", e.message);
+    }
   } else {
     try {
       const suggestion = interviewDetector.push(cleanText, activeSessionId);
@@ -6859,6 +7652,9 @@ async function runMeetingActionUnlocked(action, opts = {}) {
       meetingSession.meetingTitle = opts.meetingTitle;
       qaEngine.setMeetingTitle(opts.meetingTitle);
     }
+    if (meetingSession.calendarEvent && opts.autoPrep !== false) {
+      includeAutoPrepForMeeting(meetingSession.calendarEvent, prepPerspective(null));
+    }
     markAudioSourceState(AUDIO_SOURCE_PC, { requested: true, active: audioCaptureSockets.size > 0 });
     pulseAudioStartCommand();
     startStreamingSttForMeeting().catch((error) => {
@@ -6938,6 +7734,14 @@ async function runMeetingActionUnlocked(action, opts = {}) {
       // action notes in 80_Acoes already carry.
       processMeetingFile(savedPath, { force: true, allowRename: true }).then((result) => {
         console.log(`[Meeting] Even Brain processado: ${result.actions.length} acoes.`);
+        // A refinement or planning meeting also gets a story / Confluence draft
+        // in 20_Trabalho/Documentacao. Not awaited: a slow model must not hold
+        // the meeting's autosave, and its failure never touches the note.
+        require("./meeting_doc_draft").draftForNote(result.file, { onlyTypes: true }).then((draft) => {
+          if (!draft.written) return;
+          console.log(`[Meeting] Rascunho de documentacao: ${draft.file}`);
+          vaultAutosaver.schedule("meeting");
+        }).catch((error) => console.error("[Meeting] Rascunho de documentacao falhou:", error.message));
       }).catch((error) => {
         console.error("[Meeting] Falha no pos-processamento Even Brain:", error.message);
       }).finally(() => {
@@ -6946,6 +7750,16 @@ async function runMeetingActionUnlocked(action, opts = {}) {
       });
     } else if (savedPath) {
       vaultAutosaver.schedule("meeting");
+    }
+    // The prep notes belonged to this meeting: keep them in the history and
+    // start the next meeting empty. Behind the same test seam as the
+    // post-processing, because the lifecycle tests run against the real vault.
+    if (savedPath && process.env.G2_SKIP_MEETING_POSTPROCESS !== "1") {
+      archiveActivePrepAfterMeeting({
+        title: meetingSession.meetingTitle,
+        calendarEvent: meetingSession.calendarEvent,
+        savedPath,
+      });
     }
     resetMeetingSession();
     broadcastStatus();
@@ -7045,12 +7859,15 @@ function resetMeetingSession() {
   // is intentionally NOT reset so the chosen target language is remembered.
   meetingSession.translationEnabled = false;
   meetingSession.translationEverEnabled = false;
-  // Session-only links and upload indicators reset. Preparation context is
-  // intentionally reusable across interview rounds and is removed only by the
-  // explicit Clear action; candidate and interviewer files remain isolated.
+  // Session-only links and upload indicators reset. Since 2026-12-04 a saved
+  // meeting archives its preparation context and clears it (see
+  // archiveActivePrepAfterMeeting, on the stop path); a reset keeps it, so a
+  // discarded take can be restarted with the same notes. Candidate and
+  // interviewer files remain isolated.
   meetingSession.calendarEvent = null;
   meetingSession.attachments = [];
   meetingSession.extractedTopics = [];
+  meetingSession.prepTopicsToken = null;
   meetingState.transcriptText = "";
   meetingState.translationText = "";
   meetingState.fullTranscriptText = "";
@@ -7101,9 +7918,12 @@ function extractMeetingSection(content, sectionParam) {
     if ((wanted === "qa" || wanted === "tips") && (heading.includes("perguntas") || heading.includes("qa"))) return bodyText;
   }
 
-  if (["summary", "actions", "decisions"].includes(wanted)) {
+  if (["summary", "actions", "decisions", "overview"].includes(wanted)) {
     const match = content.match(/<!-- even-brain:postprocess:start -->([\s\S]*?)<!-- even-brain:postprocess:end -->/);
     const postContent = match ? match[1] : "";
+    // "overview": the whole Even Brain block (summary, actions, decisions,
+    // risks, next steps, follow-up...) — what the in-browser reader shows.
+    if (wanted === "overview") return postContent.replace(/^\s*##\s+Even Brain\s*$/m, "").trim();
     const subSections = postContent.split(/\r?\n(?=###\s+)/);
     for (const sub of subSections) {
       const lines = sub.split(/\r?\n/);
@@ -7531,6 +8351,12 @@ function exportMeetingTranscript() {
     `- Audio conectado ao salvar: ${health.pcm === "receiving" || health.socketUp ? "sim" : "nao"}`,
     `- Pacotes G2 recebidos: ${g2Audio.packets} (${g2Audio.bytes} bytes, descartados ${g2Audio.dropped})`,
     `- Pacotes PC recebidos: ${pcAudio.packets} (${pcAudio.bytes} bytes, descartados ${pcAudio.dropped})`,
+    ...(() => {
+      const ratio = audioReceivedRatio();
+      if (ratio == null) return [];
+      const pct = Math.round(ratio * 100);
+      return [`- Áudio que chegou à transcrição: ${pct}% da reunião${pct < 90 ? " ⚠️ parte da fala nunca chegou ao provedor (veja o Pipeline → Captura)" : ""}`];
+    })(),
     `- Capturador rodando: ${captureState.running ? "sim" : "nao"}`,
     `- PID capturador: ${captureState.pid || "n/a"}`,
     `- Reinicios do capturador (crash) nesta reuniao: ${Math.max(0, captureState.restarts - (meetingSession.captureRestartsAtStart || 0))} (${captureState.restarts} desde que o provider subiu)`,
@@ -7692,9 +8518,11 @@ function buildSttDiagnosticReport({ language = null, now = Date.now() } = {}) {
     [pt ? "Fonte de áudio" : "Audio source"]: health.audioSource || "—",
     [pt ? "Captura rodando" : "Capture running"]: captureState.running ? (pt ? "sim" : "yes") : (pt ? "não" : "no"),
     [pt ? "Reinícios forçados da captura" : "Forced capture restarts"]: captureState.forcedRestarts || 0,
+    [pt ? "Áudio que chegou à transcrição" : "Audio that reached transcription"]: (() => { const r = audioReceivedRatio(); return r == null ? "—" : `${Math.round(r * 100)}%`; })(),
     [pt ? "Qualidade da transcrição" : "Transcript quality"]: quality ? quality.quality : "—",
     [pt ? "Caracteres transcritos" : "Transcript characters"]: meetingState.fullTranscriptText.length,
     [pt ? "CA corporativa configurada" : "Corporate CA configured"]: STT_CA_FILE ? STT_CA_FILE : (pt ? "não" : "no"),
+    [pt ? "Certificados do Windows" : "Windows certificates"]: SYSTEM_CA_STATUS.applied ? (pt ? `carregados em runtime (${SYSTEM_CA_STATUS.reason})` : `loaded at runtime (${SYSTEM_CA_STATUS.reason})`) : SYSTEM_CA_STATUS.reason,
   };
   // The order matters to whoever reads the report even when nothing has been
   // attempted yet — it says which engines were on the table.
@@ -7790,6 +8618,128 @@ const interviewerHints = new InterviewerHints({
   },
 });
 const interviewerState = { lastHint: null, lastHintAt: 0 };
+
+// Live Product Case: one in-memory case per provider. The snapshot goes to
+// .tmp/live-case (gitignored, outside the vault) so a crash does not lose the
+// session; nothing about it reaches the vault unless the user exports it.
+const liveProductCase = new LiveProductCase({
+  // GLM has no balance and the case model call is optional: skip it outright.
+  generateText: (system, user, opts) => generateText(system, user, { ...opts, skipGlm: true }),
+  persistDir: path.join(runtimePaths.PROJECT_ROOT, ".tmp", "live-case"),
+  // A small curated pack, read locally. Missing is fine: the mode says so.
+  career: new CareerEvidence({
+    file: process.env.EVEN_BRAIN_CAREER_PACK || runtimePaths.vaultPath("99_Config", "career-evidence.json"),
+  }),
+  log: logEvent,
+});
+liveProductCase.onChange((state) => {
+  broadcast({
+    type: "live_case",
+    revision: state.revision,
+    status: state.status,
+    submode: state.submode,
+    displayText: state.displayText,
+  });
+});
+
+const LIVE_CASE_ACTIONS = {
+  next: () => liveProductCase.next(),
+  hint: () => liveProductCase.hint(),
+  feedback: () => liveProductCase.feedback(),
+  reveal: () => liveProductCase.reveal(),
+  end: () => ({ ok: true, state: liveProductCase.end() }),
+  reset: () => ({ ok: true, state: liveProductCase.reset() }),
+  pause: () => ({ ok: true, state: liveProductCase.pause() }),
+  resume: () => {
+    const state = liveProductCase.resume();
+    if (state.status === "active") return { ok: true, state };
+    return liveProductCase.isPermitted()
+      ? { ok: false, error: "not_active", state }
+      : { ok: false, error: "consent_required", message: "Permission was revoked. Start a new session and confirm it again.", state };
+  },
+  revoke: () => ({ ok: true, state: liveProductCase.revokeConsent() }),
+  "career/back": () => liveProductCase.backToCase(),
+};
+
+// Routes under /v1/live-case. Returns true when it answered.
+async function handleLiveCaseRoute(req, res, url) {
+  const route = url.pathname.slice("/v1/live-case".length).replace(/^\/+/, "");
+  if (req.method === "GET" && (route === "" || route === "state")) {
+    sendJson(res, 200, {
+      ok: true,
+      modeActive: getMode(meetingSession.mode).assistanceStrategy === "live_product_case",
+      recording: meetingSession.recording,
+      listening: liveProductCase.isAcceptingSpeech() && meetingSession.recording
+        && getMode(meetingSession.mode).assistanceStrategy === "live_product_case",
+      scenarios: listLiveCaseScenarios(),
+      state: liveProductCase.snapshot(),
+    });
+    return true;
+  }
+  if (req.method === "GET" && route === "ui") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" });
+    res.end(fs.readFileSync(path.join(__dirname, "live_case_workspace.html")));
+    return true;
+  }
+  if (req.method === "GET" && route === "export.md") {
+    res.writeHead(200, { "Content-Type": "text/markdown; charset=utf-8" });
+    res.end(liveProductCase.exportMarkdown());
+    return true;
+  }
+  if (req.method !== "POST") return false;
+  let body = {};
+  try { body = JSON.parse((await readBody(req, 256 * 1024)) || "{}"); } catch {
+    sendJson(res, 400, { ok: false, error: "invalid_json" });
+    return true;
+  }
+  let result;
+  if (route === "start") {
+    result = liveProductCase.start({
+      submode: String(body.submode || "practice"),
+      caseId: body.caseId ? String(body.caseId) : null,
+      title: body.title ? String(body.title).slice(0, 120) : null,
+      consent: { aiAllowed: body.consent?.aiAllowed === true, recordingAllowed: body.consent?.recordingAllowed === true },
+    });
+    logEvent({ event: "live_case_start", submode: body.submode || "practice", caseId: body.caseId || null, ok: result.ok, error: result.error || null });
+  } else if (route === "input") {
+    const role = ["interviewer", "candidate", "unknown"].includes(body.role) ? body.role : "unknown";
+    result = liveProductCase.input({ text: String(body.text || "").slice(0, 4000), role, source: "typed" });
+  } else if (route === "fact") {
+    result = liveProductCase.setFact({ key: String(body.key || ""), value: body.value, unit: body.unit });
+  } else if (route === "fact/confirm") {
+    result = liveProductCase.confirmFact(String(body.id || ""));
+  } else if (route === "fact/reject") {
+    result = liveProductCase.rejectFact(String(body.id || ""));
+  } else if (route === "career") {
+    result = liveProductCase.askCareer(String(body.question || "").slice(0, 600));
+  } else if (route === "career/select") {
+    result = liveProductCase.selectStory(String(body.id || ""));
+  } else if (route === "import") {
+    result = liveProductCase.importTranscript(String(body.text || "").slice(0, 200000));
+  } else if (route === "analyse") {
+    result = await liveProductCase.analyse({ question: String(body.question || "").slice(0, 400) });
+    logEvent({ event: "live_case_analyse", ok: result.ok, error: result.error || null, latencyMs: result.analysis?.latencyMs ?? null });
+  } else if (route === "export") {
+    // Only on an explicit request: a dated note under 20_Trabalho/Live Product Case.
+    const state = liveProductCase.snapshot();
+    if (state.status === "idle") { sendJson(res, 409, { ok: false, error: "no_case" }); return true; }
+    const dir = runtimePaths.vaultPath("20_Trabalho", "Live Product Case");
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+    const file = path.join(dir, `${stamp}-${String(state.caseId || "case").replace(/[^a-z0-9_-]/gi, "")}.md`);
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(file, liveProductCase.exportMarkdown(), "utf8");
+    result = { ok: true, file: path.relative(runtimePaths.vaultRoot(), file).replace(/\\/g, "/") };
+  } else if (LIVE_CASE_ACTIONS[route]) {
+    result = LIVE_CASE_ACTIONS[route]();
+  } else {
+    return false;
+  }
+  sendJson(res, result.ok ? 200 : (result.error === "not_active" || result.error === "consent_required" ? 409 : 400), {
+    ...result,
+    state: result.state || liveProductCase.snapshot(),
+  });
+  return true;
+}
 
 // Shared-renderer G2 body for a hint (key points first, then opening). Used for
 // both the WS broadcast to the app and the simulator/HTTP pull context.
@@ -7968,6 +8918,23 @@ async function answerBrainQuestion(question, options = {}) {
     result.intent = "person";
     result.chain = [{ step: "canonical_person_lookup", ms: Date.now() - tStart, source: "vault" }];
     return result;
+  }
+
+  // Health before workout: "como dormi depois do treino" is about sleep. The
+  // answer is built from the local Apple Health summary and deliberately NOT
+  // appended to the brain interaction log — health data stays off the vault.
+  if (healthAnswer.isHealthQuery(cleanQuestion)) {
+    const tStart = Date.now();
+    let summary = null;
+    try { summary = healthService().summary(); } catch { summary = null; }
+    const health = healthAnswer.answerHealthQuestion(cleanQuestion, summary);
+    if (health) {
+      const result = deterministic(health.answer, "health", tStart);
+      result.shortAnswer = String(health.shortAnswer || "").slice(0, 180);
+      result.origin = "health";
+      result.chain = [{ step: "health_summary", ms: Date.now() - tStart, source: "health", topics: health.topics }];
+      return result;
+    }
   }
 
   if (isWorkoutQuery(cleanQuestion)) {
@@ -8536,6 +9503,11 @@ const SONIOX_LOW_LATENCY = process.env.G2_SONIOX_LOW_LATENCY === "1";
 // faithful transcript of WHAT was said beats a wrong guess about WHO said it.
 // Turn it on with G2_SONIOX_DIARIZATION=1 when a good multi-mic setup is used.
 const SONIOX_ENABLE_DIARIZATION = process.env.G2_SONIOX_DIARIZATION === "1";
+// Deepgram had been left on `diarize=true` when Soniox was switched off. Every
+// meeting that fell back to Deepgram came out as "Pessoa 1 / Pessoa 2" (2026-09-23:
+// 30 labels; 2026-09-28: 73; Soniox-only 2026-09-24: 0) — generic labels on a
+// mono mic+loopback mix that name nobody. Same opt-in rule as Soniox now.
+const DEEPGRAM_ENABLE_DIARIZATION = process.env.G2_DEEPGRAM_DIARIZATION === "1";
 // Language identification is only meaningful when the meeting language is
 // "auto" (multi). With a pinned language it just gives the model licence to
 // drift into other languages, which is how whole sentences of Hungarian /
@@ -8781,7 +9753,8 @@ function clampNumber(value, min, max, fallback) {
 
 function buildSonioxStartConfig(apiKey, model, language) {
   const config = {
-    api_key: apiKey,
+    // No api_key here: Soniox refuses keys in the first message from
+    // 2027-01-15. The key travels as an Authorization header on connect.
     model,
     audio_format: "pcm_s16le",
     sample_rate: 16000,
@@ -8806,8 +9779,20 @@ function buildSonioxStartConfig(apiKey, model, language) {
   if (SONIOX_MAX_NON_FINAL_TOKENS_DURATION_MS > 0) {
     config.max_non_final_tokens_duration_ms = Math.max(200, Math.round(SONIOX_MAX_NON_FINAL_TOKENS_DURATION_MS));
   }
+  // The user's glossary and the people they meet, so "Atlas" stops coming out
+  // as "if Xbox" (stt_vocabulary.js). If Soniox ever refuses it, the session
+  // is retried without it for the rest of this process — see the in-band
+  // error handler.
+  if (!sonioxContextDisabled) {
+    try {
+      const context = sttVocabulary.currentSonioxContext();
+      if (context) config.context = context;
+    } catch { /* a session without vocabulary is still a session */ }
+  }
   return config;
 }
+
+let sonioxContextDisabled = false;
 
 function buildOpenAiRealtimeSessionUpdate(model, language) {
   const cleanLang = language && language !== "multi" && language !== "auto"
@@ -8971,6 +9956,11 @@ function sttStreamingStatus() {
     lastTranscriptAt: streamingSttState.lastTranscriptAt,
     lastPartial: streamingSttState.lastPartial || null,
     lastPartialAt: streamingSttState.lastPartialAt,
+    // How far the recognised text trails the audio already sent (ms), and a
+    // smoothed version. This is the delay the user feels between speaking and
+    // seeing the words.
+    textLagMs: Number.isFinite(streamingSttState.textLagMs) ? streamingSttState.textLagMs : null,
+    textLagAvgMs: Number.isFinite(streamingSttState.textLagAvgMs) ? Math.round(streamingSttState.textLagAvgMs) : null,
     lastMessageAt: streamingSttState.lastMessageAt,
     lastAudioSentAt: streamingSttState.lastAudioSentAt,
     audioBytesSent: streamingSttState.audioBytesSent,
@@ -9421,8 +10411,14 @@ function demoteStreamingSttToFallback(reason) {
   // So: keep the demotion — it hands transcription to the chunked batch path,
   // which is the useful half — but do not park the incumbent when nothing else
   // is reachable, so the recovery tick can re-dial it immediately.
-  const strandable = !hasAlternativeStreamingProvider(provider)
-    && sttJournalModule.classifyProviderFailure(reason) === "stall_no_text";
+  //
+  // Same rule when the system-audio lane is lost: the provider went quiet
+  // because the remote side is no longer in the audio it receives. Parking it
+  // for that walked 2026-09-28 into a Soniox <-> Deepgram ping-pong (44
+  // switches, and Deepgram's generic speaker labels) that fixed nothing.
+  const isStall = sttJournalModule.classifyProviderFailure(reason) === "stall_no_text";
+  const captureSuspect = isStall && systemAudioLaneLost();
+  const strandable = isStall && (captureSuspect || !hasAlternativeStreamingProvider(provider));
   closeStreamingSocket("fallback-stale");
   streamingSttState.status = "fallback";
   streamingSttState.provider = "none";
@@ -9433,8 +10429,8 @@ function demoteStreamingSttToFallback(reason) {
   streamingSttState.lastError = reason;
   meetingSession.lastSttError = null;
   if (!strandable) noteSttProviderFailure(provider, reason);
-  sttJournal.record("provider_demoted", { provider, message: reason, soleProvider: strandable });
-  logEvent({ event: "streaming_stt_demoted_to_fallback", provider, reason, soleProvider: strandable });
+  sttJournal.record("provider_demoted", { provider, message: reason, soleProvider: strandable, captureSuspect });
+  logEvent({ event: "streaming_stt_demoted_to_fallback", provider, reason, soleProvider: strandable, captureSuspect });
   scheduleStreamingSttRecovery(reason);
   broadcastStatus();
   return true;
@@ -9452,6 +10448,13 @@ function closeStreamingSocket(reason = "close") {
   // characters of speech the provider had already committed to. That is the
   // "text disappears during long speech" bug in its purest form.
   try {
+    // The live line showed buffer + tail. The tail dies with this socket and
+    // the buffer is about to be committed: clear the line first, or the
+    // committed words would also stay on screen as "live".
+    if (streamingSttState.provider === "soniox") {
+      streamingSttState.sonioxNonFinalText = "";
+      try { transcriptStore.applyPartial("", { provider: "soniox", cumulativePartials: false }); } catch { /* display only */ }
+    }
     const flushed = flushSonioxFinalSegments(streamingSttState);
     if (flushed) logEvent({ event: "streaming_stt_flushed_before_close", reason, segments: flushed });
   } catch (error) {
@@ -9500,6 +10503,8 @@ function finishStreamingState(reason = "stopped") {
   streamingSttState.lastMessageAt = null;
   streamingSttState.lastAudioSentAt = null;
   streamingSttState.audioBytesSent = 0;
+  streamingSttState.textLagMs = null;
+  streamingSttState.textLagAvgMs = null;
   // The provider's clock restarts at zero here; stale anchors would map every
   // future timestamp to the wrong place, which is what made the drift permanent.
   streamingSttState.clockAnchors = [];
@@ -9507,6 +10512,7 @@ function finishStreamingState(reason = "stopped") {
   streamingSttState.lastSpeechSentAt = null;
   streamingSttState.finalChunks = 0;
   streamingSttState.sonioxFinalBuffer = "";
+  streamingSttState.sonioxNonFinalText = "";
   streamingSttState.sonioxFinalSpeakerGroups = [];
   streamingSttState.openaiRealtimePartial = "";
   streamingSttState.openaiRealtimeAudioBytesSinceCommit = 0;
@@ -9588,8 +10594,71 @@ function scheduleSonioxFinalFlush() {
   if (streamingSttState.sonioxFlushTimer) clearTimeout(streamingSttState.sonioxFlushTimer);
   streamingSttState.sonioxFlushTimer = setTimeout(() => {
     streamingSttState.sonioxFlushTimer = null;
-    flushSonioxFinalSegments(streamingSttState);
+    flushSonioxWithDisplay();
   }, Math.max(100, STREAMING_STT_SONIOX_FLUSH_MS));
+}
+
+// Commit the buffered finals and keep the live line consistent. The store's
+// live line is narrowed to the non-final tail BEFORE the commit, so the commit
+// broadcast (which carries the live line too) can never show the buffered
+// words twice; the refreshed tail is broadcast after.
+function flushSonioxWithDisplay() {
+  if (streamingSttState.provider === "soniox") {
+    const tail = String(streamingSttState.sonioxNonFinalText || "").replace(/\s+/g, " ").trim();
+    try { transcriptStore.applyPartial(tail, { provider: "soniox", cumulativePartials: false, elapsedMs: meetingClock.elapsedMs() }); } catch { /* display only */ }
+  }
+  flushSonioxFinalSegments(streamingSttState);
+  refreshSonioxPartialAfterFlush();
+}
+
+/**
+ * Text lag = audio already forwarded on this socket minus the end of the last
+ * word Soniox returned. Both are on the provider's own clock (it only ever sees
+ * the audio we forward), so the difference is exactly "how much of what you
+ * said has not come back as text yet". Only measured while speech is flowing:
+ * during silence the gate forwards keep-warm frames and the gap is meaningless.
+ */
+function noteSonioxTextLag(payload) {
+  const tokens = Array.isArray(payload?.tokens) ? payload.tokens : [];
+  let lastEnd = null;
+  for (const token of tokens) {
+    const end = Number(token?.end_ms);
+    if (Number.isFinite(end) && String(token?.text || "") !== "<end>") lastEnd = lastEnd == null ? end : Math.max(lastEnd, end);
+  }
+  if (lastEnd == null) return;
+  const lastSpeech = timestampMs(streamingSttState.lastSpeechSentAt);
+  if (!lastSpeech || Date.now() - lastSpeech > 1500) return;
+  const forwardedMs = streamingSttState.audioBytesSent / STREAMING_STT_BYTES_PER_MS;
+  const lag = Math.max(0, Math.round(forwardedMs - lastEnd));
+  if (lag > 60_000) return; // clock reset or a replayed socket; not a measurement
+  streamingSttState.textLagMs = lag;
+  // Kept per meeting, so "the transcript was slow" can be checked afterwards.
+  try { sttJournal.noteTextLag(lag); } catch { /* diagnostics only */ }
+  streamingSttState.textLagAvgMs = Number.isFinite(streamingSttState.textLagAvgMs)
+    ? streamingSttState.textLagAvgMs * 0.85 + lag * 0.15
+    : lag;
+}
+
+/** Finalised-but-unflushed words, then the non-final tail. */
+function sonioxVisiblePartial(state = streamingSttState) {
+  const buffered = String(state.sonioxFinalBuffer || "");
+  const tail = String(state.sonioxNonFinalText || "");
+  return `${buffered}${buffered && tail && !/\s$/.test(buffered) ? " " : ""}${tail}`.replace(/\s+/g, " ").trim();
+}
+
+// After a flush the buffered words are committed text. The live line must drop
+// them at once, or they would sit on screen twice (committed + partial) until
+// Soniox's next message.
+function refreshSonioxPartialAfterFlush() {
+  if (streamingSttState.provider !== "soniox") return;
+  const visible = sonioxVisiblePartial(streamingSttState);
+  streamingSttState.lastPartial = visible;
+  if (visible) {
+    streamingSttState.lastPartialAt = new Date().toISOString();
+    broadcastStreamingPartial("soniox");
+  } else {
+    try { transcriptStore.applyPartial("", { provider: "soniox", cumulativePartials: false, elapsedMs: meetingClock.elapsedMs() }); } catch { /* display only */ }
+  }
 }
 
 function handleOpenAiRealtimeTranscriptionEvent(payload, state = streamingSttState) {
@@ -9654,6 +10723,15 @@ function handleStreamingMessage(raw, sourceWs = null) {
     // wrong stretch of audio. Wrong evidence is worse than none: drop the
     // queue and let those finals fall back to "recent audio".
     if (streamingSttState.provider === "openai-realtime") streamingSttState.openaiRealtimePendingWindows = [];
+    // A refused vocabulary must cost one reconnect, not the transcript. Soniox
+    // may name the field or only say invalid_request; either way the retry
+    // goes out without the vocabulary (losing it costs little, looping on a
+    // refused config would cost the meeting).
+    const refusedConfig = /context|invalid/i.test(streamingSttState.lastError) || Number(payload.error_code) === 400;
+    if (streamingSttState.provider === "soniox" && !sonioxContextDisabled && refusedConfig) {
+      sonioxContextDisabled = true;
+      logEvent({ event: "soniox_context_disabled", message: streamingSttState.lastError });
+    }
 
     // An in-band fatal error used to be the ONLY failure channel with no
     // consequence: it logged, and the provider stayed installed as the live
@@ -9698,15 +10776,29 @@ function handleStreamingMessage(raw, sourceWs = null) {
     const result = appendSonioxFinalTokens(payload, streamingSttState);
     if (result.detectedLanguage) streamingSttState.lastDetectedLanguage = result.detectedLanguage;
     if (Number.isFinite(Number(result.confidence))) streamingSttState.lastLanguageConfidence = Number(result.confidence);
-    if (result.partialText) {
-      streamingSttState.lastPartial = result.partialText.replace(/\s+/g, " ").trim();
-      streamingSttState.lastPartialRawSpeaker = result.partialGroups[0]?.rawSpeaker ?? null;
-      streamingSttState.lastPartialAt = new Date().toISOString();
-      broadcastStreamingPartial("soniox");
+    // What the screen shows while someone speaks = the words Soniox already
+    // FINALISED but that are still waiting in sonioxFinalBuffer for a sentence
+    // boundary, followed by the non-final tail. Until 2026-09-30 only the tail
+    // was shown, so during continuous speech the finalised words — up to 180
+    // characters, ~8 s at normal pace — were invisible until the buffer
+    // flushed, and the transcript arrived late and in bursts (reproduced: 24
+    // words spoken, 1 on screen, 23 hidden). Committing is unchanged: the
+    // buffer still reaches the transcript only through the final path and its
+    // hygiene gate; this only changes what is DISPLAYED meanwhile.
+    streamingSttState.sonioxNonFinalText = result.partialText ? result.partialText.replace(/\s+/g, " ").trim() : "";
+    noteSonioxTextLag(payload);
+    if (result.partialText || result.finalText) {
+      const visible = sonioxVisiblePartial(streamingSttState);
+      if (visible) {
+        streamingSttState.lastPartial = visible;
+        streamingSttState.lastPartialRawSpeaker = result.partialGroups[0]?.rawSpeaker ?? streamingSttState.lastPartialRawSpeaker ?? null;
+        streamingSttState.lastPartialAt = new Date().toISOString();
+        broadcastStreamingPartial("soniox");
+      }
     }
     if (streamingSttState.sonioxFinalBuffer) {
       if (/[.!?]\s*$/.test(streamingSttState.sonioxFinalBuffer) || streamingSttState.sonioxFinalBuffer.length > 180 || result.finished) {
-        flushSonioxFinalSegments(streamingSttState);
+        flushSonioxWithDisplay();
       } else {
         scheduleSonioxFinalFlush();
       }
@@ -9731,7 +10823,7 @@ function streamingProviderUrl(provider, model, language) {
       interim_results: "true",
       endpointing: "500",
       vad_events: "true",
-      diarize: "true",
+      diarize: DEEPGRAM_ENABLE_DIARIZATION ? "true" : "false",
       utterances: "true",
       language,
     });
@@ -9777,7 +10869,7 @@ function openStreamingSocket(provider, sessionId, { probe = false } = {}) {
     ws = new WebSocket(streamingProviderUrl(provider, model, language), {
       headers: provider === "deepgram"
         ? { Authorization: `Token ${key}` }
-        : (provider === "openai-realtime" ? { Authorization: `Bearer ${key}` } : undefined),
+        : { Authorization: `Bearer ${key}` }, // openai-realtime and soniox
       ...sttSocketTlsOptions(),
     });
 
@@ -9874,6 +10966,8 @@ function adoptStreamingSocket(handle) {
   streamingSttState.fallbackReason = null;
   streamingSttState.fallbackCause = null;
   streamingSttState.audioBytesSent = 0;
+  streamingSttState.textLagMs = null;
+  streamingSttState.textLagAvgMs = null;
   // The provider's clock restarts at zero here; stale anchors would map every
   // future timestamp to the wrong place, which is what made the drift permanent.
   streamingSttState.clockAnchors = [];
@@ -9885,6 +10979,7 @@ function adoptStreamingSocket(handle) {
   streamingSttState.lastMessageAt = null;
   streamingSttState.lastAudioSentAt = null;
   streamingSttState.sonioxFinalBuffer = "";
+  streamingSttState.sonioxNonFinalText = "";
   streamingSttState.sonioxFinalSpeakerGroups = [];
   streamingSttState.openaiRealtimePartial = "";
   streamingSttState.openaiRealtimeAudioBytesSinceCommit = 0;
@@ -10367,8 +11462,9 @@ async function transcribeAudio(wavBuffer, options = {}) {
 
   meetingSession.sttProvider = "none";
   meetingSession.sttModel = null;
-  meetingSession.lastSttError = "No STT API key configured (groq or openai).";
-  console.error("[Transcription] No STT API key configured (groq or openai).");
+  // The prefix "No STT API key" is matched by the transcript-health check.
+  meetingSession.lastSttError = "No STT API key configured — add a free Deepgram or Groq key (Meeting Assistant → Start without paying, or System → Secrets).";
+  console.error("[Transcription] No STT API key configured (Soniox, Deepgram, Groq or OpenAI).");
   return null;
 }
 function setupWebSocketServer(server, options = {}) {
@@ -10596,6 +11692,23 @@ function setupWebSocketServer(server, options = {}) {
             broadcastStatus();
             return;
           }
+          // The capture is about to exit to re-open devices, and says why.
+          // Until 2026-09-30 that reason existed only in its log file, so the
+          // Pipeline could show "capture restarted" but never "because your
+          // headset switched to Hands-Free".
+          if (payload.type === "pc_audio_device_change") {
+            const detail = {
+              kind: String(payload.kind || "").slice(0, 20),
+              from: payload.from ? String(payload.from).slice(0, 120) : null,
+              to: payload.to ? String(payload.to).slice(0, 120) : null,
+              appeared: Array.isArray(payload.appeared) ? payload.appeared.slice(0, 8).map((n) => String(n).slice(0, 120)) : [],
+              vanished: Array.isArray(payload.vanished) ? payload.vanished.slice(0, 8).map((n) => String(n).slice(0, 120)) : [],
+            };
+            detail.handsFree = [detail.to, ...detail.appeared].some((name) => /hands-?free/i.test(name || ""));
+            logEvent({ event: "capture_device_change", ...detail, appeared: detail.appeared.join(", "), vanished: detail.vanished.join(", ") });
+            if (meetingSession.recording) sttJournal.record("capture_restart", { reason: `device change: ${detail.kind}${detail.handsFree ? " (Hands-Free)" : ""}` });
+            return;
+          }
           if (payload.type === "toggle") {
             await runMeetingAction("toggle");
           }
@@ -10642,10 +11755,51 @@ if (require.main === module) {
       refreshCalendarCache("startup").catch(() => {});
       const calendarTimer = setInterval(() => refreshCalendarCache("timer").catch(() => {}), CALENDAR_REFRESH_INTERVAL_MS);
       if (typeof calendarTimer.unref === "function") calendarTimer.unref();
+      // Automatic prep for the next meetings, built ahead of time so opening
+      // the prep panel (or starting the meeting) finds it ready. One meeting
+      // at a time, never while recording.
+      const prepareAutoPrep = () => {
+        if (meetingSession.recording) return;
+        let events = [];
+        try { events = (loadDefaultMeetings() || { meetings: [] }).meetings || []; } catch { events = []; }
+        autoPrep().prepareUpcoming(events, { withinHours: 20, max: 4, isBusy: () => meetingSession.recording })
+          .then((built) => { if (built.length) console.log(`[Auto Prep] ${built.length} prep(s): ${built.map((p) => p.title).join(" | ")}`); })
+          .catch((error) => console.warn("[Auto Prep] falhou:", safeError(error)));
+      };
+      const autoPrepFirst = setTimeout(prepareAutoPrep, 3 * 60 * 1000);
+      const autoPrepTimer = setInterval(prepareAutoPrep, 30 * 60 * 1000);
+      if (typeof autoPrepFirst.unref === "function") autoPrepFirst.unref();
+      if (typeof autoPrepTimer.unref === "function") autoPrepTimer.unref();
+      // A health export saved to the OneDrive inbox from the iPhone imports by
+      // itself, even if no screen asks for the summary.
+      // The meetings-only edition (tools/edition.js) does not start the jobs
+      // of the areas it hides.
+      const bootEdition = currentEdition();
+      if (edition.runsBackgroundJob(bootEdition, "health_inbox")) {
+        const healthTimer = setInterval(() => { try { healthService().scanInbox(); } catch { /* next tick */ } }, 10 * 60 * 1000);
+        if (typeof healthTimer.unref === "function") healthTimer.unref();
+      }
       // Keep external Todoist edits visible without waiting for a manual Brain
       // Sync. /sync is incremental after the first cursor and refreshes at most
       // once every five minutes; the manager coalesces overlapping requests.
-      startTodoistAutoRefresh({ timeoutMs: 12000 });
+      if (edition.runsBackgroundJob(bootEdition, "todoist")) startTodoistAutoRefresh({ timeoutMs: 12000 });
+      // The capture server is started once per login and died silently twice,
+      // for days each time. Only the personal install owns it (the EB-Web test
+      // copy and the VM must not start one on its port).
+      if (INSTANCE_KIND === "personal" && edition.runsBackgroundJob(bootEdition, "capture_watchdog") && String(process.env.EVEN_CAPTURE_WATCHDOG || "").trim() !== "0") {
+        try {
+          const capture = configService.get("integrations.capture", {}) || {};
+          require("./conversation_capture_watchdog").createCaptureWatchdog({
+            host: capture.host || "127.0.0.1",
+            port: Number(capture.port) || 4025,
+            scriptPath: path.join(__dirname, "conversation_capture_server.js"),
+            cwd: path.join(__dirname, ".."),
+            logDir: path.join(__dirname, "..", "99_Config", "logs"),
+          }).start();
+        } catch (error) {
+          console.error("[capture-watchdog]", error.message);
+        }
+      }
       // Keep the vault search index warm in a worker thread. Previously the first
       // (or first post-TTL) search rebuilt it on the main thread, ~15s of blocking
       // fs work on a OneDrive-backed vault — the app looked frozen, and searches
@@ -10653,8 +11807,16 @@ if (require.main === module) {
       if (process.env.G2_VAULT_INDEX_WARMER !== "0") {
         vaultIndexWarmer.start({ firstDelayMs: 1000 });
       }
+      // The speech-to-text vocabulary reads every action note (~0.7 s of sync
+      // fs), so it is refreshed only while nothing is being recorded.
+      const refreshSttVocabulary = () => {
+        if (meetingSession.recording) return;
+        try { sttVocabulary.refreshVocabulary(); } catch (error) { console.error("[stt-vocabulary]", error.message); }
+      };
+      setTimeout(refreshSttVocabulary, 20_000).unref?.();
+      setInterval(refreshSttVocabulary, 6 * 60 * 60 * 1000).unref?.();
       // Warm the architecture model too, so the first open of the page is instant.
-      if (process.env.G2_ARCHITECTURE_WARM !== "0") {
+      if (process.env.G2_ARCHITECTURE_WARM !== "0" && edition.runsBackgroundJob(bootEdition, "architecture_warm")) {
         setTimeout(() => architectureModel.warm(), 4000).unref?.();
       }
     }
@@ -10667,14 +11829,22 @@ if (require.main === module) {
 function resetStreamClockAnchors() {
   streamingSttState.clockAnchors = [];
   streamingSttState.audioBytesSent = 0;
+  streamingSttState.textLagMs = null;
+  streamingSttState.textLagAvgMs = null;
 }
 function streamingSttStateForTests() { return streamingSttState; }
 
 module.exports = {
+  // What the history reader and the download buttons show for a section.
+  extractMeetingSection,
   // The clock mapping is exported for its regression suite: it is the fix for
   // the transcript that "worked fine and then suddenly stopped", and it must
   // stay testable without standing up a meeting.
   meetingWatchdogTick,
+  callEndedForMs,
+  audioReceivedRatio,
+  g2HeavyContextForTests: g2HeavyContext,
+  invalidateSnapshotContextForTests: invalidateSnapshotContext,
   // The watchdog reads a module-local timestamp; the suite needs to place it.
   setLastAudioChunkAtForTests(value) { lastAudioChunkAt = value; },
   recordStreamClockAnchor,
@@ -10748,6 +11918,9 @@ module.exports = {
   handleMeetingAudioChunk,
   handleG2AudioState,
   handlePcAudioState,
+  // The live set of PC capture sockets, so health tests can model "capture is
+  // connected" without opening a real WebSocket.
+  audioCaptureSocketsForTests: () => audioCaptureSockets,
   audioSourceStats,
   activeAudioSource,
   getSttRoutingStatus,

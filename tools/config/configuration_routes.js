@@ -1,8 +1,27 @@
 "use strict";
 
+const path = require("path");
+const { execFile, spawn } = require("child_process");
 const { runDoctor } = require("./doctor");
 const { SECRET_DEFINITIONS } = require("./schema");
 const { sanitizeError } = require("./redaction");
+
+function runTool(command, args, timeoutMs) {
+  return new Promise((resolve) => {
+    execFile(command, args, { timeout: timeoutMs, windowsHide: true, env: process.env, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+      resolve({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, stdout: String(stdout || ""), stderr: String(stderr || "") });
+    });
+  });
+}
+
+function lastJsonLine(text) {
+  const trimmed = String(text || "").trim();
+  try { return JSON.parse(trimmed); } catch { /* multi-line output */ }
+  for (const line of trimmed.split(/\r?\n/).reverse()) {
+    try { return JSON.parse(line); } catch { /* not JSON */ }
+  }
+  return null;
+}
 
 function isLoopbackAddress(address) {
   const value = String(address || "").toLowerCase();
@@ -81,7 +100,9 @@ async function handleConfigurationRoute({ req, res, url, configService, doctor =
       return true;
     }
     if (req.method === "GET" && url.pathname === "/v1/config/public") {
-      writeJson(req, res, 200, { ok: true, ...configService.publicConfig(), secretsIncluded: false });
+      // `edition` is resolved (environment first, then the saved choice), so
+      // the cockpit shows exactly what the provider is running.
+      writeJson(req, res, 200, { ok: true, ...configService.publicConfig(), edition: require("../edition").resolveEdition(configService), secretsIncluded: false });
       return true;
     }
     if ((req.method === "PUT" || req.method === "POST") && url.pathname === "/v1/config/settings") {
@@ -141,6 +162,38 @@ async function handleConfigurationRoute({ req, res, url, configService, doctor =
       }
       const report = await doctor(configService, { target: requested, online: Boolean(body.online) });
       writeJson(req, res, 200, { ok: report.ok, target: requested, checks: report.checks, secretsIncluded: false });
+      return true;
+    }
+    // First-steps tour (brain_dashboard.html): the two setup steps that used to
+    // need a terminal. Both run the existing tool as a child process — argv,
+    // never a shell — so they behave exactly as from the command line.
+    if (req.method === "POST" && url.pathname === "/v1/config/integrations/notion/setup") {
+      const body = await readJsonBody(req);
+      const { parseNotionId } = require("../notion_sync");
+      const page = parseNotionId(body.page);
+      if (!page) {
+        writeJson(req, res, 400, { ok: false, error: "Cole o link da página do Notion compartilhada com a integração." });
+        return true;
+      }
+      const result = await runTool(process.execPath, [path.join(__dirname, "..", "notion_sync.js"), "setup", page], 90000);
+      const parsed = lastJsonLine(result.stdout) || lastJsonLine(result.stderr) || {};
+      if (result.code !== 0 || !parsed.ok) {
+        writeJson(req, res, 400, { ok: false, error: parsed.error || "O Notion recusou a página. Ela foi compartilhada com a integração (••• → Conexões)?" });
+        return true;
+      }
+      // The first copy takes minutes at Notion's rate limit; it runs on its own.
+      spawn(process.execPath, [path.join(__dirname, "..", "notion_sync.js"), "run"], { detached: true, stdio: "ignore", windowsHide: true, env: process.env }).unref();
+      writeJson(req, res, 200, { ok: true, todayPage: parsed.today_page || "", secretsIncluded: false });
+      return true;
+    }
+    if (req.method === "POST" && url.pathname === "/v1/config/routine/install") {
+      if (process.platform !== "win32") {
+        writeJson(req, res, 400, { ok: false, error: "A instalação automática existe só no Windows. No macOS, agende tools/daily_brief.js morning (7h45) e standup (18h) no cron." });
+        return true;
+      }
+      const script = path.join(__dirname, "..", "install_daily_brief_tasks.ps1");
+      const result = await runTool("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], 60000);
+      writeJson(req, res, result.code === 0 ? 200 : 500, { ok: result.code === 0, output: sanitizeError(result.stdout || result.stderr).slice(0, 600), secretsIncluded: false });
       return true;
     }
     if (req.method === "GET" && url.pathname === "/v1/config/doctor") {

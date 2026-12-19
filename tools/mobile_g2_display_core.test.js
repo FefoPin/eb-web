@@ -52,8 +52,8 @@ function moreAt(context, id) {
   return index;
 }
 
-test("contract exposes exactly five direct product screens and the stable 576x288 layout", () => {
-  assert.deepEqual(g2.PAGE_IDS, ["cockpit", "search", "workout", "system", "mobile_meetings"]);
+test("contract exposes exactly seven direct product screens and the stable 576x288 layout", () => {
+  assert.deepEqual(g2.PAGE_IDS, ["cockpit", "search", "workout", "health", "system", "mobile_meetings", "reader"]);
   assert.deepEqual(g2.G2_CANVAS, { width: 576, height: 288, aspectRatio: 2 });
   assert.equal(Object.values(g2.G2_CONTAINERS).filter((item) => item.inputCapture).length, 1);
   assert.equal(g2.G2_CONTRACT.version, 9);
@@ -67,12 +67,12 @@ test("contract exposes exactly five direct product screens and the stable 576x28
   assert.equal(g2.G2_CONTAINERS.body.inputCapture, true);
 });
 
-test("cold launch is a useful Cockpit 1/5 preview with no hidden root menu", () => {
+test("cold launch is a useful Cockpit 1/7 preview with no hidden root menu", () => {
   const state = g2.defaultState();
   const display = g2.renderG2Display(state, context());
   assert.equal(state.route, "cockpit");
   assert.deepEqual(state.history, []);
-  assert.equal(display.header, "COCKPIT 1/5");
+  assert.equal(display.header, "COCKPIT 1/7");
   assert.match(display.body, /10:30 Checkout Weekly Sync/);
   assert.match(display.body, /TODAY 2 conversations/);
   assert.match(display.body, /WEEK 15 · 2 groups/);
@@ -89,22 +89,25 @@ test("after today's agenda ends Cockpit shows the first meeting of the next day"
   assert.match(display.body, /10:00 Tomorrow Sync/);
 });
 
-test("one swipe always advances the five product screens and the carousel wraps", () => {
+test("one swipe always advances the seven product screens and the carousel wraps", () => {
   let state = g2.defaultState();
   const expected = [
-    ["search", /SEARCH 2\/5/],
-    ["workout", /WORKOUT 3\/5/],
-    ["system", /SYSTEM 4\/5/],
-    ["mobile_meetings", /MEETINGS 5\/5/],
-    ["cockpit", /COCKPIT 1\/5/],
+    ["search", /SEARCH 2\/7/],
+    ["workout", /WORKOUT 3\/7/],
+    ["health", /HEALTH 4\/7/],
+    ["system", /SYSTEM 5\/7/],
+    ["mobile_meetings", /MEETINGS 6\/7/],
+    ["reader", /READER 7\/7/],
+    ["cockpit", /COCKPIT 1\/7/],
   ];
   for (const [route, header] of expected) {
     state = g2.reduceGesture(state, "scroll_down", context()).state;
     assert.equal(state.route, route);
     assert.match(g2.renderG2Display(state, context()).header, header);
   }
+  // Reader is one swipe up from Overview.
   state = g2.reduceGesture(state, "scroll_up", context()).state;
-  assert.equal(state.route, "mobile_meetings");
+  assert.equal(state.route, "reader");
 });
 
 test("Cockpit subsections exist only after Press and keep local list scrolling", () => {
@@ -152,7 +155,7 @@ test("Search response stays a product preview; Press opens paginated details", (
     question: "What did I say?", answer: "A direct answer with enough words to make a stable semantic response page.", sourceType: "vault", sources: [{ title: "Decision note" }],
   }, 4);
   const preview = g2.renderG2Display(state, context());
-  assert.match(preview.header, /SEARCH 2\/5 · ANSWER/);
+  assert.match(preview.header, /SEARCH 2\/7 · ANSWER/);
   // The answer leads. The question was already read back live while it was
   // being spoken, so repeating it here would spend two of six lines on
   // something the user just watched themselves say; it stays on the details
@@ -168,12 +171,11 @@ test("Search response stays a product preview; Press opens paginated details", (
   assert.match(g2.renderG2Display(state, context()).body, /SEARCH ORDER/);
 });
 
-test("Workout preview exposes all six canonical routines before its selectable list", () => {
+test("Workout preview names every routine with its focus before its selectable list", () => {
   let state = g2.defaultState({ route: "workout", activePage: 2 });
   let display = g2.renderG2Display(state, context());
-  assert.match(display.body, /6 WORKOUTS/);
-  assert.match(display.body, /PULL 1 · PUSH 1 · LEGS 1/);
-  assert.match(display.body, /PULL 2 · PUSH 2 · LEGS 2/);
+  // Six routines fill the six rows on their own; no count line is spent.
+  assert.equal(display.body, "PULL1 Pull\nPUSH1 Push\nLEGS1 Pull\nPULL2 Push\nPUSH2 Pull\nLEGS2 Push");
   state = g2.reduceGesture(state, "tap", context()).state;
   assert.equal(state.route, "workout_list");
   assert.match(g2.renderG2Display(state, context()).header, /1\/6/);
@@ -221,9 +223,9 @@ test("legacy root state migrates to the focused direct product", () => {
 });
 
 test("Meetings is a true fifth root with a discreet live Copilot HUD", () => {
-  let state = g2.defaultState({ route: "mobile_meetings", activePage: 4 });
+  let state = g2.defaultState({ route: "mobile_meetings", activePage: 5 });
   let rendered = g2.renderG2Display(state, context({ mobileMeetingConnection: "online", mobileMeetingRecent: [{ id: "old" }] }));
-  assert.match(rendered.header, /MEETINGS 5\/5 · ONLINE/);
+  assert.match(rendered.header, /MEETINGS 6\/7 · ONLINE/);
   state = g2.reduceGesture(state, "tap", context()).state;
   assert.equal(state.route, "mobile_meeting_actions");
   assert.match(g2.renderG2Display(state, context()).body, /Start Conversation[\s\S]*Start Interview · Candidate[\s\S]*Start Interview · Interviewer[\s\S]*Agenda/);
@@ -487,7 +489,7 @@ test("a live mobile meeting never traps root swipes and finish requires confirma
   const activeContext = context({ mobileMeetingConnection: "online", mobileMeeting: { id: "mobile_2", status: "live", mode: "conversation", transcript: [] } });
   let state = g2.defaultState({ route: "mobile_meetings", activePage: 4 });
   const switched = g2.reduceGesture(state, "scroll_down", activeContext);
-  assert.equal(switched.state.route, "cockpit");
+  assert.equal(switched.state.route, "reader");
   assert.equal(activeContext.mobileMeeting.status, "live");
 
   state = g2.reduceGesture(state, "tap", activeContext).state;
@@ -523,4 +525,60 @@ test("gesture aliases normalize to the central four-action vocabulary", () => {
 test("interview helpers remain available to the independent meeting pipeline", () => {
   assert.match(g2.renderInterviewHintBody({ keyPoints: ["One", "Two"], shortAnswer: "Opening" }, "narrow").body, /1\. One/);
   assert.match(g2.renderInterviewerHintBody({ primaryQuestion: "Why this role?", optionalFollowUp: "Why now?" }, "medium").body, /Why this role/);
+});
+
+function reminderContext(minutesAway, overrides = {}) {
+  const now = Date.parse("2026-08-12T08:25:00Z");
+  return context({
+    nowMs: now,
+    today: {
+      dateKey: "2026-08-12",
+      nextMeeting: {
+        id: "m2", date: "2026-08-12", startTime: "10:30", title: "Checkout Weekly Sync",
+        startMs: now + minutesAway * 60000,
+        recap: { lines: ["Última vez (05/08): Rollout adiado.", "Decidido: Testar no staging.", "Sua ação: Revisar o contrato", "Cobrar: Logs — Ana", "Tickets: ABC-1, ABC-2", "Linha seis", "Linha sete"] },
+      },
+    },
+    ...overrides,
+  });
+}
+
+test("the pre-meeting reminder is due once, inside the last five minutes, and only with a recap", () => {
+  const ctx = reminderContext(4);
+  const due = g2.meetingReminderDue(ctx, ctx.nowMs, []);
+  assert.equal(due.minutes, 4);
+  assert.equal(due.title, "Checkout Weekly Sync");
+  assert.equal(g2.meetingReminderDue(ctx, ctx.nowMs, [due.key]), null, "already shown");
+  assert.equal(g2.meetingReminderDue(reminderContext(6), ctx.nowMs, []), null, "too early");
+  assert.equal(g2.meetingReminderDue(reminderContext(-1), ctx.nowMs, []), null, "already started");
+  const busy = reminderContext(4);
+  delete busy.today.nextMeeting.recap;
+  assert.equal(g2.meetingReminderDue(busy, ctx.nowMs, []), null, "a Busy block has no recap");
+});
+
+test("the reminder takes the screen from a product root, pages its recap and records on press", () => {
+  const ctx = reminderContext(4);
+  const opened = g2.openMeetingReminder(g2.defaultState({ route: "workout" }), ctx);
+  assert.equal(opened.route, "meeting_reminder");
+  const first = g2.renderG2Display(opened, ctx);
+  assert.match(first.header, /IN 4 MIN · 10:30 · 1\/2/);
+  assert.match(first.body, /^Checkout Weekly Sync\nÚltima vez \(05\/08\): Rollout adiado\./);
+  assert.match(first.footer, /Press record/);
+  const paged = g2.reduceGesture(opened, "scroll_down", ctx);
+  assert.equal(paged.state.route, "meeting_reminder", "swipe pages the recap, it does not switch app");
+  assert.match(g2.renderG2Display(paged.state, ctx).body, /Linha seis/);
+  const pressed = g2.reduceGesture(opened, "tap", ctx);
+  assert.equal(pressed.effect.type, "mobile_meeting_start");
+  assert.equal(pressed.effect.calendarEvent.title, "Checkout Weekly Sync");
+  assert.match(pressed.effect.prepNotes, /^- Última vez \(05\/08\): Rollout adiado\.\n- Decidido: Testar no staging\./);
+  // Double returns to where the wearer was.
+  assert.equal(g2.reduceGesture(opened, "double", ctx).state.route, "workout");
+});
+
+test("the reminder never covers a recording, a voice search or a screen the wearer is in", () => {
+  const ctx = reminderContext(4);
+  assert.equal(g2.openMeetingReminder(g2.defaultState({ route: "mobile_meetings" }), { ...ctx, recording: true }), null);
+  assert.equal(g2.openMeetingReminder(g2.defaultState({ route: "search", searchStatus: "listening" }), ctx), null);
+  assert.equal(g2.openMeetingReminder(g2.defaultState({ route: "summary_detail" }), ctx), null);
+  assert.ok(g2.openMeetingReminder(g2.defaultState({ route: "search", searchStatus: "response" }), ctx));
 });

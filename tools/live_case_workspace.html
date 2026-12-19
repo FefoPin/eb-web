@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Product Case — Even Brain</title>
+<link rel="stylesheet" href="/v1/meeting/theme.css">
+<style>
+  body { margin: 0; background: var(--background); color: var(--foreground); font-family: var(--font-sans); font-size: 14px; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  header .spacer { flex: 1; }
+  main { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(360px, 1.2fr); gap: 16px; padding: 16px 20px 40px; }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 14px 16px; margin-bottom: 16px; }
+  section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted-foreground); margin: 0 0 10px; font-weight: 600; }
+  label { color: var(--muted-foreground); font-size: 13px; }
+  select, input[type=text], input[type=number], textarea {
+    background: var(--elevated); color: var(--foreground); border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md); padding: 7px 9px; font: inherit;
+  }
+  textarea { width: 100%; box-sizing: border-box; min-height: 70px; resize: vertical; }
+  button { background: var(--elevated); color: var(--foreground); border: 1px solid var(--border-strong); border-radius: var(--radius-md); padding: 7px 12px; font: inherit; cursor: pointer; }
+  button:hover { background: var(--panel-hover); }
+  button.primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); font-weight: 600; }
+  button:disabled { opacity: .45; cursor: default; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .consent { border: 1px dashed var(--warning); border-radius: var(--radius-md); padding: 10px; margin: 8px 0; color: var(--muted-foreground); }
+  .consent label { display: block; margin: 4px 0; color: var(--foreground); }
+  .g2 { font-family: var(--font-mono); background: #000; color: var(--primary-soft); border-radius: var(--radius-md); padding: 12px 14px; white-space: pre-wrap; min-height: 3.6em; line-height: 1.5; font-size: 13px; }
+  .msg { color: var(--warning); min-height: 1.2em; margin: 6px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--subtle-foreground); font-weight: 500; }
+  td.num { font-family: var(--font-mono); white-space: nowrap; }
+  tr.superseded td, tr.rejected td { color: var(--subtle-foreground); text-decoration: line-through; }
+  tr.conflict td, tr.unconfirmed td { color: var(--warning); }
+  .formula { color: var(--subtle-foreground); font-size: 12px; }
+  .chip { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: var(--radius-full); background: rgba(255,255,255,.06); color: var(--muted-foreground); }
+  .chip.excluded { background: rgba(228,107,107,.14); color: var(--destructive); }
+  .chip.ok { background: rgba(39,224,138,.12); color: var(--primary-soft); }
+  .turns { max-height: 420px; overflow: auto; }
+  .turn { padding: 6px 0; border-bottom: 1px solid var(--border); }
+  .turn .who { font-size: 11px; text-transform: uppercase; color: var(--subtle-foreground); margin-right: 6px; }
+  .turn.interviewer .who { color: var(--info); }
+  .turn.coach .who { color: var(--warning); }
+  .turn.candidate .who { color: var(--primary-soft); }
+  ul { margin: 4px 0; padding-left: 18px; }
+  .muted { color: var(--subtle-foreground); }
+  .reference { border-left: 3px solid var(--primary); padding-left: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Live Product Case</h1>
+  <span id="statusBadge" class="eb-badge idle"><span class="dot"></span><span id="statusText">No case</span></span>
+  <span id="listenBadge" class="eb-badge idle" title="Speech is read only while a case is started, the meeting mode is Live Product Case, and the meeting is recording."><span class="dot"></span><span id="listenText">Not listening</span></span>
+  <span class="spacer"></span>
+  <a href="/v1/meeting/dashboard" style="color: var(--muted-foreground)">← Meetings</a>
+</header>
+
+<main>
+  <div>
+    <section>
+      <h2>Session</h2>
+      <div class="row">
+        <label for="submode">Mode</label>
+        <select id="submode" onchange="renderSetup()">
+          <option value="practice">Practice (synthetic case)</option>
+          <option value="review">Review (paste a transcript)</option>
+          <option value="authorized">Authorized live collaboration</option>
+        </select>
+        <select id="caseId"></select>
+      </div>
+      <div id="consentBox" class="consent" hidden>
+        Live assistance only for a session where AI assistance <b>and</b> recording are allowed. If you are not sure, practise before and review afterwards instead.
+        <label><input type="checkbox" id="consentAi"> AI assistance is explicitly permitted in this session</label>
+        <label><input type="checkbox" id="consentRec"> Recording / transcription is explicitly permitted</label>
+      </div>
+      <div class="row">
+        <button class="primary" onclick="startCase()">Start</button>
+        <button onclick="act('end')">End</button>
+        <button onclick="act('reset')">Reset</button>
+        <button id="revokeBtn" onclick="act('revoke')" hidden>Revoke permission</button>
+      </div>
+      <div class="msg" id="msg"></div>
+    </section>
+
+    <section>
+      <h2>Glasses view</h2>
+      <div class="g2" id="g2"></div>
+      <div class="muted" style="font-size:12px;margin-top:6px">Max 3 lines; numbers come from the calculator, never from the model.</div>
+    </section>
+
+    <section id="inputSection">
+      <h2 id="inputTitle">Your answer</h2>
+      <div class="row" id="roleRow" hidden>
+        <label for="role">Speaker</label>
+        <select id="role">
+          <option value="interviewer">Interviewer / facilitator</option>
+          <option value="candidate">Me</option>
+          <option value="unknown">Unknown</option>
+        </select>
+      </div>
+      <textarea id="inputText" placeholder="Ask a clarifying question or give your answer…"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="primary" id="sendBtn" onclick="sendInput()">Send</button>
+        <button id="nextBtn" onclick="act('next')">Next twist</button>
+        <button id="hintBtn" onclick="act('hint')">Hint</button>
+        <button onclick="act('feedback')">Feedback</button>
+        <button id="revealBtn" onclick="act('reveal')">Reference answer</button>
+        <button onclick="analyse()">Model analysis</button>
+        <button id="importBtn" onclick="importTranscript()" hidden>Import transcript</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Career question</h2>
+      <div class="row">
+        <input type="text" id="careerText" placeholder="Tell me about a time…" aria-label="Career question" style="flex:1;min-width:200px">
+        <button onclick="askCareer()">Find a story</button>
+        <button id="careerBack" onclick="act('career/back')" hidden>Back to the case</button>
+      </div>
+      <div id="career"></div>
+    </section>
+
+    <section>
+      <h2>Conversation</h2>
+      <div class="turns" id="turns"><p class="muted">Start a case.</p></div>
+    </section>
+  </div>
+
+  <div>
+    <section>
+      <h2>Facts</h2>
+      <table><thead><tr><th>ID</th><th>Fact</th><th>Value</th><th>Status</th><th>Source</th><th></th></tr></thead><tbody id="facts"></tbody></table>
+      <details style="margin-top:8px"><summary class="muted">Correct a fact by hand</summary>
+        <div class="row" style="margin-top:8px">
+          <select id="factKey"></select>
+          <input type="number" id="factValue" step="any" placeholder="value" style="width:120px">
+          <span class="muted">rates in %</span>
+          <button onclick="setFact()">Set</button>
+        </div>
+      </details>
+    </section>
+
+    <section>
+      <h2>Calculations</h2>
+      <table><tbody id="calcs"></tbody></table>
+    </section>
+
+    <section>
+      <h2>Constraints, options and open questions</h2>
+      <div id="constraints"></div>
+      <div id="options" style="margin-top:8px"></div>
+      <div id="unknowns" style="margin-top:8px"></div>
+      <div id="assumptions" style="margin-top:8px"></div>
+    </section>
+
+    <section id="analysisSection" hidden>
+      <h2>Model analysis</h2>
+      <div id="analysis"></div>
+    </section>
+
+    <section id="feedbackSection" hidden>
+      <h2>Feedback</h2>
+      <div id="feedback"></div>
+    </section>
+
+    <section id="referenceSection" hidden>
+      <h2>Reference answer</h2>
+      <div class="reference" id="reference"></div>
+    </section>
+
+    <section>
+      <h2>Export</h2>
+      <div class="row">
+        <button onclick="exportNote()">Save note to vault</button>
+        <a href="/v1/live-case/export.md" target="_blank" style="color: var(--muted-foreground)">View markdown</a>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+  const FACT_KEYS = {
+    annual_processing_fees: "Annual processing fees", annual_volume: "Annual payment volume", shift_volume: "Volume that could shift",
+    reduction_target: "Fee reduction target (%)", card_fee_rate: "Card fee rate (%)", bank_fee_rate: "Bank fee rate (%)",
+    incentive_rate: "Incentive rate (%)", recoverable_amount: "Recoverable adjustments", incremental_opex: "Incremental opex",
+    one_time_cost: "One-time cost", contribution_per_order: "Contribution per order", order_value: "Average order value",
+    recovery_rate_current: "Current recovery rate (%)", recovery_rate_target: "Target recovery rate (%)",
+  };
+  let latest = null;
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  function fmt(value, unit) {
+    if (value === null || value === undefined || !Number.isFinite(value)) return "?";
+    if (unit === "fraction") return `${+(value * 100).toFixed(4)}%`;
+    if (unit === "money") {
+      const a = Math.abs(value), s = value < 0 ? "−" : "";
+      if (a >= 1e6) return `${s}$${+(a / 1e6).toFixed(3)}M`;
+      if (a >= 1e4) return `${s}$${+(a / 1e3).toFixed(1)}k`;
+      return `${s}$${a.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+    }
+    return String(+value.toFixed(4));
+  }
+  function say(text) { $("msg").textContent = text || ""; }
+
+  async function call(route, body) {
+    const res = await fetch(`/v1/live-case/${route}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+    const data = await res.json().catch(() => ({ ok: false, error: "bad_response" }));
+    if (data.state) render(data.state);
+    if (!data.ok) say(data.message || data.error || "Request failed");
+    else say("");
+    return data;
+  }
+  async function act(route) {
+    const data = await call(route);
+    if (route === "reveal" && data.ok) render(data.state);
+    if (data.ok && data.hint) say("");
+  }
+
+  async function startCase() {
+    const submode = $("submode").value;
+    await call("start", {
+      submode, caseId: $("caseId").value,
+      consent: { aiAllowed: $("consentAi").checked, recordingAllowed: $("consentRec").checked },
+    });
+    refresh();
+  }
+  async function sendInput() {
+    const text = $("inputText").value.trim();
+    if (!text) return;
+    const data = await call("input", { text, role: $("role").value });
+    if (data.ok) $("inputText").value = "";
+  }
+  async function importTranscript() {
+    const data = await call("import", { text: $("inputText").value });
+    if (data.ok) { $("inputText").value = ""; say(`Imported ${data.imported} lines.`); }
+  }
+  async function askCareer() {
+    const question = $("careerText").value.trim();
+    if (!question) return;
+    const data = await call("career", { question });
+    if (data.ok) $("careerText").value = "";
+    else if (data.error === "not_active") say("Start a case first (Practice is fine).");
+  }
+  const PACK_PROBLEM = {
+    missing: "No career pack yet. Copy config/career-evidence.example.json to 99_Config/career-evidence.json in your vault and fill it in.",
+    invalid: "The career pack is not valid JSON, so no story can be read.",
+    empty: "The career pack has no usable story.",
+  };
+  function renderCareer(s) {
+    const c = s.career || {}; const cur = c.current; const pack = s.careerPack || {};
+    $("careerBack").hidden = !c.active;
+    let html = "";
+    if (PACK_PROBLEM[pack.status]) html += `<p class="muted">${esc(PACK_PROBLEM[pack.status])}</p>`;
+    if (pack.dropped?.length) html += `<p class="msg">Left out of the pack: ${esc(pack.dropped.map((d) => `${d.id} (${d.reason})`).join("; "))}</p>`;
+    if (c.warnings?.length) html += c.warnings.map((w) => `<p class="msg">You quoted an unverified figure: ${esc(w.label)}. Safe wording: ${esc(w.safeWording)}</p>`).join("");
+    if (cur) {
+      html += `<p class="muted">${esc(cur.question)}${c.active ? " · figures said now are not read into the case" : ""}</p>`;
+      if (cur.claim) {
+        html += `<p><b>${esc(cur.claim.label)}</b> <span class="chip ${cur.claim.status === "verified" ? "ok" : "excluded"}">${esc(cur.claim.status)}</span></p><p>${esc(cur.claim.safeWording)}</p>`;
+        if (cur.claim.missing) html += `<p class="muted">Still to find: ${esc(cur.claim.missing)}</p>`;
+      } else if (cur.stories.length) {
+        html += `<div class="row">${cur.stories.map((t) => `<button data-story="${esc(t.id)}"${t.id === cur.selectedId ? ' class="primary"' : ""}>${esc(t.title)}</button>`).join("")}</div>`;
+        const t = cur.stories.find((x) => x.id === cur.selectedId);
+        const row = (label, text) => text ? `<tr><td>${label}</td><td>${esc(text)}</td></tr>` : "";
+        html += `<table><tbody>${row("Situation", t.situation)}${row("My part", t.role)}${row("Decision", t.decision)}${row("Learning", t.learning)}${row("Result", t.result || "None verified: do not quote one.")}${row("Would measure", t.measure)}${row("Evidence", t.evidenceNote)}${row("Do not say", t.caution.join(" "))}</tbody></table>`;
+      } else if (pack.status === "ready") html += "<p>No prepared story fits this one.</p>";
+    }
+    $("career").innerHTML = html;
+  }
+  async function analyse() {
+    say("Asking the model… (the calculator view stays on if it fails)");
+    const data = await call("analyse", { question: $("inputText").value.trim() });
+    if (data.ok) say(`Analysis in ${Math.round((data.analysis.latencyMs || 0) / 100) / 10}s.`);
+  }
+  async function setFact() {
+    const key = $("factKey").value; const raw = $("factValue").value;
+    if (raw === "") return;
+    const isRate = /\(%\)/.test(FACT_KEYS[key] || "");
+    await call("fact", { key, value: Number(raw), unit: isRate ? "percent" : undefined });
+    $("factValue").value = "";
+  }
+  async function exportNote() {
+    const data = await call("export");
+    if (data.ok) say(`Saved: ${data.file}`);
+  }
+
+  function renderSetup() {
+    const submode = $("submode").value;
+    $("consentBox").hidden = submode !== "authorized";
+    $("caseId").hidden = submode !== "practice";
+  }
+
+  function render(s) {
+    latest = s;
+    const practice = s.submode === "practice";
+    const review = s.submode === "review";
+    $("statusText").textContent = s.status === "idle" ? "No case" : `${s.title} · ${s.submode} · ${s.status} · rev ${s.revision}`;
+    $("statusBadge").className = `eb-badge ${s.status === "active" ? "ok" : "idle"}`;
+    $("g2").textContent = s.displayText || "";
+    $("revokeBtn").hidden = s.submode !== "authorized" || s.status === "idle";
+    $("roleRow").hidden = practice;
+    $("inputTitle").textContent = practice ? "Your answer" : (review ? "Transcript or notes" : "Add what was said");
+    $("inputText").placeholder = review
+      ? "Paste the transcript, one line per turn: 'Interviewer: …' / 'Me: …'"
+      : (practice ? "Ask a clarifying question or give your answer…" : "Type a fact, correction or constraint as it was said…");
+    $("importBtn").hidden = !review;
+    $("sendBtn").hidden = review;
+    ["nextBtn", "hintBtn", "revealBtn"].forEach((id) => { $(id).hidden = !practice; });
+
+    $("turns").innerHTML = (s.turns || []).length
+      ? s.turns.map((t) => `<div class="turn ${esc(t.role)}"><span class="who">${esc(t.id)} ${esc(t.role)}</span>${esc(t.text)}${t.intents?.length ? ` <span class="chip">${esc(t.intents.join(", "))}</span>` : ""}</div>`).join("")
+      : `<p class="muted">Start a case.</p>`;
+    $("turns").scrollTop = $("turns").scrollHeight;
+
+    $("facts").innerHTML = (s.facts || []).map((f) => `
+      <tr class="${esc(f.status)}">
+        <td>${esc(f.id)}</td><td>${esc(f.label)}</td><td class="num">${esc(fmt(f.value, f.unit))}</td>
+        <td>${esc(f.status)}${f.supersededBy ? ` → ${esc(f.supersededBy)}` : ""}</td>
+        <td>${esc(f.evidence)} · ${esc(f.sourceTurnId || "")}</td>
+        <td>${["conflict", "unconfirmed"].includes(f.status) ? `<button data-confirm="${esc(f.id)}">Confirm</button> <button data-reject="${esc(f.id)}">Reject</button>` : ""}</td>
+      </tr>`).join("") || `<tr><td colspan="6" class="muted">No facts yet.</td></tr>`;
+
+    $("calcs").innerHTML = (s.calculations || []).map((c) => `
+      <tr><td>${esc(c.label)}<div class="formula">${esc(c.text)}${c.inputs?.length ? ` · from ${esc(c.inputs.join(", "))}` : ""}</div></td>
+      <td class="num">${c.ok ? esc(c.display) : `<span class="muted">${esc(c.error)}</span>`}</td></tr>`).join("")
+      || `<tr><td class="muted">Nothing to compute yet.</td></tr>`;
+
+    const constraints = (s.constraints || []).filter((c) => c.status === "active");
+    $("constraints").innerHTML = constraints.length ? `<b>Constraints</b><ul>${constraints.map((c) => `<li>${esc(c.text)} <span class="muted">(${esc(c.sourceTurnId)})</span></li>`).join("")}</ul>` : "";
+    $("options").innerHTML = (s.options || []).length ? `<b>Options</b><ul>${s.options.map((o) => `<li>${esc(o.text)} ${o.status === "excluded" ? `<span class="chip excluded">excluded: ${esc(o.reason)}</span>` : `<span class="chip ok">available</span>`}</li>`).join("")}</ul>` : "";
+    $("unknowns").innerHTML = (s.unknowns || []).length ? `<b>Still unknown</b><ul>${s.unknowns.map((u) => `<li>${esc(u)}</li>`).join("")}</ul>` : "";
+    $("assumptions").innerHTML = (s.assumptions || []).length ? `<b>Assumptions (not facts)</b><ul>${s.assumptions.map((a) => `<li>${esc(a.text)}</li>`).join("")}</ul>` : "";
+
+    const a = s.analysis;
+    $("analysisSection").hidden = !a;
+    if (a) {
+      $("analysis").innerHTML = `${a.stale ? `<p class="msg">Stale: the case changed after this analysis.</p>` : ""}
+        <p>${esc(a.recommendation)}</p>
+        ${a.rationale?.length ? `<ul>${a.rationale.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
+        ${a.criticalAssumption ? `<p><b>Critical assumption:</b> ${esc(a.criticalAssumption)}</p>` : ""}
+        ${a.nextValidation ? `<p><b>Validate next:</b> ${esc(a.nextValidation)}</p>` : ""}
+        ${a.guardrails?.length ? `<p><b>Guardrails:</b> ${esc(a.guardrails.join(", "))}</p>` : ""}
+        ${a.changeMyMind ? `<p><b>Would change it:</b> ${esc(a.changeMyMind)}</p>` : ""}`;
+    }
+    const fb = s.feedback;
+    $("feedbackSection").hidden = !fb;
+    if (fb) {
+      $("feedback").innerHTML = fb.assessable
+        ? `<p class="muted">${esc(fb.note)}</p><table>${fb.dimensions.map((d) => `<tr><td>${esc(d.label)}</td><td class="num">${d.score === null ? "—" : `${d.score}/4`}</td><td>${esc(d.note)}</td></tr>`).join("")}</table>
+           ${fb.strongest ? `<p><b>Strongest:</b> ${esc(fb.strongest)}</p>` : ""}${fb.gap ? `<p><b>Next focus:</b> ${esc(fb.gap)}</p>` : ""}`
+        : `<p class="muted">${esc(fb.note)}</p>`;
+    }
+    renderCareer(s);
+    $("referenceSection").hidden = !s.reference;
+    if (s.reference) $("reference").textContent = s.reference;
+  }
+
+  document.addEventListener("click", (e) => {
+    const confirm = e.target.closest("[data-confirm]");
+    const reject = e.target.closest("[data-reject]");
+    if (confirm) call("fact/confirm", { id: confirm.dataset.confirm });
+    if (reject) call("fact/reject", { id: reject.dataset.reject });
+    const story = e.target.closest("[data-story]");
+    if (story) call("career/select", { id: story.dataset.story });
+  });
+  $("inputText").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("submode").value === "review" ? importTranscript() : sendInput(); }
+  });
+
+  $("careerText").addEventListener("keydown", (e) => { if (e.key === "Enter") askCareer(); });
+
+  async function refresh() {
+    try {
+      const data = await fetch("/v1/live-case/state", { cache: "no-store" }).then((r) => r.json());
+      if (!$("caseId").options.length) {
+        $("caseId").innerHTML = data.scenarios.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("");
+      }
+      $("listenText").textContent = data.listening ? "Listening to the meeting" : (data.modeActive ? "Not listening (not recording)" : "Not listening (meeting mode is not Live Product Case)");
+      $("listenBadge").className = `eb-badge ${data.listening ? "live" : "idle"}`;
+      if (!latest || data.state.revision !== latest.revision || data.state.status !== latest.status) render(data.state);
+    } catch { /* provider restarting */ }
+  }
+
+  $("factKey").innerHTML = Object.entries(FACT_KEYS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+  renderSetup();
+  refresh();
+  setInterval(refresh, 2000);
+</script>
+</body>
+</html>

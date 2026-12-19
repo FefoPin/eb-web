@@ -806,6 +806,12 @@ function isKnowledgeQuery(question) {
 const apiKeyFileCache = new Map();
 const API_KEY_FILE_TTL_MS = 30000;
 
+// Called when a key is saved or removed from the UI, so a key pasted into the
+// meeting assistant counts on the very next recording.
+function clearApiKeyCache() {
+  apiKeyFileCache.clear();
+}
+
 function getApiKey(name) {
   const envName = name.toUpperCase() + "_API_KEY";
   let rawKey = null;
@@ -961,9 +967,8 @@ function isComplexQuestion(question, cfg = getEvenAiConfig()) {
   return /\b(compare|comparacao|comparação|trade-?off|prós e contras|pros e contras|arquitetura|estrategia|estratégia|impacto|por que.*e nao|justifique)\b/i.test(text);
 }
 
-// GLM (Zhipu AI) is the PRIMARY engine whenever a GLM key is configured
-// (GLM_API_KEY env or ~/.openclaw/glm-api-key.txt). Claude/OpenAI/Gemini then
-// act purely as fallback. GLM exposes an OpenAI-compatible /chat/completions
+// GLM (Zhipu AI) is the LAST fallback since 2026-12-15 (it was primary until its
+// account ran out of balance); Claude/OpenAI/Gemini answer first. GLM exposes an OpenAI-compatible /chat/completions
 // endpoint, so the request/response shape matches the OpenAI branch.
 // Override the model with G2_GLM_MODEL and the endpoint with G2_GLM_URL
 // (e.g. https://open.bigmodel.cn/api/paas/v4/chat/completions for mainland China).
@@ -1031,36 +1036,14 @@ async function callLlm(query, context, manifestText, targetLang = "pt") {
   const systemPrompt = `Você é o assistente pessoal do Even G2. ${langInstruction}\n` +
     catalogLine +
     "Diretrizes:\n" +
-    "1. Se a pergunta for vaga ou ampla (ex: apenas uma palavra como \"checkout\" ou \"atlas\") e houver múltiplos documentos no contexto, faça um resumo rápido das opções ou pergunte de forma interativa para esclarecer (ex: \"Você quer saber sobre o checkout da Atlas ou o do projeto X?\"). Adicione a tag \"[USE_CONTEXT]\" no final da resposta.\n" +
+    "1. Se a pergunta for vaga ou ampla (ex: apenas uma palavra como \"orçamento\" ou \"migração\") e houver múltiplos documentos no contexto, faça um resumo rápido das opções ou pergunte de forma interativa para esclarecer (ex: \"Você quer saber sobre o orçamento do projeto A ou o do projeto B?\"). Adicione a tag \"[USE_CONTEXT]\" no final da resposta.\n" +
     "2. Se o contexto contiver a resposta para a pergunta, responda de forma direta e curta baseando-se apenas nele. Adicione a tag \"[USE_CONTEXT]\" no final da resposta.\n" +
     "3. Se o contexto NÃO contiver a resposta ou for irrelevante/vazio: responda à pergunta usando o seu conhecimento geral de IA (como um modelo normal do ChatGPT/Gemini) de forma concisa e direta. NÃO inclua a tag \"[USE_CONTEXT]\" no final da resposta, e NÃO mencione que a informação não foi encontrada no cofre ou que o contexto é vazio.";
   const userPrompt = `Contexto:\n${context}\n\nPergunta: ${query}`;
 
-  // Primary provider: GLM (Zhipu). Claude Haiku / OpenAI / Gemini are fallbacks.
-  if (glmKey) {
-    const answer = await executeLlmCall("glm", async () => {
-      const res = await postRequest(GLM_URL, {
-        "Authorization": `Bearer ${glmKey}`
-      }, {
-        model: GLM_MODEL,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt }
-        ],
-        max_tokens: 150,
-        temperature: 0.3,
-        thinking: GLM_THINKING
-      });
-      // Return null (not throw) on a malformed 200 so we fall through to the
-      // fallback chain immediately instead of wasting retries on a bad shape.
-      const content = JSON.parse(res.body)?.choices?.[0]?.message?.content;
-      return typeof content === "string" ? content.trim() : null;
-    });
-    if (answer) return answer;
-  } else {
-    console.error("provider failed: glm, reason: missing_key");
-  }
-
+  // Order: Claude Haiku → OpenAI → Gemini → GLM. GLM was primary until
+  // 2026-12-15; it moved last because its account ran out of balance and every
+  // G2 answer paid for a refused call first.
   if (anthropicKey) {
     const answer = await executeLlmCall("anthropic", async () => {
       const res = await postRequest("https://api.anthropic.com/v1/messages", {
@@ -1120,6 +1103,29 @@ async function callLlm(query, context, manifestText, targetLang = "pt") {
     if (answer) return answer;
   } else {
     console.error("provider failed: gemini, reason: missing_key");
+  }
+
+  // Last resort: GLM (Zhipu). Skipped without a call while it is parked.
+  if (glmKey && !providerParked("glm")) {
+    const answer = await executeLlmCall("glm", async () => {
+      const res = await postRequest(GLM_URL, {
+        "Authorization": `Bearer ${glmKey}`
+      }, {
+        model: GLM_MODEL,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt }
+        ],
+        max_tokens: 150,
+        temperature: 0.3,
+        thinking: GLM_THINKING
+      });
+      // Return null (not throw) on a malformed 200 so the caller sees "no answer"
+      // instead of retries being wasted on a bad shape.
+      const content = JSON.parse(res.body)?.choices?.[0]?.message?.content;
+      return typeof content === "string" ? content.trim() : null;
+    });
+    if (answer) return answer;
   }
 
   return null;
@@ -1190,9 +1196,38 @@ async function callComplexLlm(query, context, manifestText, targetLang = "pt") {
   return null;
 }
 
+// An account-level failure (no credit, invalid key) cannot fix itself in the
+// next second, but it used to be retried on EVERY call. On 2026-09-30 the
+// Anthropic account had no credit: the meeting assistant and the interview
+// copilot both tried Haiku first on every answer, waited for the refusal, then
+// fell back — half of all interview answers went through a fallback. A provider
+// that answers with one of these is parked for 30 minutes, app-wide. Transient
+// errors (429, 5xx, timeouts, network) never park.
+const PROVIDER_PARK_MS = Number(process.env.EVEN_AI_PROVIDER_PARK_MS || 30 * 60_000);
+const PERMANENT_PROVIDER_FAILURE = /credit balance is too low|insufficient_quota|insufficient balance|no resource package|"code"\s*:\s*"1113"|exceeded your current quota|no credits remaining|invalid[_ ]api[_ ]key|incorrect api key|api key not valid|authentication_error|HTTP 401\b/i;
+const providerParkedUntil = new Map();
+function providerParked(name, now = Date.now()) {
+  const until = providerParkedUntil.get(name);
+  return Boolean(until && until > now);
+}
+function noteProviderFailure(name, message, now = Date.now()) {
+  if (!PERMANENT_PROVIDER_FAILURE.test(String(message || ""))) return false;
+  if (!providerParked(name, now)) console.error(`[ai] ${name} parked for ${Math.round(PROVIDER_PARK_MS / 60000)} min: account or key problem (${String(message).replace(/\s+/g, " ").slice(0, 120)})`);
+  providerParkedUntil.set(name, now + PROVIDER_PARK_MS);
+  return true;
+}
+function aiProviderParking(now = Date.now()) {
+  const out = {};
+  for (const [name, until] of providerParkedUntil) if (until > now) out[name] = { parkedForMs: until - now };
+  return out;
+}
+function clearProviderParking() {
+  providerParkedUntil.clear();
+}
+
 // Generic single-shot text generation reusing the same provider chain
-// (Haiku → OpenAI → Gemini). Used by ingestion/maintenance tools (retitle,
-// extract) so they don't duplicate provider/credential logic.
+// (Haiku → OpenAI → Gemini, or cheapFirst: Gemini → OpenAI → Haiku).
+// Used by ingestion/maintenance tools (retitle, extract, digests).
 async function generateText(systemPrompt, userPrompt, options = {}) {
   const maxTokens = options.maxTokens || 300;
   const temperature = options.temperature != null ? options.temperature : 0.2;
@@ -1201,30 +1236,30 @@ async function generateText(systemPrompt, userPrompt, options = {}) {
   const openaiModel = modelOverrides.openai || "gpt-4o-mini";
   const geminiModel = modelOverrides.gemini || "gemini-3.1-flash-lite";
   const glmModel = modelOverrides.glm || GLM_MODEL;
-  const glmKey = getApiKey("glm");
-  const anthropicKey = getApiKey("anthropic");
-  const openaiKey = getApiKey("openai");
-  const geminiKey = getApiKey("gemini");
+  const keyLookup = typeof options.getApiKey === "function" ? options.getApiKey : getApiKey;
+  const sendPost = typeof options.postRequest === "function" ? options.postRequest : postRequest;
+  const glmKey = keyLookup("glm");
+  const anthropicKey = keyLookup("anthropic");
+  const openaiKey = keyLookup("openai");
+  const geminiKey = keyLookup("gemini");
+  const groqKey = keyLookup("groq");
 
   // Retry transient failures (429 rate-limit, 5xx) with exponential backoff so
   // concurrent batch jobs (retitle + extract) don't drop calls.
   const isTransient = (msg) => /HTTP (429|5\d\d)|Timeout| ECONN| EAI_AGAIN/i.test(String(msg));
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  // Only GLM used to honour these, so a caller working to a deadline (the
-  // mobile fast tier has 4.5 s inside a 9 s router budget) silently got a 60 s
-  // timeout and four hardcoded retries the moment the chain fell through to a
-  // fallback provider. The defaults below are the previous hardcoded values,
-  // so callers that pass neither option are unaffected.
   const callTimeoutMs = Number(options.timeoutMs || 60000);
   const callAttempts = Math.max(1, Number(options.retries ?? 4));
 
-  // Primary provider: GLM (Zhipu). Claude/OpenAI/Gemini below are fallbacks.
-  if (glmKey && options.skipGlm !== true) {
-    const attempts = Math.max(1, Number(options.retries ?? 4));
+  const tryGlm = async () => {
+    if (!glmKey || options.skipGlm === true || providerParked("glm")) {
+      if (options.onlyProvider === "glm") throw new Error(glmKey ? "GLM probe failed" : "GLM key not configured");
+      return null;
+    }
     let lastGlmError = null;
-    for (let attempt = 0; attempt < attempts; attempt += 1) {
+    for (let attempt = 0; attempt < callAttempts; attempt += 1) {
       try {
-        const res = await withTimeout(postRequest(GLM_URL, {
+        const res = await withTimeout(sendPost(GLM_URL, {
           "Authorization": `Bearer ${glmKey}`
         }, {
           model: glmModel,
@@ -1232,19 +1267,22 @@ async function generateText(systemPrompt, userPrompt, options = {}) {
           max_tokens: maxTokens,
           temperature,
           thinking: GLM_THINKING,
-        }), Number(options.timeoutMs || 60000));
+        }), callTimeoutMs);
         return JSON.parse(res.body).choices[0].message.content.trim();
       } catch (e) {
         lastGlmError = e;
-        if (isTransient(e.message) && attempt < attempts - 1) { await sleep(800 * 2 ** attempt); continue; }
+        if (noteProviderFailure("glm", e.message)) break;
+        if (isTransient(e.message) && attempt < callAttempts - 1) { await sleep(800 * 2 ** attempt); continue; }
         console.error("GLM generateText failed:", e.message);
         break;
       }
     }
     if (options.onlyProvider === "glm") throw lastGlmError || new Error("GLM probe failed");
-  }
-  if (options.onlyProvider === "glm") throw new Error(glmKey ? "GLM probe failed" : "GLM key not configured");
-  if (anthropicKey && options.skipAnthropic !== true) {
+    return null;
+  };
+
+  const tryAnthropic = async () => {
+    if (!anthropicKey || options.skipAnthropic === true || providerParked("anthropic")) return null;
     for (let attempt = 0; attempt < callAttempts; attempt += 1) {
       try {
         const payload = {
@@ -1253,60 +1291,98 @@ async function generateText(systemPrompt, userPrompt, options = {}) {
           system: systemPrompt,
           messages: [{ role: "user", content: userPrompt }],
         };
-        // Sonnet 5 uses adaptive thinking and rejects non-default sampling
-        // parameters. Older/fast models keep the established temperature.
         if (!/^claude-(?:sonnet|fable|mythos)-5\b/.test(anthropicModel)) payload.temperature = temperature;
-        const res = await withTimeout(postRequest("https://api.anthropic.com/v1/messages", {
+        const res = await withTimeout(sendPost("https://api.anthropic.com/v1/messages", {
           "x-api-key": anthropicKey,
           "anthropic-version": "2023-06-01"
         }, payload), callTimeoutMs);
         return JSON.parse(res.body).content[0].text.trim();
       } catch (e) {
+        if (noteProviderFailure("anthropic", e.message)) break;
         if (isTransient(e.message) && attempt < callAttempts - 1) { await sleep(800 * 2 ** attempt); continue; }
         console.error("Anthropic (Haiku) generateText failed:", e.message);
         break;
       }
     }
-  }
-  if (openaiKey && options.skipOpenai !== true) {
+    return null;
+  };
+
+  const tryOpenai = async () => {
+    if (!openaiKey || options.skipOpenai === true || providerParked("openai")) return null;
     try {
       if (/^gpt-5\./.test(openaiModel)) {
-        const res = await postRequest("https://api.openai.com/v1/responses", {
+        const res = await withTimeout(sendPost("https://api.openai.com/v1/responses", {
           "Authorization": `Bearer ${openaiKey}`
         }, {
           model: openaiModel,
           instructions: systemPrompt,
           input: userPrompt,
-          max_output_tokens: maxTokens,
-        });
+          max_output_tokens: Math.max(16, maxTokens),
+        }), callTimeoutMs);
         const parsed = JSON.parse(res.body);
         const output = parsed.output_text || (parsed.output || []).flatMap((item) => item.content || []).find((item) => item.type === "output_text")?.text;
         if (output) return String(output).trim();
       } else {
-        const res = await postRequest("https://api.openai.com/v1/chat/completions", {
+        const res = await withTimeout(sendPost("https://api.openai.com/v1/chat/completions", {
           "Authorization": `Bearer ${openaiKey}`
         }, {
           model: openaiModel,
           messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }],
           max_tokens: maxTokens,
           temperature,
-        });
+        }), callTimeoutMs);
         return JSON.parse(res.body).choices[0].message.content.trim();
       }
     } catch (e) {
+      noteProviderFailure("openai", e.message);
       console.error("OpenAI generateText failed:", e.message);
     }
-  }
-  if (geminiKey && options.skipGemini !== true) {
+    return null;
+  };
+
+  const tryGemini = async () => {
+    if (!geminiKey || options.skipGemini === true || providerParked("gemini")) return null;
     try {
-      const res = await postRequest(`https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${geminiKey}`, {}, {
+      const res = await withTimeout(sendPost(`https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${geminiKey}`, {}, {
         contents: [{ role: "user", parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
         generationConfig: { maxOutputTokens: maxTokens, temperature },
-      });
+      }), callTimeoutMs);
       return JSON.parse(res.body).candidates[0].content.parts[0].text.trim();
     } catch (e) {
+      noteProviderFailure("gemini", e.message);
       console.error("Gemini generateText failed:", e.message);
     }
+    return null;
+  };
+
+  const tryGroq = async () => {
+    if (!groqKey || options.skipGroq === true || providerParked("groq")) return null;
+    try {
+      const res = await withTimeout(sendPost("https://api.groq.com/openai/v1/chat/completions", {
+        "Authorization": `Bearer ${groqKey}`
+      }, {
+        model: modelOverrides.groq || "llama-3.3-70b-versatile",
+        messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }],
+        max_tokens: maxTokens,
+        temperature,
+      }), callTimeoutMs);
+      return JSON.parse(res.body).choices[0].message.content.trim();
+    } catch (e) {
+      noteProviderFailure("groq", e.message);
+      console.error("Groq generateText failed:", e.message);
+    }
+    return null;
+  };
+
+  const runners = options.onlyProvider === "glm"
+    ? [tryGlm]
+    : options.cheapFirst === true
+      ? [tryGemini, tryOpenai, tryAnthropic, tryGroq]
+      : [tryAnthropic, tryOpenai, tryGemini, tryGroq, tryGlm]; // GLM last since 2026-12-15 (no balance)
+
+  for (const run of runners) {
+    const out = await run();
+    if (out != null) return out;
   }
   return null;
 }
@@ -1747,7 +1823,13 @@ module.exports = {
   touchIndexCache,
   buildManifest,
   generateText,
+  // Account-level provider failures (no credit, bad key) park that provider.
+  providerParked,
+  noteProviderFailure,
+  aiProviderParking,
+  clearProviderParking,
   getApiKey,
+  clearApiKeyCache,
   indexVault,
   isKnowledgeQuery,
   loadManifest,

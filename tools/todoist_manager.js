@@ -424,8 +424,80 @@ async function syncActionFileToTodoist(file, options = {}) {
   }
 }
 
+// Whether the bulk resend may push this never-synced action. Actions already
+// in Todoist always pass, so edits and completions keep flowing; only the
+// backlog that never made it is held back. Nothing is written to the skipped
+// files: they stay exactly as they are, and raising max_age_days releases them.
+function bulkSyncSkipReason(action, config, now = Date.now()) {
+  if (action.metadata.todoist_task_id) return "";
+  // Someone else's commitment from a meeting: tracked in the vault, not a task
+  // in the user's own Todoist.
+  const tags = Array.isArray(action.metadata.tags) ? action.metadata.tags : String(action.metadata.tags || "").split(",");
+  if (tags.map((tag) => String(tag).trim().toLowerCase()).includes("aguardando")) return "waiting_on_others";
+  const policy = config.todoist_bulk_sync || {};
+  const excluded = String(policy.excluded_sources || "")
+    .split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
+  if (excluded.includes(String(action.metadata.source || "").toLowerCase())) return "excluded_source";
+  const maxAgeDays = Number(policy.max_age_days);
+  if (Number.isFinite(maxAgeDays) && maxAgeDays > 0) {
+    let created = new Date(action.metadata.created_at || "").getTime();
+    // Older formats have no created_at; the file's age is the next best proof.
+    if (!Number.isFinite(created) && action.file) {
+      try { created = fs.statSync(action.file).mtimeMs; } catch { /* unreadable: treat as old */ }
+    }
+    if (!Number.isFinite(created) || now - created > maxAgeDays * 86400000) return "backlog_too_old";
+  }
+  return "";
+}
+
+/**
+ * Todoist is where the user ticks tasks off; the vault never heard about it, so
+ * the daily and weekly drafts reported "0 concluídas" while 16 were done. An
+ * open action whose task is no longer among Todoist's active tasks was closed
+ * there, and becomes done here.
+ *
+ * Only from a fresh, successful cache, and only for links older than that
+ * cache: a task created after the last read is absent from it without being
+ * closed.
+ */
+function reconcileCompletedFromTodoist(options = {}) {
+  const root = options.root || repoRoot();
+  const cache = options.cache || readJson(cacheFile(root), null);
+  if (!cache?.ok || cache.stale || !Array.isArray(cache.tasks) || !cache.last_successful_sync_at) {
+    return { reconciled: [], skipped: "cache_not_fresh" };
+  }
+  const cacheTime = Date.parse(cache.last_successful_sync_at);
+  const active = new Set(cache.tasks.map((task) => String(task.id)));
+  const reconciled = [];
+  // The very first pass finds tasks closed weeks ago; stamping them with today
+  // would put a backlog of old work into today's daily draft. Their real date
+  // is unknown, so the first pass leaves completed_at empty. After that, a
+  // closure is seen within one Brain Sync interval and its date is right.
+  const markerFile = path.join(configDir(root), "todoist-reconcile.json");
+  const firstPass = !readJson(markerFile, null)?.last_run_at;
+  for (const action of listActions({ root, includeInlineTasks: false })) {
+    const m = action.metadata;
+    const taskId = String(m.todoist_task_id || "");
+    if (!taskId || taskId.startsWith("tmp-") || active.has(taskId)) continue;
+    if (!["open", "in_progress", "blocked"].includes(String(m.status || "open"))) continue;
+    const linkedAt = Date.parse(m.todoist_last_sync_at || m.created_at || "");
+    if (!Number.isFinite(linkedAt) || linkedAt >= cacheTime) continue;
+    if (options.write !== false) {
+      updateAction(action.file, {
+        status: "done",
+        completed_at: firstPass ? "" : cache.last_successful_sync_at,
+        todoist_sync_status: "completed_in_todoist",
+      }, { root });
+    }
+    reconciled.push({ file: action.file, title: m.title, todoist_task_id: taskId });
+  }
+  if (options.write !== false) writeJsonAtomic(markerFile, { last_run_at: cache.last_successful_sync_at });
+  return { reconciled, firstPass };
+}
+
 async function syncOpenActionsToTodoist(options = {}) {
   const actions = listActions({ ...options, status: "open" });
+  const config = readActionConfig(options);
   const results = [];
   for (const action of actions) {
     // vault_task actions are synthesized in-memory from inline #action checkboxes
@@ -433,6 +505,11 @@ async function syncOpenActionsToTodoist(options = {}) {
     // write todoist_task_id back without corrupting the source note.
     if (action.metadata.source === "vault_task") {
       results.push({ synced: false, reason: "vault_task_not_supported", action });
+      continue;
+    }
+    const skip = bulkSyncSkipReason(action, config);
+    if (skip) {
+      results.push({ synced: false, reason: skip, action });
       continue;
     }
     results.push(await syncActionFileToTodoist(action.file, options).catch((error) => ({
@@ -654,6 +731,7 @@ if (require.main === module) runCli(process.argv).catch((error) => {
 module.exports = {
   actionToTodoistPayload,
   actionMarker,
+  bulkSyncSkipReason,
   closeTodoistTask,
   createLocalActionAndMaybeTodoist,
   createTodoistTaskForAction,
@@ -665,6 +743,7 @@ module.exports = {
   listTodoistTasks,
   priorityToTodoist,
   readTodoistCache,
+  reconcileCompletedFromTodoist,
   refreshTodoistCache,
   mergeTodoistSyncItems,
   syncTodoistItems,

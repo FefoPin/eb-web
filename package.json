@@ -11,6 +11,8 @@
     "start": "node tools/start_ebweb.js",
     "start:mobile": "node tools/start_ebweb.js --mobile",
     "start:capture": "node tools/start_ebweb.js --capture",
+    "start:meetings": "node tools/start_ebweb.js --meetings",
+    "start:full": "node tools/start_ebweb.js --full",
     "test": "node --test --test-concurrency=1 tools/*.test.js tools/config/*.test.js",
     "test:mobile": "node --test --test-concurrency=1 tools/mobile-meetings/*.test.js tools/mobile_g2_*.test.js tools/g2_*.test.js",
     "gates": "node gates/run.js",

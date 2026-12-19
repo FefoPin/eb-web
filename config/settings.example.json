@@ -6,7 +6,9 @@
     "email": "",
     "timezone": "UTC",
     "language": "en",
-    "workoutProfile": "default"
+    "workoutProfile": "default",
+    "role": "",
+    "workContext": ""
   },
   "storage": {
     "vaultPath": "",

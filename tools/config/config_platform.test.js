@@ -273,3 +273,26 @@ test("rollback switch uses the legacy golden settings and credentials", () => {
     assert.equal(service.layers.legacy, true);
   } finally { f.cleanup(); }
 });
+
+// 2026-10-06: the user renewed the Anthropic key in ~/.openclaw/anthropic-api-key.txt,
+// but the secret store kept serving the old, out-of-credit key forever.
+test("a key file newer than the secret store entry replaces it; an older one does not", () => {
+  const f = fixture();
+  try {
+    const store = new MemorySecretStore();
+    store.set("ai.anthropic.api_key", "stored-test-value-0000000000");
+    const file = path.join(f.homeDirectory, ".openclaw", "anthropic-api-key.txt");
+    fs.writeFileSync(file, "renewed-test-value-111111111\n");
+    const past = new Date(Date.now() - 3_600_000);
+    fs.utimesSync(file, past, past); // older than the store entry
+    const env = { EVEN_BRAIN_NO_AUTO_MIGRATE: "1" };
+    const service = () => new ConfigService({ projectRoot: f.projectRoot, homeDirectory: f.homeDirectory, dataDirectory: f.dataDirectory, env, secretStore: store });
+    assert.equal(service().getSecret("ai.anthropic.api_key"), "stored-test-value-0000000000");
+    const future = new Date(Date.now() + 60_000);
+    fs.utimesSync(file, future, future); // the user just edited it
+    assert.equal(service().getSecret("ai.anthropic.api_key"), "renewed-test-value-111111111");
+    assert.equal(store.get("ai.anthropic.api_key"), "renewed-test-value-111111111", "imported, not just read");
+    const isolated = new ConfigService({ projectRoot: f.projectRoot, homeDirectory: f.homeDirectory, dataDirectory: f.dataDirectory, env: { EVEN_BRAIN_NO_LEGACY: "1" }, secretStore: new MemorySecretStore() });
+    assert.equal(isolated._newerKeyFile("ai.anthropic.api_key", "x"), null, "public installs never read the legacy folder");
+  } finally { f.cleanup(); }
+});

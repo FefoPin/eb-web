@@ -311,6 +311,8 @@ const SERVICE_LABELS = {
   meeting: "Meeting pipeline",
   workout: "Workout data",
   ai: "AI providers",
+  autosave: "Vault autosave",
+  capture: "Conversation capture",
 };
 
 function serviceState(ok, configured = true) {
@@ -341,6 +343,11 @@ const SERVICE_REMEDIES = {
   g2: { default: "Open Even Brain on the phone" },
   gmail: { default: "Reconnect Gmail" },
   todoist: { default: "Check the Todoist token" },
+  autosave: {
+    index_has_staged_changes: "Commit or unstage the staged file (git restore --staged)",
+    repository_busy: "Finish the rebase/merge or remove a stale .git/index.lock",
+    default: "Run: node tools/vault_autosave.js",
+  },
 };
 
 function serviceRemedy(id, detail) {
@@ -470,11 +477,47 @@ function buildSystemHealth(input = {}, options = {}) {
     });
   }
 
+  // Vault autosave (vault_autosave.autosaveHealth). It skips while anything is
+  // staged, which is right for minutes and silently wrong for weeks: it stalled
+  // for 22 days once. Before its first run it is missing information, not a fault.
+  if (raw.autosave) {
+    const autosave = asObject(raw.autosave);
+    push("autosave", autosave.checked === true && autosave.ok !== false, autosave.detail || "", autosave.lastCommitAt, {
+      configured: autosave.checked === true,
+      lastError: autosave.ok === false ? (autosave.reason || "stuck") : null,
+    });
+  }
+
+  // Conversation capture (capture_alerts.js via the capture server). Only
+  // warn/error count; an `info` (e.g. a userscript update Tampermonkey has not
+  // fetched yet today) is shown in the Conversas tab, not raised here.
+  if (raw.capture) {
+    const capture = asObject(raw.capture);
+    const serious = (Array.isArray(capture.alerts) ? capture.alerts : []).filter((a) => a && (a.severity === "error" || a.severity === "warn"));
+    const first = serious[0];
+    push("capture", capture.checked === true && serious.length === 0,
+      first ? `${first.title}${serious.length > 1 ? ` (+${serious.length - 1})` : ""}` : (capture.checked === true ? "All capture sources healthy" : "Not checked yet"),
+      capture.generatedAt, {
+        configured: capture.checked === true,
+        lastError: first ? first.code : null,
+        action: first ? "open_conversas" : null,
+      });
+    const entry = entries[entries.length - 1];
+    if (first && first.remedy) entry.remedy = first.remedy;
+  }
+
   // Gmail is optional: only report it when the caller actually looked it up,
   // otherwise an unconfigured integration would permanently show as degraded.
   if (raw.gmail && raw.gmail.configured !== false) {
     const gmail = asObject(raw.gmail);
     push("gmail", gmail.ok === true, gmail.reason || (gmail.ok ? "connected" : "unavailable"), gmail.lastSuccessAt);
+  }
+
+  // A meetings-only installation reports only the services it uses; Todoist
+  // or the glasses must not show as faults on a machine that never wanted them.
+  if (Array.isArray(options.only)) {
+    const keep = new Set(options.only);
+    for (let i = entries.length - 1; i >= 0; i -= 1) if (!keep.has(entries[i].id)) entries.splice(i, 1);
   }
 
   const connected = entries.filter((entry) => entry.state === "connected");

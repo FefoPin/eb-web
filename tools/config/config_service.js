@@ -192,6 +192,39 @@ class ConfigService {
     return null;
   }
 
+  // The user keeps keys in ~/.openclaw/<name>-api-key.txt (shortcuts to them sit
+  // in a desktop folder) and updates them there. The SecretStore used to win
+  // forever, so a renewed key in that file was silently ignored while the old
+  // one kept failing (2026-10-06: Anthropic "credit balance too low"). A key
+  // file NEWER than the stored entry is imported and used. Checked at most
+  // every 30 s per secret; a failed import never breaks the stored key.
+  _newerKeyFile(id, stored) {
+    if (!this.legacyEnabled || this.env.EVEN_BRAIN_NO_LEGACY === "1") return null;
+    const files = SECRET_DEFINITIONS[id]?.files || [];
+    if (!files.length || !this.legacy?.openClawDirectory) return null;
+    this._keyFileChecks = this._keyFileChecks || new Map();
+    const last = this._keyFileChecks.get(id);
+    if (last && Date.now() - last.at < 30_000) return last.value;
+    let value = null;
+    try {
+      const updatedAt = Date.parse(this.secretStore.status(id)?.updatedAt || "") || 0;
+      for (const name of files) {
+        const file = path.join(this.legacy.openClawDirectory, name);
+        if (!fs.existsSync(file)) continue;
+        const mtime = fs.statSync(file).mtimeMs;
+        const text = fs.readFileSync(file, "utf8").trim();
+        if (mtime > updatedAt && text.length >= 15 && !/\s/.test(text) && text !== stored) {
+          this.secretStore.set(id, text);
+          value = text;
+          console.warn(`[config] ${SECRET_DEFINITIONS[id].label || id}: newer key file ${name} imported into the secret store.`);
+        }
+        break;
+      }
+    } catch { value = null; }
+    this._keyFileChecks.set(id, { at: Date.now(), value });
+    return value;
+  }
+
   getSecret(id) {
     if (!SECRET_DEFINITIONS[id]) throw new Error("Unknown secret ID");
     const environment = this._environmentSecret(id);
@@ -201,7 +234,10 @@ class ConfigService {
       if (legacy) return legacy.value;
     }
     const stored = this.secretStore.get(id);
-    if (stored) return stored;
+    if (stored) {
+      const newer = this._newerKeyFile(id, stored);
+      return newer || stored;
+    }
     if (!this.legacyEnabled) return null;
     if (this.secretStore.isLegacyBlocked?.(id)) return null;
     const legacy = this.legacy.secretValue(id);

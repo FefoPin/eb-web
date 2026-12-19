@@ -19,8 +19,11 @@ const BALANCED_ROLES = Object.freeze({
   meetingSummary: { tier: "adaptive" },
   meetingTitle: { tier: "fast" },
   interviewPrimary: { provider: "anthropic", model: "claude-haiku-4-5-20251001" },
-  interviewSecondary: { provider: "gemini", model: "gemini-3.1-flash-lite" },
-  interviewTertiary: { provider: "openai", model: "gpt-5.6-luna" },
+  // Measured 2026-09-30 for a two-sentence answer: gpt-5.6-luna median 1.9 s,
+  // gemini-3.1-flash-lite 3.1 s. A tier with no key is skipped instantly, so a
+  // Gemini-only install still reaches Gemini without waiting.
+  interviewSecondary: { provider: "openai", model: "gpt-5.6-luna" },
+  interviewTertiary: { provider: "gemini", model: "gemini-3.1-flash-lite" },
 });
 
 const AI_PRESETS = Object.freeze({
@@ -69,6 +72,7 @@ const SECRET_DEFINITIONS = Object.freeze({
   "transcription.soniox.api_key": { label: "Soniox", group: "Transcription", env: ["SONIOX_API_KEY"], files: ["soniox-api-key.txt"] },
   "transcription.deepgram.api_key": { label: "Deepgram", group: "Transcription", env: ["DEEPGRAM_API_KEY"], files: ["deepgram-api-key.txt"] },
   "integrations.todoist.api_token": { label: "Todoist", group: "Integrations", env: ["TODOIST_API_TOKEN"], files: ["todoist-api-token.txt"] },
+  "integrations.notion.api_token": { label: "Notion", group: "Integrations", env: ["NOTION_API_TOKEN"], files: ["notion-api-token.txt"] },
   "integrations.jira.api_token": { label: "Jira", group: "Business", env: ["JIRA_API_TOKEN", "ATLASSIAN_API_TOKEN"], files: ["jira-api-token.txt", "atlassian-api-token.txt"] },
   "integrations.confluence.api_token": { label: "Confluence", group: "Business", env: ["CONFLUENCE_API_TOKEN", "ATLASSIAN_API_TOKEN"], files: ["confluence-api-token.txt", "atlassian-api-token.txt"] },
   "integrations.google.access_token": { label: "Google access token", group: "Google OAuth", env: ["GOOGLE_CALENDAR_ACCESS_TOKEN"], files: ["google-calendar-access-token.txt"] },
@@ -99,7 +103,13 @@ function defaultConfig() {
   return {
     configVersion: CONFIG_VERSION,
     revision: 0,
-    profile: { name: "", email: "", timezone: systemTimezone(), language: "en", workoutProfile: "default" },
+    // role / workContext describe the USER to the copilot prompts. They are
+    // empty by default on purpose: a fresh install must not assume anyone's
+    // job. They live in the per-user settings file, never in the repository.
+    // aliases: what colleagues call the user in meetings ("Felipe, Luis"), so
+    // the summariser can tell the user's own actions from everyone else's.
+    // glossary: product names and acronyms the transcriber tends to mangle.
+    profile: { name: "", email: "", timezone: systemTimezone(), language: "en", workoutProfile: "default", role: "", workContext: "", aliases: "", glossary: "" },
     storage: {
       vaultPath: "",
       folders: {
@@ -174,6 +184,10 @@ function validateConfig(input) {
   if (!validTimezone(config.profile.timezone)) add("profile.timezone", "must be a valid IANA timezone");
   if (!UI_LANGUAGES.includes(config.profile.language)) add("profile.language", `must be one of ${UI_LANGUAGES.join(", ")}`);
   if (config.profile.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config.profile.email)) add("profile.email", "must be a valid email address");
+  if (typeof config.profile.role !== "string" || config.profile.role.length > 120) add("profile.role", "must be text of at most 120 characters");
+  if (typeof config.profile.workContext !== "string" || config.profile.workContext.length > 600) add("profile.workContext", "must be text of at most 600 characters");
+  if (config.profile.aliases != null && (typeof config.profile.aliases !== "string" || config.profile.aliases.length > 200)) add("profile.aliases", "must be text of at most 200 characters");
+  if (config.profile.glossary != null && (typeof config.profile.glossary !== "string" || config.profile.glossary.length > 1000)) add("profile.glossary", "must be text of at most 1000 characters");
   if (!AI_PRESET_IDS.includes(config.ai.preset)) add("ai.preset", `must be one of ${AI_PRESET_IDS.join(", ")}`);
   if (!Array.isArray(config.ai.providerPriority) || config.ai.providerPriority.some((item) => !["glm", "anthropic", "openai", "gemini"].includes(item))) add("ai.providerPriority", "contains an unsupported provider");
   if (!Array.isArray(config.transcription.providerPriority) || config.transcription.providerPriority.some((item) => !STT_PROVIDERS.includes(item))) add("transcription.providerPriority", "contains an unsupported provider");
@@ -184,6 +198,8 @@ function validateConfig(input) {
   for (const device of ["g2", "iphone"]) {
     if (typeof config.devices?.[device]?.enabled !== "boolean") add(`devices.${device}.enabled`, "must be a boolean");
   }
+  // Installation edition (tools/edition.js). Absent means "full".
+  if (config.features?.edition != null && !["full", "meetings"].includes(config.features.edition)) add("features.edition", "must be \"full\" or \"meetings\"");
   for (const [path, value, protocols] of [
     ["integrations.notebooklm.bridgeUrl", config.integrations.notebooklm.bridgeUrl, ["http:", "https:"]],
     ["devices.g2.relayUrl", config.devices.g2.relayUrl, ["https:", "wss:"]],
@@ -215,6 +231,10 @@ const PUBLIC_SCHEMA = Object.freeze({
       { key: "profile.timezone", label: "Timezone", type: "timezone", change: "live" },
       { key: "profile.language", label: "Language", type: "select", options: UI_LANGUAGES, change: "live" },
       { key: "profile.workoutProfile", label: "Workout profile", type: "text", change: "live" },
+      { key: "profile.role", label: "Your role (optional, tailors the meeting and interview copilot)", type: "text", change: "live" },
+      { key: "profile.workContext", label: "Work context (optional, one or two lines the copilot may assume)", type: "text", change: "live" },
+      { key: "profile.aliases", label: "What colleagues call you in meetings (comma-separated; separates your actions from others')", type: "text", change: "live" },
+      { key: "profile.glossary", label: "Glossary: product names and acronyms used at work (comma-separated)", type: "text", change: "live" },
       { key: "ai.preset", label: "AI profile", type: "select", options: AI_PRESET_IDS.map((id) => ({ value: id, label: AI_PRESETS[id].label })), change: "reconnect_required" },
     ] },
     { id: "storage", label: "Storage", fields: [

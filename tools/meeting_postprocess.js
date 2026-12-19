@@ -5,6 +5,7 @@ const { syncActionFileToTodoist } = require("./todoist_manager");
 const { loadDefaultMeetings } = require("./calendar_manager");
 const { generateText, getApiKey } = require("./knowledge_vault");
 const transcriptHygiene = require("./transcript_hygiene");
+const userPersona = require("./user_persona");
 
 const PROCESSING_PLACEHOLDER = "⏳ Resumo sendo processado pela IA... reabra a nota em alguns segundos.";
 
@@ -24,14 +25,55 @@ function withSummaryTimeout(promise, ms) {
 // request. Reusing one response avoids paying for a separate title call.
 // Haiku is the primary model, with the existing low-cost OpenAI/Gemini models
 // as fallbacks. Returns null when no LLM key is configured or the call fails.
-async function generateAiSummary(sourceText) {
+/**
+ * What the summariser may know besides the transcript: who the user is, the
+ * spelling of their work vocabulary, and the calendar event the recording
+ * belongs to. Each line is only present when the data exists — nothing is
+ * invented for a fresh install.
+ */
+function summaryContextLines(persona, calendarEvent) {
+  const lines = [];
+  if (persona.names?.length) {
+    // The transcript has no speaker labels: a first-person "I will create a
+    // task" was attributed to the user when someone else said it, while the
+    // user's real commitment ("Felipe, let's catch up tomorrow") was dropped.
+    lines.push(`O usuário (dono destas notas) é chamado na reunião de: ${persona.names.join(", ")}. A transcrição NÃO identifica quem fala: uma frase em primeira pessoa ("I will...", "vou...") NÃO é do usuário por padrão. Marque mine=true SOMENTE quando um desses nomes aparece ligado à ação (ex.: "Felipe, can you...", "Felipe will...", ou uma pergunta dirigida a ele que ele aceita); nesse caso owner = o nome dele. Em dúvida, mine=false e owner vazio.`);
+    lines.push("Liste as ações de TODOS os participantes, não só as do usuário (mine=false para as dos outros): ele acompanha o que cada um ficou de fazer.");
+  }
+  if (persona.glossary?.length) {
+    lines.push(`Glossário (grafia correta; a transcrição automática costuma errar estes termos foneticamente, ex. "if Xbox" por "Atlas"): ${persona.glossary.join(", ")}.`);
+  }
+  if (calendarEvent && !/^(busy|tentative|free)$/i.test(String(calendarEvent.title || "").trim())) {
+    const agenda = String(calendarEvent.summary || "").replace(/\s+/g, " ").trim().slice(0, 500);
+    lines.push(`Evento da agenda: "${calendarEvent.title}" (${calendarEvent.start_time}–${calendarEvent.end_time})${agenda ? `. Descrição: ${agenda}` : ""}.`);
+  }
+  return lines;
+}
+
+/** "OLM308", "olm 308", "OLM-308" -> "OLM-308"; anything else -> "". */
+function normalizeTicketKey(value) {
+  // Lazy prefix: "IR83" is IR-83, not IR8-3.
+  const match = String(value || "").trim().match(/^([A-Za-z][A-Za-z0-9]{1,9}?)[\s_-]?(\d{1,6})$/);
+  return match ? `${match[1].toUpperCase()}-${match[2]}` : "";
+}
+
+async function generateAiSummary(sourceText, context = {}) {
   const clean = usefulMeetingText(sourceText);
   if (!clean) return null;
   if (!getApiKey("glm") && !getApiKey("anthropic") && !getApiKey("openai") && !getApiKey("gemini")) {
     return null; // no engine available; caller uses the regex fallback
   }
+  // The persona comes from the user's own settings (profile.role); a fresh
+  // install has none and gets a neutral note-taker. See user_persona.js.
+  const persona = context.persona || userPersona.readProfile();
+  const contextLines = summaryContextLines(persona, context.calendarEvent);
   const system =
-    "Você é um assistente de Business Analyst. A partir da transcrição de uma reunião, " +
+    `Você é um assistente que resume reuniões${userPersona.roleSuffixPt(persona)}.${userPersona.contextSentencePt(persona)} ` +
+    (contextLines.length ? `${contextLines.join(" ")} ` : "") +
+    "Cubra TODOS os assuntos discutidos, não só o primeiro: numa daily ou status, cada pessoa e cada ticket. " +
+    "Ignore conversas paralelas sem relação com a reunião (ex.: fala pessoal ao fundo ou depois do fim, em outro idioma). " +
+    "Identificadores de ticket falados ou escritos como \"OLM308\", \"OLM 308\" ou \"IR 83\" devem sair normalizados com hífen: OLM-308, IR-83. " +
+    "A partir da transcrição de uma reunião, " +
     "responda APENAS com um objeto JSON válido (sem markdown, sem cercas de código) no formato: " +
     // Reasoning before writing. Asking for eleven fields cold produces a
     // shallow recap of whatever was said first; making the model state the
@@ -41,8 +83,11 @@ async function generateAiSummary(sourceText) {
     '{"_reasoning":"<PREENCHA ESTE CAMPO PRIMEIRO, antes de escrever os demais: em 2 a 4 frases, identifique (a) qual era o objetivo ou assunto central, (b) o que efetivamente mudou ou foi decidido, (c) o que ficou em aberto. Se a transcrição estiver incompleta ou for pouco conclusiva, diga isso aqui>",' +
     '"title":"<frase curta e informativa em português, entre 8 e 16 palavras, nomeando o ASSUNTO e o RESULTADO; não use nomes de participantes nem títulos genéricos como Reunião, Sync ou Busy>",' +
     '"summary":"<resumo fiel de 3 a 6 frases em português. Comece pelo assunto e pelo resultado, não pela ordem cronológica da fala. Cubra a reunião INTEIRA, incluindo o final. Seja concreto: prefira o que foi decidido, medido ou combinado a descrever que houve uma discussão. Não repita o título>",' +
+    '"meeting_type":"<um de: daily, refinamento, planejamento, demo, incidente, 1:1, alinhamento, outro>",' +
+    '"topics":[{"title":"<assunto curto>","ticket":"<id do ticket normalizado ou vazio>","summary":"<1 a 2 frases: estado atual e o que ficou combinado>"}],' +
+    '"people_updates":[{"person":"<nome>","update":"<o que a pessoa reportou: feito, fazendo, bloqueio>"}],' +
     '"decisions":["<cada decisão concreta tomada; [] se não houver>"],' +
-    '"action_items":[{"title":"<ação>","owner":"<responsável ou vazio>","due":"<prazo mencionado ou vazio>"}],' +
+    '"action_items":[{"title":"<ação começando por verbo, compreensível fora da reunião>","owner":"<responsável ou vazio>","due":"<prazo mencionado ou vazio>","mine":<true|false>,"ticket":"<id do ticket ou vazio>"}],' +
     '"risks":["<riscos, blockers ou dependências mencionados; [] se não houver>"],' +
     '"open_questions":["<perguntas que ficaram sem resposta; [] se não houver>"],' +
     '"business_requirements":["<requisitos de negócio mencionados; [] se não houver>"],' +
@@ -50,6 +95,7 @@ async function generateAiSummary(sourceText) {
     '"next_steps":["<próximos passos combinados; [] se não houver>"],' +
     '"scope_changes":["<mudanças de escopo ou impacto em processos/stakeholders; [] se não houver>"],' +
     '"followup_email":"<curto rascunho de follow-up em inglês corporativo claro (saudação, bullets de decisões/ações, fechamento); vazio se a reunião não render follow-up>"}. ' +
+    "people_updates só para daily/status; [] nos outros tipos. topics: um item por assunto distinto, na ordem em que apareceram. " +
     "Não invente nada que não esteja na transcrição. Se a transcrição for muito curta ou " +
     "vazia de conteúdo, resuma o que houver honestamente e use listas vazias.";
   const user = `Transcrição da reunião:\n${transcriptForSummary(clean)}`;
@@ -58,13 +104,18 @@ async function generateAiSummary(sourceText) {
     raw = await withSummaryTimeout(
       generateText(system, user, {
         // Raised alongside the _reasoning field so working out the arc of the
-        // meeting does not eat the budget the actual output needs.
-        maxTokens: 1800,
+        // meeting does not eat the budget the actual output needs; raised again
+        // for topics and people_updates, which a 10-person daily fills fast.
+        maxTokens: 3000,
         temperature: 0.3,
-        // A meeting title does not need an expensive reasoning model. Keep the
-        // established cheap path: Haiku -> OpenAI mini -> Gemini Flash.
+        // Not a reasoning model (GLM is too slow here): Haiku -> OpenAI mini ->
+        // Gemini Flash. Haiku had been skipped, so every summary ran on the
+        // fallbacks — and on the ExampleCompany network api.openai.com and the Gemini
+        // host do not even resolve. Haiku also follows the attribution rules
+        // (who owns an action) far better. G2_MEETING_SUMMARY_SKIP_ANTHROPIC=1
+        // restores the old path.
         skipGlm: true,
-        skipAnthropic: true,
+        skipAnthropic: process.env.G2_MEETING_SUMMARY_SKIP_ANTHROPIC === "1",
         retries: 1,
       }),
       Number(process.env.G2_MEETING_SUMMARY_TIMEOUT_MS || 60000),
@@ -88,15 +139,38 @@ async function generateAiSummary(sourceText) {
             title: String(item?.title || "").trim(),
             owner: String(item?.owner || "").trim(),
             due: String(item?.due || "").trim(),
+            // Absent (older prompt, or a model that ignored it) stays undefined,
+            // so the caller can tell "not mine" from "not said".
+            mine: typeof item?.mine === "boolean" ? item.mine : undefined,
+            ticket: normalizeTicketKey(item?.ticket),
           }))
           .filter((item) => item.title)
           .slice(0, 15)
+      : [];
+    const topics = Array.isArray(parsed.topics)
+      ? parsed.topics
+          .map((item) => ({
+            title: String(item?.title || "").trim(),
+            ticket: normalizeTicketKey(item?.ticket),
+            summary: String(item?.summary || "").trim(),
+          }))
+          .filter((item) => item.title || item.summary)
+          .slice(0, 20)
+      : [];
+    const peopleUpdates = Array.isArray(parsed.people_updates)
+      ? parsed.people_updates
+          .map((item) => ({ person: String(item?.person || "").trim(), update: String(item?.update || "").trim() }))
+          .filter((item) => item.person && item.update)
+          .slice(0, 20)
       : [];
     const title = normalizeGeneratedMeetingTitle(parsed.title)
       || await generateAiMeetingTitle(clean);
     return {
       title,
       summary,
+      meetingType: String(parsed.meeting_type || "").trim().toLowerCase().slice(0, 30),
+      topics,
+      peopleUpdates,
       decisions: list(parsed.decisions),
       actionItems,
       risks: list(parsed.risks),
@@ -477,7 +551,8 @@ function qualityMarkdown(quality, sourceKind) {
   ].join("\n");
 }
 
-function extractExplicitActions(text) {
+function extractExplicitActions(text, options = {}) {
+  const spokenPattern = options.spokenPattern !== false;
   const lines = String(text || "").split(/\r?\n|(?<=[.!?])\s+/);
   const actions = [];
   for (const raw of lines) {
@@ -485,7 +560,7 @@ function extractExplicitActions(text) {
     if (!line) continue;
     const explicit = line.match(/^(?:action|acao|ação|todo|tarefa|next step|follow[- ]?up)\s*[:\-]\s*(.+)$/i);
     const assigned = line.match(/^(?:owner|responsavel|responsável)\s+([^:]+)\s*[:\-]\s*(.+)$/i);
-    const mustDo = line.match(/^(.{2,40}?)\s+(?:will|vai|deve|precisa)\s+(.{8,180})$/i);
+    const mustDo = spokenPattern ? line.match(/^(.{2,40}?)\s+(?:will|vai|deve|precisa)\s+(.{8,180})$/i) : null;
     let title = null;
     let owner = "";
     if (explicit) {
@@ -586,15 +661,101 @@ function matchCalendarEventForMeeting(metadata, options = {}) {
     })
     .filter(Boolean)
     .filter((item) => item.delta <= tolerance)
-    .sort((a, b) => a.delta - b.delta || b.score - a.score);
+    // An availability block ("Busy") says nothing about the meeting, so it
+    // counts as PLACEHOLDER_PENALTY_MINUTES further away than it is. A daily
+    // that overran (09:45, recording from 09:57) was being filed under the
+    // "Busy" that starts at 10:00; a named event 19 min off still loses to a
+    // Busy block that starts exactly on time.
+    .sort((a, b) => effectiveDelta(a) - effectiveDelta(b) || b.score - a.score);
   return candidates[0]?.meeting || null;
 }
 
+const PLACEHOLDER_PENALTY_MINUTES = 15;
+
+function effectiveDelta(candidate) {
+  return candidate.delta + isPlaceholderEventTitle(candidate.meeting.title) * PLACEHOLDER_PENALTY_MINUTES;
+}
+
+const PLACEHOLDER_EVENT_TITLES = new Set(["busy", "tentative", "free", "out of office", "working elsewhere", ""]);
+
+function isPlaceholderEventTitle(title) {
+  return PLACEHOLDER_EVENT_TITLES.has(normalizedTitle(title)) ? 1 : 0;
+}
+
+const WAITING_TAG = "aguardando";
+
+/**
+ * Whether an extracted action belongs to the user. Without known names (a
+ * fresh install) everything is the user's, as before. With names, the model's
+ * own `mine` flag wins; for items without it (the regex fallback) the owner is
+ * compared with the user's names, and an ownerless item stays the user's.
+ */
+function actionIsMine(candidate, names = []) {
+  if (!names.length) return true;
+  const owner = normalizedTitle(candidate.owner);
+  // "Follow-up com Felipe e Badu" with no owner: a conversation the user is in
+  // is the user's to make happen, even when the model hedged with mine=false.
+  if (!owner) {
+    const title = ` ${normalizedTitle(candidate.title)} `;
+    if (names.some((name) => { const key = normalizedTitle(name); return key && new RegExp(` (com|with) ${key} `).test(title); })) return true;
+  }
+  // A named owner decides, whatever the model's flag says: "Maria" with
+  // mine=true must not land in the user's Todoist. Every word of the owner has
+  // to be one of the user's names, so "Felipe" and "Primary User" match but
+  // "Felipe Almeida" (a different person) does not.
+  if (owner) {
+    const userWords = new Set(names.flatMap((name) => normalizedTitle(name).split(" ")).filter(Boolean));
+    return owner.split(" ").every((word) => userWords.has(word));
+  }
+  if (typeof candidate.mine === "boolean") return candidate.mine;
+  return true;
+}
+
+function jiraBaseUrl(options = {}) {
+  if (options.jiraBaseUrl !== undefined) return String(options.jiraBaseUrl || "").replace(/\/+$/, "");
+  try {
+    return String(require("./config/config_service").getDefaultConfigService().get("integrations.businessWorkspace.jiraBaseUrl", "") || "").replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
+}
+
+function ticketLink(key, base) {
+  return base ? `[${key}](${base}/browse/${key})` : `\`${key}\``;
+}
+
+// Sections the provider writes that are reference material, not reading:
+// they go below everything else, transcript first.
+const TRAILING_SECTIONS = [
+  (heading) => headingMatches(heading, "Transcrição original"),
+  (heading) => normalizeHeading(heading).startsWith("diagnostico da captura"),
+];
+
+/**
+ * Put the Even Brain block right under the note's title and move the raw
+ * transcript and the capture diagnostics to the end. The note used to open
+ * with twelve minutes of transcript and keep the summary at the very bottom.
+ * Sections are moved whole and never edited, and every reader in the codebase
+ * finds sections by heading, not by position.
+ */
 function replacePostprocessBlock(content, block) {
   const wrapped = `${START}\n${block.trim()}\n${END}`;
-  const re = new RegExp(`${START}[\\s\\S]*?${END}`);
-  if (re.test(content)) return content.replace(re, wrapped);
-  return `${content.trimEnd()}\n\n${wrapped}\n`;
+  // Global: a note left with two blocks by an interrupted run keeps neither.
+  const re = new RegExp(`\\n*${START}[\\s\\S]*?${END}\\n*`, "g");
+  const rest = String(content || "").replace(re, "\n\n");
+  // Split off the frontmatter so its lines are never mistaken for headings.
+  const fm = rest.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/);
+  const frontmatter = fm ? fm[0] : "";
+  const body = rest.slice(frontmatter.length);
+  const firstSection = body.search(/^##\s+/m);
+  const preamble = firstSection >= 0 ? body.slice(0, firstSection) : body;
+  const sectionText = firstSection >= 0 ? body.slice(firstSection) : "";
+  const sections = sectionText ? sectionText.split(/\r?\n(?=##\s+)/) : [];
+  const headingOf = (section) => (section.match(/^##\s+(.+?)\s*$/m) || [])[1] || "";
+  const trailing = TRAILING_SECTIONS.map((match) => sections.filter((section) => match(headingOf(section))));
+  const leading = sections.filter((section) => !TRAILING_SECTIONS.some((match) => match(headingOf(section))));
+  const parts = [preamble.trim(), wrapped, ...leading.map((s) => s.trim()), ...trailing.flat().map((s) => s.trim())].filter(Boolean);
+  return `${frontmatter}${frontmatter && !frontmatter.endsWith("\n") ? "\n" : ""}${frontmatter ? "\n" : ""}${parts.join("\n\n")}\n`;
 }
 
 function updateMeetingFrontmatter(file, patch) {
@@ -718,9 +879,12 @@ async function processMeetingFile(file, options = {}) {
   // deterministic first-sentences summary + regex decisions when unavailable.
   // options.skipAi forces the deterministic path (used by unit tests so they
   // never hit the network).
+  // Matched before the summary so the event's title and agenda can steer it.
+  const calendarEvent = matchCalendarEventForMeeting(metadata, options);
+  const persona = options.persona || userPersona.readProfile();
   const ai = options.aiResult !== undefined
     ? options.aiResult
-    : (options.skipAi ? null : await generateAiSummary(sourceText));
+    : (options.skipAi ? null : await generateAiSummary(sourceText, { persona, calendarEvent }));
   const generatedTitle = normalizeGeneratedMeetingTitle(ai?.title);
 
   // Name the file after the meeting, before anything records its path.
@@ -745,20 +909,24 @@ async function processMeetingFile(file, options = {}) {
     : extractDecisions(sourceText);
   // Merge AI-extracted action items (title/owner/due) with the regex pass,
   // deduplicated by normalized title. AI items come first (richer metadata).
+  // The "X will <verb> ..." pattern is only a fallback for when the AI did not
+  // extract actions: on spoken transcripts it cuts mid-sentence and produced
+  // tasks like "create a task." and "be QTZ check." next to good AI ones.
+  const aiExtractedActions = Array.isArray(ai?.actionItems);
   const actionCandidates = [];
   const seenActionTitles = new Set();
-  for (const item of [...(ai?.actionItems || []), ...extractExplicitActions(sourceText)]) {
+  for (const item of [...(ai?.actionItems || []), ...extractExplicitActions(sourceText, { spokenPattern: !aiExtractedActions })]) {
     const key = normalizedTitle(item.title);
     if (!key || seenActionTitles.has(key)) continue;
     seenActionTitles.add(key);
     actionCandidates.push(item);
   }
-  const calendarEvent = matchCalendarEventForMeeting(metadata, options);
   const googleCalendarEventId = metadata.google_calendar_event_id || calendarEvent?.google_calendar_event_id || "";
   const meetingRel = path.relative(root, absolute).replace(/\\/g, "/");
   const createdActions = [];
 
   for (const candidate of actionCandidates) {
+    const mine = actionIsMine(candidate, persona.names || []);
     const action = createAction({
       title: candidate.title,
       owner: candidate.owner,
@@ -767,21 +935,37 @@ async function processMeetingFile(file, options = {}) {
       source: "meeting",
       source_meeting: meetingRel,
       google_calendar_event_id: googleCalendarEventId,
-      tags: ["meeting", "todoist"],
+      jira_key: candidate.ticket || "",
+      // Someone else's commitment is tracked ("aguardando") but never becomes
+      // a task in the user's own Todoist.
+      tags: mine ? ["meeting", "todoist"] : ["meeting", WAITING_TAG],
       notes: [
         `Origem: [[${path.basename(absolute, ".md")}]]`,
         candidate.owner ? `Responsavel inferido: ${candidate.owner}` : "",
+        mine ? "" : "Aguardando outra pessoa: nao vai para o Todoist.",
         "",
         candidate.title,
       ].filter(Boolean).join("\n"),
     }, { root });
-    const todoist = await syncActionFileToTodoist(action.file, { ...options, root }).catch((error) => ({
-      synced: false,
-      reason: error.code || "error",
-      error: error.message,
-    }));
-    createdActions.push({ ...action, todoist });
+    const todoist = mine
+      ? await syncActionFileToTodoist(action.file, { ...options, root }).catch((error) => ({
+        synced: false,
+        reason: error.code || "error",
+        error: error.message,
+      }))
+      : { synced: false, reason: "waiting_on_others" };
+    createdActions.push({ ...action, mine, todoist });
   }
+  const jiraBase = jiraBaseUrl(options);
+  const actionLine = (action) => {
+    const rel = action.relativePath || path.relative(root, action.file).replace(/\\/g, "/");
+    const todoist = !action.mine ? "" : action.todoist?.synced ? ` Todoist: ${action.todoist.task?.id || action.metadata.todoist_task_id}.` : " Todoist: pendente.";
+    const ownerDue = [action.metadata.owner, action.metadata.due].filter(Boolean).join(", ");
+    const ticket = action.metadata.jira_key ? ` ${ticketLink(action.metadata.jira_key, jiraBase)}` : "";
+    return `- [[${rel.replace(/\.md$/, "")}]] - ${action.metadata.title}${ownerDue ? ` (${ownerDue})` : ""}.${ticket}${todoist}`;
+  };
+  const myActions = createdActions.filter((action) => action.mine);
+  const othersActions = createdActions.filter((action) => !action.mine);
 
   const block = [
     "## Even Brain",
@@ -800,31 +984,41 @@ async function processMeetingFile(file, options = {}) {
       ].join("\n")
       : summary,
     "",
-    "### Qualidade da Transcricao",
+    [
+      ai?.meetingType ? `**Tipo:** ${ai.meetingType}` : "",
+      calendarEvent && !isPlaceholderEventTitle(calendarEvent.title) ? `**Agenda:** ${calendarEvent.start_time}–${calendarEvent.end_time} ${calendarEvent.title}` : "",
+    ].filter(Boolean).join(" · "),
     "",
-    qualityMarkdown(quality, source.source),
+    // The provider's "actions" reader takes the first ### heading containing
+    // "acoes", so both lists stay under this one heading.
+    "### Acoes Extraidas",
     "",
-    "### Evento",
-    "",
-    calendarEvent
-      ? `- ${calendarEvent.start_time} - ${calendarEvent.end_time}: ${calendarEvent.title}${calendarEvent.html_link ? ` (${calendarEvent.html_link})` : ""}`
-      : "- Nenhum evento de calendario vinculado automaticamente.",
+    createdActions.length
+      ? [
+        "**Minhas:**",
+        myActions.length ? myActions.map(actionLine).join("\n") : "- Nenhuma acao sua nesta reuniao.",
+        "",
+        "**Aguardando outros:**",
+        othersActions.length ? othersActions.map(actionLine).join("\n") : "- Ninguem mais assumiu acoes.",
+      ].join("\n")
+      : "- Nenhuma acao explicita detectada.",
     "",
     "### Decisoes",
     "",
     decisions.length ? decisions.map((item) => `- ${item}`).join("\n") : "- Nenhuma decisao explicita detectada.",
     "",
-    "### Acoes Extraidas",
-    "",
-    createdActions.length
-      ? createdActions.map((action) => {
-        const rel = action.relativePath || path.relative(root, action.file).replace(/\\/g, "/");
-        const todoist = action.todoist?.synced ? ` Todoist: ${action.todoist.task?.id || action.metadata.todoist_task_id}.` : " Todoist: pendente.";
-        const ownerDue = [action.metadata.owner, action.metadata.due].filter(Boolean).join(", ");
-        return `- [[${rel.replace(/\.md$/, "")}]] - ${action.metadata.title}${ownerDue ? ` (${ownerDue})` : ""}.${todoist}`;
-      }).join("\n")
-      : "- Nenhuma acao explicita detectada.",
-    "",
+    ...(ai?.topics?.length ? [
+      "### Por Assunto",
+      "",
+      ai.topics.map((topic) => `- **${topic.ticket ? `${ticketLink(topic.ticket, jiraBase)} ` : ""}${topic.title}**${topic.summary ? ` — ${topic.summary}` : ""}`).join("\n"),
+      "",
+    ] : []),
+    ...(ai?.peopleUpdates?.length ? [
+      "### Atualizacoes por Pessoa",
+      "",
+      ai.peopleUpdates.map((item) => `- **${item.person}:** ${item.update}`).join("\n"),
+      "",
+    ] : []),
     "### Riscos, Blockers e Dependencias",
     "",
     (ai?.risks?.length) ? ai.risks.map((item) => `- ${item}`).join("\n") : "- Nenhum risco ou blocker detectado.",
@@ -852,6 +1046,16 @@ async function processMeetingFile(file, options = {}) {
     "### Follow-up Email (draft)",
     "",
     ai?.followupEmail ? ["```", ai.followupEmail, "```"].join("\n") : "- Sem follow-up sugerido para esta reuniao.",
+    "",
+    "### Evento",
+    "",
+    calendarEvent
+      ? `- ${calendarEvent.start_time} - ${calendarEvent.end_time}: ${calendarEvent.title}${calendarEvent.html_link ? ` (${calendarEvent.html_link})` : ""}`
+      : "- Nenhum evento de calendario vinculado automaticamente.",
+    "",
+    "### Qualidade da Transcricao",
+    "",
+    qualityMarkdown(quality, source.source),
     "",
   ].join("\n");
 
@@ -883,6 +1087,10 @@ async function processMeetingFile(file, options = {}) {
     google_calendar_event_id: googleCalendarEventId,
     google_calendar_link: metadata.google_calendar_link || calendarEvent?.html_link || "",
     google_meet_link: metadata.google_meet_link || calendarEvent?.conference_link || "",
+    // The note's own title is AI-written and differs every time; the calendar
+    // title is what ties a meeting to the last one of its series (daily_brief).
+    calendar_event_title: metadata.calendar_event_title
+      || (calendarEvent && !isPlaceholderEventTitle(calendarEvent.title) ? String(calendarEvent.title || "").trim() : ""),
   });
   if (generatedTitle) applyGeneratedMeetingTitle(absolute, generatedTitle, { root });
 
@@ -982,6 +1190,11 @@ if (require.main === module) runCli(process.argv).catch((error) => {
 });
 
 module.exports = {
+  actionIsMine,
+  isPlaceholderEventTitle,
+  normalizeTicketKey,
+  replacePostprocessBlock,
+  summaryContextLines,
   applyGeneratedMeetingTitle,
   chooseMeetingSource,
   transcriptForSummary,
