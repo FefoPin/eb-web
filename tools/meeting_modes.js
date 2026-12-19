@@ -1,6 +1,6 @@
-// Meeting assistance modes. There are deliberately only three user-facing
-// choices: normal conversation, interview as the candidate, and interview as
-// the interviewer. `assistanceStrategy` is the dispatch contract used by the
+// Meeting assistance modes. Four user-facing choices: normal conversation,
+// interview as the candidate, interview as the interviewer, and Live Product
+// Case (stateful case practice). `assistanceStrategy` is the dispatch contract used by the
 // provider after a transcript final has already been committed.
 //
 // Cue types match the IRIS taxonomy:
@@ -60,6 +60,23 @@ const MODES = {
     persona:
       "O usuário conduz a entrevista. Use o CV, a vaga e as respostas do candidato " +
       "para sugerir a próxima pergunta ou um follow-up útil, sem inventar fatos.",
+  },
+  // A stateful product/finance case (tools/live_product_case.js). Unlike the
+  // modes above it does not answer the last question from prep notes: it keeps
+  // the case facts, corrections and constraints, recomputes the numbers
+  // deterministically, and defaults to practice. The generic cue engine stays
+  // silent so nothing competes with the case workspace.
+  live_product_case: {
+    id: "live_product_case",
+    label: "Live Product Case",
+    builtin: true,
+    chattiness: "low",
+    allowedCues: ["answer"],
+    assistanceStrategy: "live_product_case",
+    contextPerspective: "case",
+    persona:
+      "O usuário pratica ou revisa um caso de produto ao vivo. Mantenha o estado do caso " +
+      "(fatos, correções, restrições, cálculos) e não use exemplos de Job Search ou Job Radar.",
   },
 };
 

@@ -71,9 +71,59 @@ function sectionBullets(text, heading) {
     .filter((l) => l && !/^Nenhum candidato/i.test(l));
 }
 
+// Note format 2 hides "<!--t:ISO-->" at the start of each turn. It must never
+// reach a reader: on 2026-10-14 the phone and glasses showed it verbatim.
+const TIME_MARKER = /<!--t:[^>]*-->\s*/g;
+function stripTimeMarkers(value) {
+  return String(value || "").replace(TIME_MARKER, "").trim();
+}
+
 function firstUserQuestion(text) {
   const m = text.match(/\*\*Usuario:\*\*\s*(.+)/);
-  return m ? m[1].trim().slice(0, 240) : "";
+  return m ? stripTimeMarkers(m[1]).slice(0, 240) : "";
+}
+
+/**
+ * Narrow one conversation to what happened inside a summary's window.
+ *
+ * The list line, the actions and the decisions used to come from the WHOLE
+ * chat: "Breakfast Follow-up", continued on 2026-10-13, was listed under a
+ * question from 2026-07-03, and its July action items were shown as today's.
+ * Turns carry their time (note format 2); "[msg N]" bullets point at a turn.
+ * A note without times keeps its last two exchanges, like the digest does.
+ */
+const UNTIMED_TAIL_TURNS = 4;
+function scopeNoteToWindow(note, startMs, endMs) {
+  let body = typeof note.body === "string" ? note.body : "";
+  if (!body) {
+    try { body = fs.readFileSync(path.join(VAULT_ROOT, note.output_file), "utf8"); } catch { return note; }
+  }
+  const messages = digester.parseTranscript(body);
+  if (!messages.length) return note;
+  const timed = messages.some((m) => m.ts > 0);
+  const inside = new Set();
+  if (timed) {
+    messages.forEach((m, i) => { if (m.ts > 0 && m.ts >= startMs && m.ts <= endMs) inside.add(i); });
+    // An answer inside the window keeps the question it answers.
+    const first = inside.size ? Math.min(...inside) : -1;
+    if (first > 0 && messages[first].role !== "user" && messages[first - 1].role === "user") inside.add(first - 1);
+  } else {
+    for (let i = Math.max(0, messages.length - UNTIMED_TAIL_TURNS); i < messages.length; i += 1) inside.add(i);
+  }
+  if (!inside.size) return note;
+  const byTurn = (line) => {
+    const m = String(line).match(/^\[msg (\d+)\]\s*/);
+    return !m || inside.has(Number(m[1]) - 1);
+  };
+  const question = messages.find((m, i) => inside.has(i) && m.role === "user");
+  return {
+    ...note,
+    firstQuestion: question ? stripTimeMarkers(question.text).slice(0, 240) : note.firstQuestion,
+    actions: (note.actions || []).filter(byTurn),
+    decisions: (note.decisions || []).filter(byTurn),
+    window_turns: inside.size,
+    window_approximate: !timed,
+  };
 }
 
 // Convert an ISO timestamp to the YYYY-MM-DD calendar day in Europe/Paris.
@@ -222,7 +272,7 @@ function summarizeDay(dateStr, notes = loadCaptureNotes(), options = {}) {
   const dayEnd = parisDayEndMs(dateStr);
   const end = Math.min(Number.isNaN(dayEnd) ? nowMs : dayEnd, nowMs);
   const start = end - windowHours * 3600 * 1000;
-  const windowNotes = inWindow(notes, start, end);
+  const windowNotes = inWindow(notes, start, end).map((note) => scopeNoteToWindow(note, start, end));
   return {
     period: "day",
     date: dateStr,
@@ -246,7 +296,7 @@ function summarizeWeek(endDateStr, notes = loadCaptureNotes(), options = {}) {
   // week as starting a day late.
   const startDay = shiftDay(endDateStr, -(days - 1));
   const start = parisDayStartMs(startDay);
-  const windowNotes = inWindow(notes, start, end);
+  const windowNotes = inWindow(notes, start, end).map((note) => scopeNoteToWindow(note, start, end));
   return {
     period: "week",
     date: endDateStr,
@@ -269,10 +319,39 @@ function summarizeWeek(endDateStr, notes = loadCaptureNotes(), options = {}) {
  * an already-summarized conversation costs nothing. With useLlm:false it stays
  * fully offline (deterministic extraction).
  */
+// What every surface (note, EB-App, EB-Glasses) gets for one conversation.
+// `exchanges` is every question with its own answer (digest v2); `summary` is
+// what the whole conversation produced. asked/answered stay for older readers.
+function digestView(entry) {
+  const exchanges = Array.isArray(entry.exchanges)
+    ? entry.exchanges.filter((e) => e && (e.question || e.answer)).map((e) => ({ question: String(e.question || ""), answer: String(e.answer || "") }))
+    : [];
+  return {
+    asked: entry.asked || (exchanges[0] && exchanges[0].question) || "",
+    answered: entry.answered || entry.summary || "",
+    summary: entry.summary || entry.answered || "",
+    exchanges,
+    considerations: Array.isArray(entry.considerations) ? entry.considerations : [],
+    mode: entry.mode || "extractive",
+    version: Number(entry.version || 1),
+  };
+}
+
+// The summary's own window: a daily digest covers the last 36 h of each chat,
+// a weekly one the last 7 days — never the chat's whole history.
+function summaryWindow(summary) {
+  const from = Date.parse(summary && summary.from_iso);
+  if (!Number.isFinite(from)) return null;
+  const to = Date.parse(summary.to_iso);
+  const label = summary.period === "week" ? "os últimos 7 dias" : `as últimas ${summary.window_hours || DAY_WINDOW_HOURS} horas`;
+  return { from, to: Number.isFinite(to) ? to : Date.now(), label };
+}
+
 async function attachDigests(summary, options = {}) {
   const conversations = summary.projects.flatMap((p) => p.conversations);
   if (!conversations.length) return summary;
   const digests = await digester.buildDigests(conversations, {
+    window: options.window === undefined ? summaryWindow(summary) : options.window,
     useLlm: options.useLlm !== false,
     refresh: options.refresh === true,
     concurrency: options.concurrency || 3,
@@ -281,7 +360,7 @@ async function attachDigests(summary, options = {}) {
   });
   for (const c of conversations) {
     const d = digests.get(digester.cacheKey(c));
-    if (d) c.digest = { asked: d.asked, answered: d.answered, considerations: d.considerations || [], mode: d.mode };
+    if (d) c.digest = digestView(d);
   }
   summary.digest_modes = conversations.reduce((acc, c) => {
     const mode = (c.digest && c.digest.mode) || "none";
@@ -315,20 +394,30 @@ function attachCachedDigests(summary, options = {}) {
   const store = options.store || digester.loadStore(options.storeFile);
   let withDigest = 0;
   let llm = 0;
+  let stale = 0;
+  const window = options.window === undefined ? summaryWindow(summary) : options.window;
   for (const c of conversations) {
-    const entry = store.digests[digester.cacheKey(c)];
+    let key = digester.cacheKey(c);
+    let input = null;
+    if (window) {
+      try {
+        input = digester.digestInputFromNote(c, window);
+        key = digester.storeKey(c, input.signature);
+      } catch { /* fall back to the whole-chat entry */ }
+    }
+    const entry = store.digests[key];
+    // Still shown, but due a rebuild with the chat's earlier history.
+    if (entry && input && digester.lacksContext(entry, input)) stale += 1;
     // A conversation that grew since it was digested gets a new content_hash;
     // showing the old digest for it would be quietly wrong, so it counts as
-    // pending instead.
+    // pending instead. A window entry is keyed by exactly the turns it covers,
+    // so it is current by construction, the same rule buildDigest applies;
+    // judging it by the whole chat's hash left it "pending" forever, since a
+    // rebuild reuses it and never rewrites the hash.
     if (!entry) continue;
-    if (c.content_hash && entry.content_hash && entry.content_hash !== c.content_hash) continue;
+    if (!input && c.content_hash && entry.content_hash && entry.content_hash !== c.content_hash) continue;
     if (!entry.asked && !entry.answered) continue;
-    c.digest = {
-      asked: entry.asked || "",
-      answered: entry.answered || "",
-      considerations: Array.isArray(entry.considerations) ? entry.considerations : [],
-      mode: entry.mode || "extractive",
-    };
+    c.digest = digestView(entry);
     withDigest += 1;
     if (entry.mode === "llm") llm += 1;
   }
@@ -342,16 +431,27 @@ function attachCachedDigests(summary, options = {}) {
     withDigest,
     pending: conversations.length - withDigest,
     llm,
+    stale,
   };
   return summary;
 }
 
 // How many conversations in this summary still lack an LLM-grade digest.
-function pendingLlmDigests(summary, storeFile) {
+// A windowed summary is judged by its windowed entries: the whole-chat entry
+// says nothing about whether this stretch was digested.
+function pendingLlmDigests(summary, storeFile, options = {}) {
   const store = digester.loadStore(storeFile);
+  const window = options.window === undefined ? summaryWindow(summary) : options.window;
   return summary.projects
     .flatMap((p) => p.conversations)
     .filter((c) => {
+      if (window) {
+        try {
+          const input = digester.digestInputFromNote(c, window);
+          const entry = store.digests[digester.storeKey(c, input.signature)];
+          return !entry || entry.mode !== "llm" || digester.lacksContext(entry, input);
+        } catch { /* judge by the whole-chat entry */ }
+      }
       const entry = store.digests[digester.cacheKey(c)];
       return !entry || entry.mode !== "llm" || (c.content_hash && entry.content_hash !== c.content_hash);
     }).length;
@@ -365,13 +465,24 @@ function renderConversation(n) {
   const when = n.time ? `, ${n.time}` : "";
   const lines = [`- **${n.title}** _(${n.provider}, ${n.message_count} msgs${when})_ — [[${n.note_base}]]`];
   const digest = n.digest || {};
-  const asked = digest.asked || n.firstQuestion;
-  if (asked) lines.push(`    - Perguntei: ${asked}`);
-  if (digest.answered) lines.push(`    - Resposta: ${digest.answered}`);
+  const exchanges = Array.isArray(digest.exchanges) ? digest.exchanges : [];
+  if (exchanges.length) {
+    // Every question with its own answer — not only the first one.
+    if (digest.summary && exchanges.length > 1) lines.push(`    - Em resumo: ${digest.summary}`);
+    exchanges.forEach((e, index) => {
+      const label = exchanges.length > 1 ? ` ${index + 1}` : "";
+      if (e.question) lines.push(`    - Pergunta${label}: ${e.question}`);
+      if (e.answer) lines.push(`        - Resposta: ${e.answer}`);
+    });
+  } else {
+    const asked = digest.asked || n.firstQuestion;
+    if (asked) lines.push(`    - Perguntei: ${asked}`);
+    if (digest.answered) lines.push(`    - Resposta: ${digest.answered}`);
+  }
   const considerations = digest.considerations || [];
   if (considerations.length) {
     lines.push(`    - Considerações:`);
-    for (const c of considerations.slice(0, 4)) lines.push(`        - ${c}`);
+    for (const c of considerations) lines.push(`        - ${c}`);
   } else {
     for (const a of n.actions.slice(0, 2)) lines.push(`    - ▸ Ação: ${a}`);
     for (const d of n.decisions.slice(0, 2)) lines.push(`    - ✓ Decisão: ${d}`);
@@ -560,6 +671,27 @@ async function generateSummary(options = {}) {
   return { summary, note, archive };
 }
 
+/**
+ * Past days whose daily summary is missing or now undercounts.
+ *
+ * The 22:30 job does not run while the PC is off or asleep (15-19 Oct had no
+ * summary at all), and when the browser sweep fails the day is summarised
+ * before its conversations arrive (20 Oct was written as "0 conversas" and
+ * holds 5 today). Recounting is cheap — no LLM — so each run checks the last
+ * `lookbackDays` and only those days get regenerated.
+ */
+function daysNeedingCatchUp(index, notes, today, lookbackDays = 7) {
+  const endMs = Date.parse(`${today}T12:00:00Z`);
+  const days = [];
+  for (let i = 1; i <= lookbackDays; i += 1) {
+    const day = new Date(endMs - i * 24 * 3600 * 1000).toISOString().slice(0, 10);
+    const archived = index.days?.[day];
+    const total = summarizeDay(day, notes).total;
+    if (!archived ? total > 0 : total > Number(archived.total || 0)) days.push({ date: day, was: archived ? archived.total : null, now: total });
+  }
+  return days;
+}
+
 // ---------------------------------------------------------------------------
 // CLI.
 // ---------------------------------------------------------------------------
@@ -576,7 +708,19 @@ if (require.main === module) {
   const backfillIdx = args.indexOf("--backfill");
   const budgetMs = Number((args.find((a) => a.startsWith("--budget-ms=")) || "").split("=")[1]) || (weekly ? 240000 : 120000);
 
+  const catchUpIdx = args.indexOf("--catch-up");
+
   (async () => {
+    if (catchUpIdx >= 0) {
+      const lookback = Number(args[catchUpIdx + 1]) || 7;
+      const notes = loadCaptureNotes();
+      const pending = daysNeedingCatchUp(loadArchiveIndex(), notes, todayParis(), lookback);
+      for (const item of pending) {
+        await generateSummary({ period: "day", date: item.date, notes, useLlm, budgetMs });
+      }
+      console.log(JSON.stringify({ caught_up: pending }, null, 2));
+      return;
+    }
     if (backfillIdx >= 0) {
       // Archive the last N days so the calendar has history from day one.
       const count = Number(args[backfillIdx + 1]) || 30;
@@ -711,6 +855,10 @@ function summaryFreshness(options = {}) {
 }
 
 module.exports = {
+  daysNeedingCatchUp,
+  scopeNoteToWindow,
+  stripTimeMarkers,
+  firstUserQuestion,
   SUMMARY_DIR,
   HISTORY_DIR,
   HISTORY_INDEX,

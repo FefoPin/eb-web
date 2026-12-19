@@ -24,7 +24,7 @@
   const GUIDES = {
     "ai.gemini.api_key": {
       free: "free", recommended: true, url: "https://aistudio.google.com/apikey",
-      purpose: ["IA do Copilot, resumos das reuniões, tradução e respostas da Pesquisa.", "AI for the Copilot, meeting sumexamples, translation and Search answers.", "IA du Copilot, résumés de réunion, traduction et réponses de la Recherche."],
+      purpose: ["IA do Copilot, resumos das reuniões, tradução e respostas da Pesquisa.", "AI for the Copilot, meeting summaries, translation and Search answers.", "IA du Copilot, résumés de réunion, traduction et réponses de la Recherche."],
       freeText: ["Grátis, sem cartão: faixa gratuita do Google AI Studio com os modelos Flash/Flash-Lite (limites por minuto e por dia). No plano grátis o Google pode usar o conteúdo para melhorar produtos — use conversas fictícias no primeiro teste.", "Free, no card: Google AI Studio free tier with the Flash/Flash-Lite models (per-minute and per-day limits). On the free tier Google may use content to improve its products — test with made-up conversations first.", "Gratuit, sans carte : palier gratuit de Google AI Studio avec les modèles Flash/Flash-Lite (limites par minute et par jour). Google peut utiliser le contenu gratuit pour améliorer ses produits — testez d’abord avec des conversations fictives."],
       how: ["Entre com sua conta Google em aistudio.google.com → “Get API key” → “Create API key”. Copie e cole aqui.", "Sign in at aistudio.google.com → “Get API key” → “Create API key”. Copy and paste it here.", "Connectez-vous sur aistudio.google.com → « Get API key » → « Create API key ». Copiez-la ici."],
     },
@@ -48,7 +48,7 @@
     },
     "ai.openai.api_key": {
       free: "paid", url: "https://platform.openai.com/api-keys",
-      purpose: ["IA (respostas, resumos, tradução) e transcrição de reserva. Opcional se você já tem o Gemini.", "AI (answers, sumexamples, translation) and backup transcription. Optional if you already have Gemini.", "IA (réponses, résumés, traduction) et transcription de secours. Facultatif si vous avez Gemini."],
+      purpose: ["IA (respostas, resumos, tradução) e transcrição de reserva. Opcional se você já tem o Gemini.", "AI (answers, summaries, translation) and backup transcription. Optional if you already have Gemini.", "IA (réponses, résumés, traduction) et transcription de secours. Facultatif si vous avez Gemini."],
       freeText: ["Pago: créditos pré-pagos. A assinatura do ChatGPT não inclui API.", "Paid: prepaid credits. A ChatGPT subscription does not include the API.", "Payant : crédits prépayés. L’abonnement ChatGPT n’inclut pas l’API."],
       how: ["platform.openai.com → Billing (adicione créditos) → API keys → “Create new secret key”.", "platform.openai.com → Billing (add credits) → API keys → “Create new secret key”.", "platform.openai.com → Billing (ajoutez des crédits) → API keys → « Create new secret key »."],
     },
@@ -69,6 +69,12 @@
       purpose: ["Sincroniza as ações das reuniões com o seu Todoist. Opcional.", "Syncs meeting actions with your Todoist. Optional.", "Synchronise les actions des réunions avec votre Todoist. Facultatif."],
       freeText: ["Grátis: o plano Free do Todoist tem o token de API.", "Free: Todoist’s Free plan includes the API token.", "Gratuit : le plan Free de Todoist inclut le jeton d’API."],
       how: ["Todoist → Configurações → Integrações → Desenvolvedor → copie o “API token”.", "Todoist → Settings → Integrations → Developer → copy the “API token”.", "Todoist → Paramètres → Intégrations → Développeur → copiez le « API token »."],
+    },
+    "integrations.notion.api_token": {
+      free: "free", url: "https://www.notion.so/profile/integrations",
+      purpose: ["Copia reuniões e ações para o seu Notion, para acompanhar pelo celular. Opcional.", "Mirrors meetings and actions into your Notion, to follow them on the phone. Optional.", "Copie réunions et actions dans votre Notion, pour les suivre sur le téléphone. Facultatif."],
+      freeText: ["Grátis: integrações internas existem no plano Free do Notion.", "Free: internal integrations exist on Notion’s Free plan.", "Gratuit : les intégrations internes existent dans le plan Free de Notion."],
+      how: ["Notion → Integrações → Nova integração (Interna) → copie o “Internal Integration Secret”. Depois, na página “Even Brain”, ⋯ → Conexões → adicione a integração.", "Notion → Integrations → New integration (Internal) → copy the “Internal Integration Secret”. Then on the “Even Brain” page, ⋯ → Connections → add the integration.", "Notion → Intégrations → Nouvelle intégration (Interne) → copiez le « Internal Integration Secret ». Puis, sur la page « Even Brain », ⋯ → Connexions → ajoutez l’intégration."],
     },
     "integrations.google.client_secret": {
       free: "free", url: "https://console.cloud.google.com/apis/credentials",
@@ -126,10 +132,12 @@
     intro: ["Com três chaves grátis o EB-Web já transcreve reuniões ao vivo e usa IA — ninguém precisa de cartão no primeiro teste:", "With three free keys EB-Web transcribes meetings live and uses AI — nobody needs a card for the first test:", "Avec trois clés gratuites, EB-Web transcrit en direct et utilise l’IA — pas besoin de carte pour le premier essai :"],
     steps: [
       ["transcription.deepgram.api_key", ["Deepgram — transcrição ao vivo (US$ 200 grátis)", "Deepgram — live transcription (US$200 free)", "Deepgram — transcription en direct (200 US$ offerts)"]],
-      ["ai.gemini.api_key", ["Gemini — IA do Copilot, resumos e tradução (grátis)", "Gemini — AI for Copilot, sumexamples and translation (free)", "Gemini — IA du Copilot, résumés et traduction (gratuit)"]],
+      ["ai.gemini.api_key", ["Gemini — IA do Copilot, resumos e tradução (grátis)", "Gemini — AI for Copilot, summaries and translation (free)", "Gemini — IA du Copilot, résumés et traduction (gratuit)"]],
       ["ai.groq.api_key", ["Groq — transcrição de reserva (grátis, opcional)", "Groq — backup transcription (free, optional)", "Groq — transcription de secours (gratuit, facultatif)"]],
     ],
-    after: ["Depois: salve as chaves, reinicie o EB-Web e faça uma conversa de teste de 2 minutos. Nenhuma outra chave é necessária.", "Then: save the keys, restart EB-Web and try a 2-minute test conversation. No other key is needed.", "Ensuite : enregistrez les clés, redémarrez EB-Web et faites un test de 2 minutes. Aucune autre clé n’est nécessaire."],
+    // A saved key is read on the next recording — no restart (the provider
+    // drops its 30 s key cache whenever a secret is saved).
+    after: ["Depois: salve as chaves e faça uma conversa de teste de 2 minutos — vale na próxima gravação, sem reiniciar. Nenhuma outra chave é necessária.", "Then: save the keys and try a 2-minute test conversation — they apply to the next recording, no restart. No other key is needed.", "Ensuite : enregistrez les clés et faites un test de 2 minutes — elles s’appliquent au prochain enregistrement, sans redémarrer. Aucune autre clé n’est nécessaire."],
     checked: ["Condições verificadas em", "Terms checked on", "Conditions vérifiées le"],
   };
 
@@ -168,5 +176,21 @@
     return { purpose: pick(lang, LABELS.purpose), free: pick(lang, LABELS.free), how: pick(lang, LABELS.how), create: pick(lang, LABELS.create), recommended: pick(lang, LABELS.recommended) };
   }
 
-  return { GUIDES, FREE_CHECKED_ON, guideFor, startFree, labels };
+  // What the meeting assistant still lacks. Transcription runs on any live
+  // engine (Soniox, Deepgram) or a chunked one (Groq, OpenAI Whisper); tips and
+  // sumexamples run on any AI key, Groq included (it is generateText's last
+  // resort). `secrets` is /v1/config/public's `secrets` — status only, no values.
+  const STARTER_NEEDS = Object.freeze({
+    transcription: Object.freeze(["transcription.soniox.api_key", "transcription.deepgram.api_key", "ai.groq.api_key", "ai.openai.api_key"]),
+    ai: Object.freeze(["ai.gemini.api_key", "ai.openai.api_key", "ai.anthropic.api_key", "ai.glm.api_key", "ai.groq.api_key"]),
+  });
+  function missingStarterKeys(secrets) {
+    const configured = new Set((Array.isArray(secrets) ? secrets : []).filter((s) => s && s.configured).map((s) => s.id));
+    const lacks = (ids) => !ids.some((id) => configured.has(id));
+    const result = { transcription: lacks(STARTER_NEEDS.transcription), ai: lacks(STARTER_NEEDS.ai) };
+    result.any = result.transcription || result.ai;
+    return result;
+  }
+
+  return { GUIDES, FREE_CHECKED_ON, guideFor, startFree, labels, missingStarterKeys, STARTER_NEEDS };
 }));

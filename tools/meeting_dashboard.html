@@ -14,6 +14,7 @@
     <script src="/v1/meeting/browser-audio.js"></script>
     <!-- Follows the language picked in the cockpit's top bar (pt / en / fr). -->
     <script src="/v1/meeting/i18n.js"></script>
+    <script src="/v1/configuration/secret-guides.js"></script>
     <script src="/v1/meeting/pipeline/view.js"></script>
     <script src="/v1/instance-badge.js" defer></script>
     <style>
@@ -197,6 +198,33 @@
         }
         .field select:focus, .field input:focus, .field textarea:focus { border-color: var(--primary); }
         .setup-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+
+        /* ---------- Start without paying (shown only while a key is missing) ---------- */
+        .start-free { padding: 12px 14px; border: 1px solid rgba(232, 184, 74, 0.35); }
+        .start-free-head { display: flex; align-items: flex-start; gap: 10px; }
+        .start-free-head h3 { font-size: 13.5px; font-weight: 700; }
+        .start-free-head p { font-size: 12px; color: var(--muted-foreground); margin-top: 3px; line-height: 1.45; }
+        .start-free-head .btn-ghost { margin-left: auto; flex: none; }
+        .start-free-missing { color: var(--warning); font-weight: 600; }
+        .start-free-steps { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 8px; margin-top: 10px; }
+        .start-free-step { background: var(--elevated); border-radius: var(--radius-sm); padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+        .start-free-step.done { opacity: 0.7; }
+        .start-free-step b { font-size: 12.5px; }
+        .start-free-step .free { font-size: 11.5px; color: var(--muted-foreground); line-height: 1.45; }
+        .start-free-step .how { font-size: 11.5px; color: var(--subtle-foreground); line-height: 1.45; }
+        .start-free-row { display: flex; gap: 6px; align-items: center; margin-top: auto; }
+        .start-free-row input {
+            flex: 1; min-width: 0; background: var(--panel); border: 1px solid var(--border-strong);
+            color: var(--foreground); border-radius: var(--radius-sm); padding: 6px 8px; font-size: 12px; outline: none;
+        }
+        .start-free-row input:focus { border-color: var(--primary); }
+        .start-free-step a.btn { text-decoration: none; align-self: flex-start; }
+        .start-free-ok { font-size: 12px; color: var(--primary); font-weight: 600; }
+        .start-free-foot { font-size: 11.5px; color: var(--subtle-foreground); margin-top: 8px; line-height: 1.45; }
+        .start-free-foot a { color: var(--muted-foreground); }
+        .start-free-notice { font-size: 12px; margin-top: 6px; }
+        .start-free-notice.err { color: var(--destructive); }
+        .start-free-notice.ok { color: var(--primary); }
         .setup-fields .span2 { grid-column: 1 / -1; }
 
         .switch { position: relative; display: inline-block; width: 34px; height: 19px; flex: none; }
@@ -208,6 +236,11 @@
         .translation-row { display: flex; align-items: center; gap: 10px; background: var(--elevated); border-radius: var(--radius-sm); padding: 8px 11px; }
 
         #prepNotesText { min-height: 96px; resize: vertical; line-height: 1.5; width: 100%; }
+        .auto-prep-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:10px; font-size:12px; }
+        .prep-history { margin-top:8px; font-size:12px; }
+        .prep-history summary { cursor:pointer; color:var(--subtle-foreground); }
+        .prep-history-item { display:flex; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid var(--border, rgba(127,127,127,.2)); }
+        .prep-history-item span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
         .prep-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 9px; }
         .prep-meta { font-size: 11px; color: var(--subtle-foreground); margin-top: 7px; }
 
@@ -459,6 +492,33 @@
         .hist-item .m { margin-top: 3px; font-family: var(--font-mono); font-size: 10.5px; color: var(--subtle-foreground); }
         .hist-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
         .hist-actions .btn { padding: 4px 9px; font-size: 11px; }
+
+        /* ---------- In-browser meeting reader (summary / transcript / translation) ---------- */
+        /* Above the history drawer it is opened from (300/301), below confirm modals (400). */
+        .reader-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 350; display: none; }
+        .reader-overlay.open { display: block; }
+        .reader {
+            position: fixed; z-index: 351; display: none; flex-direction: column;
+            left: 50%; top: 4vh; transform: translateX(-50%);
+            width: min(920px, calc(100vw - 32px)); height: 92vh;
+            /* Resizable from the corner; the content scrolls inside. */
+            resize: both; overflow: hidden; min-width: 320px; min-height: 300px; max-width: calc(100vw - 16px);
+            background: var(--elevated); color: var(--foreground);
+            border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.35);
+        }
+        .reader.open { display: flex; }
+        .reader-head { display: flex; align-items: flex-start; gap: 10px; padding: 14px 16px 8px; border-bottom: 1px solid var(--border); }
+        .reader-head h3 { margin: 0; font-size: 16px; }
+        .reader-head .m { margin-top: 3px; font-family: var(--font-mono); font-size: 11px; color: var(--subtle-foreground); }
+        .reader-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--border); }
+        .reader-tools .spacer { flex: 1; }
+        .reader-body { flex: 1; overflow-y: auto; padding: 14px 20px 24px; font-size: 14.5px; line-height: 1.6; }
+        .reader-body h4 { margin: 18px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted-foreground); }
+        .reader-body h4:first-child { margin-top: 0; }
+        .reader-body ul { margin: 4px 0 8px; padding-left: 1.3em; }
+        .reader-body p { margin: 4px 0 8px; }
+        .reader-body .muted { color: var(--subtle-foreground); }
+        .reader-body pre { white-space: pre-wrap; word-wrap: break-word; font: inherit; margin: 0; }
         #historySearch { width: 100%; margin-bottom: 10px; }
 
         /* ---------- reset confirm dialog ---------- */
@@ -479,7 +539,7 @@
 <body>
     <div class="eb-topbar">
         <div class="eb-topbar-left">
-            <a class="back-link" href="/v1/dashboard">← Cockpit</a>
+            <a class="back-link" href="/v1/dashboard">← Overview</a>
             <div class="eb-logo">G2</div>
             <h1>Meeting Assistant <span>— Dashboard</span></h1>
         </div>
@@ -520,6 +580,7 @@
                     <button id="btnStart" class="btn btn-outline" onclick="controlMeeting('start')">▶ Start recording</button>
                     <button id="btnPause" class="btn btn-outline" style="display:none;" onclick="controlMeeting('pause')">⏸ Pause</button>
                     <button id="btnStop" class="btn btn-primary" style="display:none;" onclick="controlMeeting('stop')">💾 Save &amp; finish</button>
+                    <button id="btnMiniWindow" class="btn btn-outline" onclick="openMiniWindow()" title="Transcript and tips in a small window that stays on top of the call">⧉ Mini window</button>
                     <div class="menu-wrap">
                         <button class="btn btn-ghost btn-icon" onclick="toggleMenu()" aria-label="More options">⋯</button>
                         <div class="menu-pop" id="overflowMenu">
@@ -537,6 +598,13 @@
                 </div>
             </div>
         </div>
+
+        <!-- Start without paying: only while a transcription or AI key is
+             missing. Someone who installed just the meetings module lands here
+             first and would otherwise press Record and see nothing happen.
+             Rendered in the interface language from secret-guides.js, so the
+             DOM translator must leave it alone. -->
+        <section class="eb-panel start-free" id="startFreeCard" hidden data-i18n-skip aria-live="polite"></section>
 
         <!-- Session summary — the ONLY setup expand/collapse control -->
         <button type="button" class="summary-bar" id="summaryToggle" onclick="toggleSetup()" aria-controls="setupPanel" aria-expanded="false">
@@ -611,16 +679,29 @@
             </div>
             <div class="eb-panel">
                 <div class="setup-panel-body">
-                <h3 id="prepTitle">Preparation notes<span id="prepSubtitle">context for the Copilot</span></h3>
-                <textarea id="prepNotesText" class="field" style="margin-top:10px;" placeholder="Add observations, documents or context the Copilot should use…"></textarea>
+                <h3 id="prepTitle">Preparation notes<span id="prepSubtitle">context for the Answer Assistant</span></h3>
+                <textarea id="prepNotesText" class="field" style="margin-top:10px;" placeholder="Add observations, documents or context the Answer Assistant should use…"></textarea>
                 <div class="prep-actions">
-                    <button class="btn btn-primary btn-sm" onclick="savePrepNotes()">Save notes</button>
+                    <button class="btn btn-primary btn-sm" onclick="savePrepNotesByUser()">Save notes</button>
                     <button class="btn btn-outline btn-sm" onclick="triggerPrepAttach()">📎 Attach</button>
                     <input id="prepFileInput" type="file" multiple accept=".txt,.pdf,.doc,.docx" style="display:none" onchange="handlePrepFileSelect(event)">
                     <button class="btn btn-ghost btn-sm" onclick="clearPrepNotes()">Clear</button>
                     <span style="margin-left:auto; font-size:10.5px; color:var(--subtle-foreground);">Up to 5 files · TXT, PDF, Word</span>
                 </div>
                 <div class="prep-meta" id="prepMeta"></div>
+                <div class="auto-prep-row">
+                    <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                        <input type="checkbox" id="autoPrepToggle" checked onchange="onAutoPrepToggle()">
+                        <span>Include automatic prep from my conversations</span>
+                    </label>
+                    <button class="btn btn-ghost btn-sm" onclick="refreshAutoPrep(true)">↻ Regenerate</button>
+                </div>
+                <div class="prep-meta" id="autoPrepMeta" data-i18n-skip></div>
+                <details id="prepHistory" class="prep-history" ontoggle="if (this.open) loadPrepHistory()">
+                    <summary>Prep history</summary>
+                    <div style="font-size:10.5px;color:var(--subtle-foreground);margin:4px 0;">Prep notes are archived when the meeting is saved, and the next meeting starts empty.</div>
+                    <div id="prepHistoryList" data-i18n-skip></div>
+                </details>
                 </div>
             </div>
         </div>
@@ -669,7 +750,7 @@
 
             <div class="eb-panel panel-flex" id="copilotPanel">
                 <div class="panel-topbar">
-                    <h2><span>💡</span><span id="copilotTitle">QA Copilot</span></h2>
+                    <h2><span>💡</span><span id="copilotTitle">Answer Assistant</span></h2>
                     <div class="toolbar">
                         <div class="toggle-group" id="copilotFontSizeGroup" title="Answer text size">
                             <button data-v="sm" onclick="setCopilotSetting('fontSize','sm')">A</button>
@@ -680,12 +761,12 @@
                             <button data-v="comfortable" class="active" onclick="setCopilotSetting('width','comfortable')">Column</button>
                             <button data-v="wide" onclick="setCopilotSetting('width','wide')">Wide</button>
                         </div>
-                        <!-- The one surviving quick action lives with the Copilot
+                        <!-- The one surviving quick action lives with the Answer Assistant
                              it drives, instead of a separate Quick Actions row. -->
                         <span id="answerActionSlot"></span>
                         <span class="eb-badge idle" id="copilotStatusBadge"><span class="dot"></span><span id="copilotStatusText">Idle</span></span>
-                        <button class="btn btn-ghost btn-sm" id="copilotFocusBtn" onclick="toggleFocus('copilot')" title="Give the Copilot the whole assistant">⤢ Focus</button>
-                        <button class="btn btn-ghost btn-sm panel-collapse-btn" id="copilotCollapseBtn" onclick="togglePanelCollapse('copilot')" title="Collapse the Copilot" aria-expanded="true">▾</button>
+                        <button class="btn btn-ghost btn-sm" id="copilotFocusBtn" onclick="toggleFocus('copilot')" title="Give the Answer Assistant the whole screen">⤢ Focus</button>
+                        <button class="btn btn-ghost btn-sm panel-collapse-btn" id="copilotCollapseBtn" onclick="togglePanelCollapse('copilot')" title="Collapse the Answer Assistant" aria-expanded="true">▾</button>
                     </div>
                 </div>
                 <div class="divider"></div>
@@ -693,7 +774,7 @@
                      Only a suggestion: which side of the table the user is on
                      stays the user's call. -->
                 <div class="mode-suggest" id="modeSuggest" hidden role="status">
-                    <span class="ms-text">This looks like an interview. Switch the mode so the Copilot suggests the right questions:</span>
+                    <span class="ms-text">This looks like an interview. Switch the mode so the Answer Assistant suggests the right questions:</span>
                     <button class="btn btn-sm" data-mode="interviewer" onclick="acceptModeSuggestion('interviewer')">I am the interviewer</button>
                     <button class="btn btn-sm" data-mode="interview" onclick="acceptModeSuggestion('interview')">I am the candidate</button>
                     <button class="btn btn-ghost btn-sm" onclick="dismissModeSuggestion()">Dismiss</button>
@@ -749,6 +830,30 @@
         </div>
     </div>
 
+    <!-- In-browser meeting reader: read the summary without downloading -->
+    <div class="reader-overlay" id="readerOverlay" onclick="closeMeetingReader()"></div>
+    <div class="reader" id="meetingReader" role="dialog" aria-modal="true" aria-labelledby="readerTitle">
+        <div class="reader-head">
+            <div style="flex:1;min-width:0;">
+                <h3 id="readerTitle" data-i18n-skip></h3>
+                <div class="m" id="readerMeta" data-i18n-skip></div>
+            </div>
+            <button class="btn btn-ghost btn-icon" onclick="closeMeetingReader()" aria-label="Close">✕</button>
+        </div>
+        <div class="reader-tools">
+            <div class="tabs" id="readerTabs">
+                <button class="active" data-tab="overview" onclick="setReaderTab('overview')">Summary</button>
+                <button data-tab="transcript" onclick="setReaderTab('transcript')">Transcript</button>
+                <button data-tab="translation" onclick="setReaderTab('translation')">Translation</button>
+            </div>
+            <span class="spacer"></span>
+            <button class="btn btn-outline btn-sm" id="readerCopyBtn" onclick="copyReaderText(this)">⧉ Copy</button>
+            <button class="btn btn-outline btn-sm" onclick="downloadReader('txt', this)">⬇ TXT</button>
+            <button class="btn btn-outline btn-sm" onclick="downloadReader('pdf', this)">⬇ PDF</button>
+        </div>
+        <div class="reader-body" id="readerBody" data-i18n-skip></div>
+    </div>
+
     <!-- Pipeline sheet -->
     <div class="drawer-overlay" id="pipelineOverlay" onclick="closePipelineSheet()"></div>
     <div class="sheet" id="pipelineSheet" role="dialog" aria-modal="true" aria-labelledby="pipelineSheetTitle">
@@ -769,7 +874,7 @@
     <div class="modal-overlay" id="resetOverlay">
         <div class="modal-box">
             <h3>Reset this session?</h3>
-            <p>The current transcript, translation and Copilot hints will be discarded. Saved meetings are not affected.</p>
+            <p>The current transcript, translation and Answer Assistant hints will be discarded. Saved meetings are not affected.</p>
             <div class="modal-actions">
                 <button class="btn btn-outline" onclick="closeResetConfirm()">Cancel</button>
                 <button class="btn btn-danger" onclick="confirmReset()">Reset session</button>
@@ -1150,7 +1255,7 @@
                 const res = await fetch("/v1/meeting/control", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action, language, mode, meetingTitle, translationEnabled, translationLang, calendarEvent, browserCaptureId }),
+                    body: JSON.stringify({ action, language, mode, meetingTitle, translationEnabled, translationLang, calendarEvent, browserCaptureId, autoPrep: document.getElementById("autoPrepToggle")?.checked !== false }),
                 });
                 const status = await res.json();
                 if (!res.ok) throw new Error(status.error || "Could not control the meeting.");
@@ -1159,11 +1264,29 @@
                 if (action !== "start") await browserCapture.stop();
                 document.getElementById("browserAudioMessage").textContent = action === "start" && audioCaptureConfig.browserRequired
                     ? "Audio connected. Keep this window open. Closing it or ending sharing pauses the meeting." : "";
+                if (action === "stop") afterMeetingSaved();
             } catch (e) {
                 await browserCapture.stop();
                 document.getElementById("browserAudioMessage").textContent = e.message;
                 console.error("Control error:", e);
             } finally { audioControlBusy = false; }
+        }
+
+        // The server archives the prep notes of a saved meeting and clears
+        // them; the page follows, and the agenda link is released so the next
+        // meeting picks its own (and its own automatic prep).
+        function afterMeetingSaved() {
+            currentAutoPrep = null;
+            calendarChoiceTouched = false;
+            const sel = document.getElementById("calendarEventSelect");
+            if (sel) sel.value = "";
+            document.getElementById("autoPrepMeta").textContent = "";
+            setTimeout(() => {
+                loadPrepNotes(document.getElementById("modeSelect").value);
+                const history = document.getElementById("prepHistory");
+                if (history && history.open) loadPrepHistory();
+                updateSummaryBar();
+            }, 1500);
         }
 
         function onTitleChange() {
@@ -1258,7 +1381,8 @@
             } catch (e) { console.error("Mode change error:", e); }
             updateCopilotTitleForMode(mode);
             await loadPrepNotes(mode);
-            if (["interview", "interviewer"].includes(mode)) { await refreshLiveHint(mode); } else { await loadQaCurrent(); }
+            if (mode === "live_product_case") { await refreshLiveCase(); }
+            else if (["interview", "interviewer"].includes(mode)) { await refreshLiveHint(mode); } else { await loadQaCurrent(); }
             loadAnswerAction();
             renderCopilotContext();
         }
@@ -1328,6 +1452,22 @@
                     sel.appendChild(opt);
                 });
                 if (current && [...sel.options].some(o => o.value === current)) sel.value = current;
+                // Nothing chosen yet and not recording: link the meeting that is
+                // on now (or starts within 20 min), so its automatic prep is ready.
+                else if (!current && !calendarChoiceTouched && !(latestStatus && (latestStatus.recording || latestStatus.startedAt))) {
+                    const nowMs = Date.now();
+                    const live = calendarEvents.find((m) => {
+                        if (m.date !== todayStr || !m.start_time) return false;
+                        const start = new Date(`${m.date}T${m.start_time}:00`).getTime();
+                        const end = m.end_time ? new Date(`${m.date}T${m.end_time}:00`).getTime() : start + 3600000;
+                        return nowMs >= start - 20 * 60000 && nowMs < end && !/^busy\b/i.test(m.title || "");
+                    });
+                    if (live) {
+                        sel.value = live.id || `${live.date}|${live.start_time}|${live.title}`;
+                        applyCalendarEvent();
+                    }
+                }
+                // A meeting asked for in the address wins over the automatic pick.
                 if (!current && !latestStatus.startedAt) {
                     const requested = new URLSearchParams(location.search).get("calendarEvent");
                     if (requested && [...sel.options].some(o => o.value === requested)) { sel.value = requested; onCalendarEventChange(); }
@@ -1343,7 +1483,12 @@
             if (!sel.value) return null;
             return calendarEvents.find(m => (m.id || `${m.date}|${m.start_time}|${m.title}`) === sel.value) || null;
         }
+        let calendarChoiceTouched = false;
         function onCalendarEventChange() {
+            calendarChoiceTouched = true;
+            applyCalendarEvent();
+        }
+        function applyCalendarEvent() {
             const event = selectedCalendarEvent();
             const titleInput = document.getElementById("meetingTitle");
             if (event) {
@@ -1352,6 +1497,120 @@
                 document.getElementById("calendarEventInfo").textContent = `${event.date} ${event.start_time}-${event.end_time}` + (attendees ? ` · ${attendees} participants` : "");
             }
             updateSummaryBar();
+            refreshAutoPrep(false);
+        }
+
+        // ============================================================
+        // Automatic prep (from the calendar meeting + all conversations)
+        // ============================================================
+        const AUTO_PREP_START = "<<< PREP AUTOMÁTICO";
+        const AUTO_PREP_END = "<<< FIM DO PREP AUTOMÁTICO >>>";
+        const trUi = (s) => (window.EBI18n && window.EBI18n.t && window.EBI18n.t(s)) || s;
+        let currentAutoPrep = null;
+        let autoPrepToken = 0;
+        let prepLoadPromise = null;
+        function stripAutoPrepBlock(text) {
+            const s = String(text || "");
+            const start = s.indexOf(AUTO_PREP_START);
+            if (start < 0) return s.trim();
+            const end = s.indexOf(AUTO_PREP_END, start);
+            const tail = end < 0 ? "" : s.slice(end + AUTO_PREP_END.length);
+            return (s.slice(0, start) + tail).replace(/\n{3,}/g, "\n\n").trim();
+        }
+        function autoPrepBlock(prep) {
+            const d = String(prep.date || "").split("-").reverse().join("/");
+            return `${AUTO_PREP_START} — ${prep.title} (${d} ${prep.start_time || ""}) >>>\n${String(prep.text || "").trim()}\n${AUTO_PREP_END}`;
+        }
+        function describeAutoPrep(prep) {
+            const at = prep.generated_at ? new Date(prep.generated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+            const pt = (window.EBI18n && window.EBI18n.getLanguage && window.EBI18n.getLanguage()) !== "en";
+            return pt
+                ? `Prep automático: ${prep.sources || 0} conversas (${prep.recent_sources || 0} dos últimos 90 dias)${prep.method === "llm" ? "" : " · lista simples"}${at ? ` · gerado ${at}` : ""}`
+                : `Automatic prep: ${prep.sources || 0} conversations (${prep.recent_sources || 0} from the last 90 days)${prep.method === "llm" ? "" : " · plain list"}${at ? ` · built ${at}` : ""}`;
+        }
+        async function refreshAutoPrep(force = false) {
+            const meta = document.getElementById("autoPrepMeta");
+            if (!meta) return;
+            const event = selectedCalendarEvent();
+            const token = ++autoPrepToken;
+            if (!event) {
+                currentAutoPrep = null;
+                meta.textContent = trUi("Pick a calendar meeting to get its automatic prep.");
+                await syncAutoPrepIntoNotes();
+                return;
+            }
+            try {
+                let data = null;
+                if (!force) {
+                    const q = new URLSearchParams({ title: event.title || "", date: event.date || "", start_time: event.start_time || "" });
+                    data = await fetch(`/v1/meeting/auto-prep?${q}`, { cache: "no-store" }).then(r => r.json());
+                    if (data && data.eligible === false) { currentAutoPrep = null; meta.textContent = ""; return; }
+                }
+                if (!data || !data.prep) {
+                    meta.textContent = trUi("Building prep from your conversations…");
+                    data = await fetch("/v1/meeting/auto-prep", {
+                        method: "POST", headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ event, force }),
+                    }).then(r => r.json());
+                }
+                if (token !== autoPrepToken) return;
+                if (!data || data.ok === false) { meta.textContent = "Auto prep: " + ((data && data.error) || "error"); return; }
+                currentAutoPrep = data.prep || null;
+                meta.textContent = currentAutoPrep ? describeAutoPrep(currentAutoPrep) : "";
+                await syncAutoPrepIntoNotes();
+            } catch (e) {
+                if (token === autoPrepToken) meta.textContent = "Auto prep: " + e.message;
+            }
+        }
+        // Keeps the prep notes' automatic block in step with the chosen meeting
+        // and the checkbox. The user's own notes are never touched.
+        async function syncAutoPrepIntoNotes() {
+            if (!prepLoadPromise) prepLoadPromise = loadPrepNotes(document.getElementById("modeSelect").value);
+            await prepLoadPromise.catch(() => {});
+            const box = document.getElementById("prepNotesText");
+            const include = document.getElementById("autoPrepToggle").checked;
+            const manual = stripAutoPrepBlock(box.value);
+            const next = include && currentAutoPrep ? (manual ? manual + "\n\n" : "") + autoPrepBlock(currentAutoPrep) : manual;
+            if (next.trim() === box.value.trim()) return;
+            box.value = next;
+            await savePrepNotes();
+        }
+        function onAutoPrepToggle() { syncAutoPrepIntoNotes(); }
+        // Deleting the automatic block by hand means "not for this meeting":
+        // untick the box, or the server would add it back when the meeting starts.
+        function savePrepNotesByUser() {
+            const box = document.getElementById("prepNotesText");
+            const toggle = document.getElementById("autoPrepToggle");
+            if (currentAutoPrep && toggle.checked && !box.value.includes(AUTO_PREP_START)) toggle.checked = false;
+            return savePrepNotes();
+        }
+        async function loadPrepHistory() {
+            const list = document.getElementById("prepHistoryList");
+            try {
+                const data = await fetch("/v1/meeting/prep-history?limit=30", { cache: "no-store" }).then(r => r.json());
+                const items = data.items || [];
+                list.innerHTML = "";
+                if (!items.length) { list.textContent = trUi("No archived prep yet."); return; }
+                for (const item of items) {
+                    const row = document.createElement("div");
+                    row.className = "prep-history-item";
+                    const label = document.createElement("span");
+                    const d = String(item.date || "").split("-").reverse().join("/");
+                    label.textContent = `${d} ${item.start_time || ""} · ${item.title || item.id}`;
+                    label.title = item.id;
+                    const btn = document.createElement("button");
+                    btn.className = "btn btn-ghost btn-sm";
+                    btn.textContent = trUi("Use");
+                    btn.onclick = async () => {
+                        const res = await fetch(`/v1/meeting/prep-history?id=${encodeURIComponent(item.id)}`, { cache: "no-store" }).then(r => r.json());
+                        if (!res.ok) return;
+                        document.getElementById("prepNotesText").value = res.item.text || "";
+                        document.getElementById("prepMeta").innerText = trUi("Loaded from history — Save notes to use it.");
+                    };
+                    row.append(label, btn);
+                    list.appendChild(row);
+                }
+            } catch (e) { list.textContent = "Error: " + e.message; }
         }
 
         // ============================================================
@@ -1394,12 +1653,16 @@
         function updatePrepNotesLabels(mode) {
             const interviewer = mode === "interviewer";
             document.getElementById("prepTitle").childNodes[0].nodeValue = interviewer ? "Candidate context" : "Preparation notes";
-            document.getElementById("prepSubtitle").innerText = interviewer ? "CV · role · criteria" : "context for the Copilot";
+            document.getElementById("prepSubtitle").innerText = interviewer ? "CV · role · criteria" : "context for the Answer Assistant";
             document.getElementById("prepNotesText").placeholder = interviewer
                 ? "Paste candidate info or attach CV and job description…"
-                : "Add observations, documents or context the Copilot should use…";
+                : "Add observations, documents or context the Answer Assistant should use…";
         }
-        async function loadPrepNotes(mode) {
+        function loadPrepNotes(mode) {
+            prepLoadPromise = loadPrepNotesNow(mode);
+            return prepLoadPromise;
+        }
+        async function loadPrepNotesNow(mode) {
             updatePrepNotesLabels(mode);
             const perspective = prepPerspective(mode);
             try {
@@ -1767,13 +2030,13 @@
                 btn.setAttribute("aria-expanded", String(!isOn));
             };
             label(document.getElementById("focusModeBtn"), focus === "transcript", "⤡ Exit focus", "⤢ Focus",
-                focus === "transcript" ? "Show the Copilot again" : "Give the transcript the whole assistant");
+                focus === "transcript" ? "Show the Answer Assistant again" : "Give the transcript the whole assistant");
             label(document.getElementById("copilotFocusBtn"), focus === "copilot", "⤡ Exit focus", "⤢ Focus",
-                focus === "copilot" ? "Show the transcript again" : "Give the Copilot the whole assistant");
+                focus === "copilot" ? "Show the transcript again" : "Give the Answer Assistant the whole screen");
             label(document.getElementById("transcriptCollapseBtn"), collapsed === "transcript", "▸", "▾",
                 collapsed === "transcript" ? "Expand the transcript" : "Collapse the transcript");
             label(document.getElementById("copilotCollapseBtn"), collapsed === "copilot", "▸", "▾",
-                collapsed === "copilot" ? "Expand the Copilot" : "Collapse the Copilot");
+                collapsed === "copilot" ? "Expand the Answer Assistant" : "Collapse the Answer Assistant");
 
             document.querySelectorAll("#layoutGroup button").forEach(b => b.classList.toggle("active", b.dataset.v === transcriptSettings.layout));
             applyPanelHeights();
@@ -1919,7 +2182,41 @@
 
         function updateCopilotTitleForMode(mode) {
             document.getElementById("copilotTitle").innerText =
-                mode === "interview" ? "Interview Copilot" : mode === "interviewer" ? "Interviewer Copilot" : "QA Copilot";
+                mode === "interview" ? "Interview Answer Assistant" : mode === "interviewer" ? "Interviewer Answer Assistant"
+                : mode === "live_product_case" ? "Live Product Case" : "Answer Assistant";
+        }
+
+        // Live Product Case owns the Copilot panel the same way the interview
+        // hints do: a compact view of the case (the glasses text, the numbers,
+        // what a constraint removed) and a link to the full case workspace.
+        // The workspace is its own page so this panel keeps its resizable size.
+        let liveCaseSeq = 0;
+        async function refreshLiveCase() {
+            const seq = ++liveCaseSeq;
+            liveHintOwnsPanel = true;
+            currentQaEvent = null;
+            let data;
+            try { data = await fetch("/v1/live-case/state", { cache: "no-store" }).then(r => r.json()); }
+            catch { return; }
+            if (seq !== liveCaseSeq || document.getElementById("modeSelect").value !== "live_product_case") return;
+            const s = data.state || {};
+            const box = document.getElementById("copilotCurrent");
+            const open = `<button class="btn btn-primary btn-sm" onclick="window.open('/v1/live-case/ui', 'liveCase')">Open case workspace</button>`;
+            if (!s.status || s.status === "idle") {
+                box.innerHTML = `<div class="empty-state"><p class="title">No case started</p><p class="desc">Practice a synthetic case, review a transcript, or start an authorized session in the case workspace. The meeting transcript is read only after a case starts.</p><p>${open}</p></div>`;
+                return;
+            }
+            const calcs = (s.calculations || []).filter(c => c.ok).slice(0, 5);
+            const excluded = (s.options || []).filter(o => o.status === "excluded");
+            box.innerHTML = `
+                <article class="qa-card featured">
+                    <div class="head"><span class="icon">🧮</span><span class="label">${escapeHtml(s.title || "Case")}</span><span class="time">${escapeHtml(s.submode)} · rev ${escapeHtml(s.revision)}${data.listening ? " · listening" : ""}</span></div>
+                    ${qaSection("On the glasses", s.displayText || "", "answer")}
+                    ${calcs.length ? `<div class="qa-section"><div class="qs-label">Numbers</div><div class="qs-body">${calcs.map(c => `${escapeHtml(c.label)}: <b>${escapeHtml(c.display)}</b>`).join("<br>")}</div></div>` : ""}
+                    ${excluded.length ? `<div class="qa-section"><div class="qs-label">Off the table</div><div class="qs-body">${excluded.map(o => escapeHtml(`${o.text} (${o.reason})`)).join("<br>")}</div></div>` : ""}
+                    <div class="source-line">${open}</div>
+                </article>`;
+            setCopilotPhase(s.status === "active" ? "ready" : "idle");
         }
 
         // Only the newest QA response may win. An older in-flight request that
@@ -2048,15 +2345,15 @@
         // Explicit Copilot phases: the panel says what it is doing instead of
         // permanently reading "Listening".
         const PHASE_META = {
-            off:       { cls: "idle", label: "Off",        title: "Copilot off",         desc: "Enable cues to get live suggestions." },
-            idle:      { cls: "idle", label: "Idle",       title: "Not recording",       desc: "Start the meeting and the Copilot begins listening." },
+            off:       { cls: "idle", label: "Off",        title: "Answer Assistant off",         desc: "Enable cues to get live suggestions." },
+            idle:      { cls: "idle", label: "Idle",       title: "Not recording",       desc: "Start the meeting and the Answer Assistant begins listening." },
             listening: { cls: "ok",   label: "Listening",  title: "Listening",           desc: "Watching for questions, decisions, risks and actions." },
             detecting: { cls: "busy", label: "Detecting",  title: "Question detected",   desc: "Collecting enough finalized context to answer." },
             insufficient_context: { cls: "warn", label: "Need context", title: "Waiting for context", desc: "Too little finalized speech so far to answer usefully." },
             generating:{ cls: "busy", label: "Generating", title: "Generating",          desc: "Building an answer from the meeting and your notes." },
             ready:     { cls: "ok",   label: "Ready",      title: "No active suggestion", desc: "The latest suggestion is shown above." },
             held:      { cls: "ok",   label: "Held",       title: "Answer held",         desc: "Keeping this suggestion while you answer. A new interviewer question replaces it." },
-            error:     { cls: "err",  label: "Error",      title: "Copilot unavailable", desc: "The Copilot could not be reached. The transcript is unaffected." },
+            error:     { cls: "err",  label: "Error",      title: "Answer Assistant unavailable", desc: "The Answer Assistant could not be reached. The transcript is unaffected." },
         };
         let copilotPhase = "idle";
         function copilotPhaseCopy() { return PHASE_META[copilotPhase] || PHASE_META.idle; }
@@ -2080,6 +2377,49 @@
                 if (["interview", "interviewer"].includes(mode)) loadHintRecent(mode); else loadQaRecent();
             }
             if (tab === "context") renderCopilotContext();
+        }
+
+        // ============================================================
+        // Mini window (transcript + tips over the call)
+        // ============================================================
+        // Document Picture-in-Picture (Chrome/Edge 116+) gives a window that
+        // stays on top of Teams/Meet, which is the whole point. The mini page
+        // runs inside it as an iframe, so it is the same page as the popup
+        // fallback and the meetings-only install: one implementation.
+        let miniPipWindow = null;
+        let miniPopup = null;
+        async function openMiniWindow() {
+            const MINI_URL = "/v1/meeting/mini";
+            if (miniPipWindow && !miniPipWindow.closed) { miniPipWindow.focus(); return; }
+            if (window.documentPictureInPicture && typeof window.documentPictureInPicture.requestWindow === "function") {
+                try {
+                    const pip = await window.documentPictureInPicture.requestWindow({ width: 420, height: 560 });
+                    miniPipWindow = pip;
+                    const doc = pip.document;
+                    doc.title = "Even Brain — Mini";
+                    const style = doc.createElement("style");
+                    style.textContent = "html,body{margin:0;height:100%;background:#0d1117;overflow:hidden}iframe{border:0;width:100%;height:100%;display:block}";
+                    doc.head.appendChild(style);
+                    const frame = doc.createElement("iframe");
+                    frame.src = new URL(MINI_URL, location.href).href;
+                    frame.title = "Even Brain mini meeting window";
+                    // Lets the iframe copy an answer to the clipboard.
+                    frame.allow = "clipboard-write";
+                    doc.body.appendChild(frame);
+                    pip.addEventListener("pagehide", () => { miniPipWindow = null; });
+                    return;
+                } catch (error) {
+                    // Refused (no user gesture, policy) — fall through to a popup.
+                    console.warn("Picture-in-Picture unavailable, opening a popup:", error);
+                }
+            }
+            if (miniPopup && !miniPopup.closed) { miniPopup.focus(); return; }
+            miniPopup = window.open(MINI_URL, "even-brain-mini", "popup,width=420,height=560");
+            if (!miniPopup) {
+                // alert() text is not in the DOM, so the page translator cannot reach it.
+                const msg = "The browser blocked the mini window. Allow pop-ups for this page and try again.";
+                alert((window.EBI18n && window.EBI18n.t(msg)) || msg);
+            }
         }
 
         // ============================================================
@@ -2150,6 +2490,8 @@
                 currentQaEvent = data.event;
                 renderCopilotCurrent();
                 setCopilotPhase("ready");
+            } else if (data.type === "live_case") {
+                if (document.getElementById("modeSelect").value === "live_product_case") refreshLiveCase();
             } else if (data.type === "live_hint" && data.hint) {
                 renderLiveHint(data.strategy, data.hint);
                 setCopilotPhase("ready");
@@ -2295,7 +2637,8 @@
             if (s.mode && s.mode !== lastLiveHintMode) {
                 lastLiveHintMode = s.mode;
                 loadPrepNotes(s.mode);
-                if (["interview", "interviewer"].includes(s.mode)) refreshLiveHint(s.mode); else loadQaCurrent();
+                if (s.mode === "live_product_case") refreshLiveCase();
+                else if (["interview", "interviewer"].includes(s.mode)) refreshLiveHint(s.mode); else loadQaCurrent();
             }
             if (!recording && !startedAt) setCopilotPhase("idle");
             else if (s.qaPhase) setCopilotPhase(s.qaPhase);
@@ -2542,7 +2885,7 @@
                         diagRow("Characters", data.transcript?.chars ?? 0),
                         diagRow("Rendered rows", renderedRows.size),
                     ]),
-                    diagGroup("QA Copilot", [
+                    diagGroup("Answer Assistant", [
                         diagRow("Phase", p.qa?.phase || "—", p.qa?.phase === "ready" ? "good" : p.qa?.phase === "generating" ? "warn" : ""),
                         diagRow("Queue depth", p.qa?.queueDepth ?? 0),
                         diagRow("Last answer age", fmtAge(p.qa?.lastEventAgeMs)),
@@ -2605,6 +2948,7 @@
                     <div class="t">${escapeHtml(title)}</div>
                     <div class="m">${escapeHtml(date)} · ${escapeHtml(String(dur))} · ${escapeHtml(m.language || "")}</div>
                     <div class="hist-actions">
+                        <button class="btn btn-primary btn-sm" data-file="${escapeHtml(m.file || "")}" data-title="${escapeHtml(title)}" data-meta="${escapeHtml(`${date} · ${dur}`)}" onclick="openMeetingReaderFrom(this)" title="Read the summary here, without downloading">👁 View</button>
                         <button class="btn btn-outline btn-sm" onclick="${dl('all', 'txt')}" title="Full transcript, plain text">Full</button>
                         <button class="btn btn-outline btn-sm" onclick="${dl('all', 'pdf')}" title="Full transcript as PDF">PDF</button>
                         <button class="btn btn-outline btn-sm" onclick="${dl('summary', 'txt')}" title="Even Brain summary only">Summary</button>
@@ -2647,6 +2991,96 @@
         }
 
         // ============================================================
+        // In-browser meeting reader
+        // ============================================================
+        // The same sections the download buttons fetch, shown in the page.
+        // "overview" is the whole Even Brain block of the note: summary,
+        // actions, decisions, risks, next steps and follow-up draft.
+        const reader = { file: "", tab: "overview", texts: {}, seq: 0 };
+        function openMeetingReaderFrom(btn) {
+            openMeetingReader(btn.dataset.file || "", btn.dataset.title || "", btn.dataset.meta || "");
+        }
+        function openMeetingReader(file, title, meta) {
+            if (!file) return;
+            reader.file = file;
+            reader.texts = {};
+            document.getElementById("readerTitle").textContent = title || file.split(/[\\/]/).pop().replace(/\.md$/i, "");
+            document.getElementById("readerMeta").textContent = meta || "";
+            document.getElementById("readerOverlay").classList.add("open");
+            document.getElementById("meetingReader").classList.add("open");
+            setReaderTab("overview");
+        }
+        function closeMeetingReader() {
+            document.getElementById("readerOverlay").classList.remove("open");
+            document.getElementById("meetingReader").classList.remove("open");
+            reader.seq += 1; // drop any fetch still in flight
+        }
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape" && document.getElementById("meetingReader").classList.contains("open")) closeMeetingReader();
+        });
+        function isEmptySection(text) {
+            return !String(text || "").trim() || /^\((secao|seção) vazia/i.test(String(text).trim());
+        }
+        async function setReaderTab(tab) {
+            reader.tab = tab;
+            document.querySelectorAll("#readerTabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+            const body = document.getElementById("readerBody");
+            body.scrollTop = 0;
+            if (reader.texts[tab] !== undefined) { body.innerHTML = readerHtml(reader.texts[tab]); return; }
+            body.innerHTML = `<p class="muted">${escapeHtml(tr("Loading…"))}</p>`;
+            const seq = ++reader.seq;
+            try {
+                const res = await fetch(`/v1/meeting/download?file=${encodeURIComponent(reader.file)}&section=${encodeURIComponent(tab)}&format=txt`, { cache: "no-store" });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const text = await res.text();
+                if (seq !== reader.seq) return;
+                reader.texts[tab] = isEmptySection(text) ? "" : text;
+                body.innerHTML = readerHtml(reader.texts[tab]);
+            } catch (error) {
+                if (seq !== reader.seq) return;
+                body.innerHTML = `<p class="muted">${escapeHtml(tr("Could not load this section."))} (${escapeHtml(error.message)})</p>`;
+            }
+        }
+        // The reader body is [data-i18n-skip] (it is meeting content), so its
+        // own few UI strings are translated here.
+        function tr(text) { return (window.EBI18n && window.EBI18n.t(text)) || text; }
+        // Just enough Markdown for a meeting note: ### headings, "- " bullets,
+        // **bold**, paragraphs. Everything is escaped first; no HTML from the
+        // note ever reaches the page.
+        function readerHtml(text) {
+            if (isEmptySection(text)) return `<p class="muted">${escapeHtml(tr("Nothing saved for this section."))}</p>`;
+            const inline = (s) => escapeHtml(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+            const out = [];
+            let list = false;
+            const closeList = () => { if (list) { out.push("</ul>"); list = false; } };
+            const clean = String(text).replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, "");
+            for (const raw of clean.split("\n")) {
+                const line = raw.trimEnd();
+                if (!line.trim()) { closeList(); continue; }
+                const heading = line.match(/^#{2,4}\s+(.*)$/);
+                if (heading) { closeList(); out.push(`<h4>${inline(heading[1])}</h4>`); continue; }
+                const bullet = line.match(/^\s*[-*]\s+(.*)$/);
+                if (bullet) { if (!list) { out.push("<ul>"); list = true; } out.push(`<li>${inline(bullet[1])}</li>`); continue; }
+                closeList();
+                out.push(`<p>${inline(line)}</p>`);
+            }
+            closeList();
+            return out.join("");
+        }
+        async function copyReaderText(btn) {
+            const text = reader.texts[reader.tab] || "";
+            if (!text) return;
+            const original = btn.innerText;
+            try { await navigator.clipboard.writeText(text.replace(/<!--[\s\S]*?-->/g, "").trim()); btn.innerText = tr("✓ Copied"); }
+            catch { btn.innerText = tr("Copy failed"); }
+            setTimeout(() => { btn.innerText = original; }, 1400);
+        }
+        function downloadReader(format, btn) {
+            // The download buttons stay: same file, same section as on screen.
+            if (reader.file) downloadHistoryItem(encodeURIComponent(reader.file), reader.tab, format, btn);
+        }
+
+        // ============================================================
         // Compact global health popover
         // ============================================================
         function toggleHealthPopover(forceClose) {
@@ -2656,17 +3090,117 @@
             pop.classList.toggle("open", willOpen);
             if (willOpen) loadHealthSummary();
         }
+        // ---------- Start without paying ----------
+        // Shown while a transcription or AI key is missing. The texts and links
+        // come from secret-guides.js (the same guide as System → Secrets); the
+        // key goes straight to the SecretStore and is never shown back.
+        const START_FREE_TEXT = {
+            missingBoth: ["Faltam as chaves de transcrição e de IA.", "The transcription and AI keys are missing.", "Il manque les clés de transcription et d’IA."],
+            missingStt: ["Falta a chave de transcrição: sem ela, gravar não gera texto.", "The transcription key is missing: without it, recording produces no text.", "Il manque la clé de transcription : sans elle, l’enregistrement ne produit aucun texte."],
+            missingAi: ["Falta a chave de IA: a transcrição funciona, mas sem dicas nem resumo.", "The AI key is missing: transcription works, but no tips or summary.", "Il manque la clé d’IA : la transcription marche, mais sans conseils ni résumé."],
+            paste: ["Cole a chave aqui", "Paste the key here", "Collez la clé ici"],
+            save: ["Salvar", "Save", "Enregistrer"],
+            saving: ["Salvando…", "Saving…", "Enregistrement…"],
+            saved: ["✓ Chave salva. Vale na próxima gravação.", "✓ Key saved. It applies to the next recording.", "✓ Clé enregistrée. Elle vaut pour le prochain enregistrement."],
+            done: ["✓ configurada", "✓ configured", "✓ configurée"],
+            empty: ["Cole a chave antes de salvar.", "Paste the key before saving.", "Collez la clé avant d’enregistrer."],
+            hide: ["Ocultar", "Hide", "Masquer"],
+            others: ["Outras chaves (pagas, melhores) em Sistema → Segredos", "Other keys (paid, better) in System → Secrets", "Autres clés (payantes, meilleures) dans Système → Secrets"],
+            network: ["Em rede de empresa o Groq pode estar bloqueado: Deepgram + Gemini já bastam.", "On a company network Groq may be blocked: Deepgram + Gemini are enough.", "Sur un réseau d’entreprise, Groq peut être bloqué : Deepgram + Gemini suffisent."],
+        };
+        const START_FREE_DISMISS = "even-brain:start-free-hidden";
+        let startFreeSecrets = null;
+        let startFreeNotice = null;
+        function startFreeLang() {
+            const lang = window.EBI18n && typeof window.EBI18n.getLanguage === "function" ? window.EBI18n.getLanguage() : "en";
+            return ["pt", "en", "fr"].includes(lang) ? lang : "en";
+        }
+        function sf(key) { return START_FREE_TEXT[key][{ pt: 0, en: 1, fr: 2 }[startFreeLang()]]; }
+        async function loadStartFree() {
+            const guides = window.EBSecretGuides;
+            if (!guides || typeof guides.missingStarterKeys !== "function") return;
+            try {
+                const pub = await fetch("/v1/config/public", { cache: "no-store" }).then(r => r.json());
+                startFreeSecrets = Array.isArray(pub.secrets) ? pub.secrets : null;
+            } catch { startFreeSecrets = null; }
+            renderStartFree();
+        }
+        function renderStartFree() {
+            const card = document.getElementById("startFreeCard");
+            const guides = window.EBSecretGuides;
+            // Unknown status (config unreachable) is not "missing": say nothing.
+            if (!card || !guides || !startFreeSecrets) { if (card) card.hidden = true; return; }
+            const missing = guides.missingStarterKeys(startFreeSecrets);
+            let dismissed = false;
+            try { dismissed = sessionStorage.getItem(START_FREE_DISMISS) === "1"; } catch {}
+            // Keep the card up for the notice of the key just saved.
+            if ((!missing.any && !startFreeNotice) || dismissed) { card.hidden = true; return; }
+            const lang = startFreeLang();
+            const s = guides.startFree(lang);
+            const L = guides.labels(lang);
+            const configured = new Set(startFreeSecrets.filter(x => x && x.configured).map(x => x.id));
+            const lead = missing.transcription && missing.ai ? sf("missingBoth") : missing.transcription ? sf("missingStt") : missing.ai ? sf("missingAi") : "";
+            const steps = s.steps.map((step, index) => {
+                const g = guides.guideFor(step.id, lang);
+                const done = configured.has(step.id);
+                return `<li class="start-free-step${done ? " done" : ""}">
+                    <b>${index + 1}. ${escapeHtml(step.label)}</b>
+                    ${g.freeText ? `<span class="free">${escapeHtml(g.freeText)}</span>` : ""}
+                    ${g.how ? `<span class="how">${escapeHtml(g.how)}</span>` : ""}
+                    <a class="btn btn-outline btn-sm" href="${escapeHtml(step.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(L.create)}</a>
+                    ${done ? `<span class="start-free-ok">${escapeHtml(sf("done"))}</span>` : `<span class="start-free-row">
+                        <input type="password" autocomplete="off" spellcheck="false" data-secret-id="${escapeHtml(step.id)}" placeholder="${escapeHtml(sf("paste"))}" aria-label="${escapeHtml(step.label)}">
+                        <button class="btn btn-primary btn-sm" data-secret-id="${escapeHtml(step.id)}" onclick="saveStarterKey(this)">${escapeHtml(sf("save"))}</button>
+                    </span>`}
+                </li>`;
+            }).join("");
+            const notice = startFreeNotice ? `<div class="start-free-notice ${startFreeNotice.ok ? "ok" : "err"}">${escapeHtml(startFreeNotice.text)}</div>` : "";
+            card.innerHTML = `<div class="start-free-head"><div>
+                    <h3>🔑 ${escapeHtml(s.title)}</h3>
+                    <p>${lead ? `<span class="start-free-missing">${escapeHtml(lead)}</span> ` : ""}${escapeHtml(s.intro)}</p>
+                </div><button class="btn btn-ghost btn-sm" onclick="dismissStartFree()">${escapeHtml(sf("hide"))}</button></div>
+                <ol class="start-free-steps">${steps}</ol>${notice}
+                <div class="start-free-foot">${escapeHtml(s.after)} ${escapeHtml(sf("network"))} · <a href="/v1/configuration#secrets" target="_blank" rel="noopener">${escapeHtml(sf("others"))} ↗</a> · ${escapeHtml(s.checked)}</div>`;
+            card.hidden = false;
+        }
+        async function saveStarterKey(button) {
+            const id = button.getAttribute("data-secret-id");
+            const input = [...document.querySelectorAll("#startFreeCard input[data-secret-id]")].find(el => el.getAttribute("data-secret-id") === id);
+            const value = String(input?.value || "").trim();
+            if (!value) { startFreeNotice = { ok: false, text: sf("empty") }; renderStartFree(); return; }
+            button.disabled = true;
+            button.textContent = sf("saving");
+            try {
+                const response = await fetch(`/v1/config/secrets/${encodeURIComponent(id)}`, {
+                    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }),
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || data.ok === false) throw new Error(data.error || `HTTP ${response.status}`);
+                if (input) input.value = "";
+                startFreeNotice = { ok: true, text: sf("saved") };
+            } catch (e) {
+                startFreeNotice = { ok: false, text: String(e && e.message || e) };
+            }
+            await loadStartFree();
+            if (window.healthSummaryRefresh) window.healthSummaryRefresh();
+        }
+        function dismissStartFree() {
+            try { sessionStorage.setItem(START_FREE_DISMISS, "1"); } catch {}
+            document.getElementById("startFreeCard").hidden = true;
+        }
+
         async function loadHealthSummary() {
             if (document.getElementById("healthWrap").hidden) return;
             const dot = document.getElementById("healthDot");
             const label = document.getElementById("healthLabel");
             const pop = document.getElementById("healthPop");
             try {
-                const [brain, notebook] = await Promise.all([
+                const [brain, notebook, pub] = await Promise.all([
                     fetch("/v1/brain/status").then(r => r.json()).catch(() => ({})),
                     fetch("/v1/notebooklm/status").then(r => r.json()).catch(() => ({})),
+                    fetch("/v1/config/public", { cache: "no-store" }).then(r => r.json()).catch(() => ({})),
                 ]);
-                const rows = [
+                let rows = [
                     { name: "Todoist", ok: brain.todoist?.health?.ok === true, detail: brain.todoist?.health?.stale ? "stale" : (brain.todoist?.health?.status || "") },
                     { name: "Google Calendar", ok: brain.google_calendar?.synced === true, detail: brain.google_calendar?.reason || "" },
                     { name: "Gmail alerts", ok: brain.gmail_cloudflare?.synced === true, detail: brain.gmail_cloudflare?.reason || "" },
@@ -2674,6 +3208,21 @@
                     { name: "Vault index", ok: brain.vault?.status !== "index_missing", detail: brain.vault?.status || "" },
                     { name: "Cloudflare risk", ok: (brain.cloudflare?.durable_object_risk || "unknown") === "low", detail: brain.cloudflare?.durable_object_risk || "unknown" },
                 ];
+                // The meetings-only edition has no Todoist, Gmail, NotebookLM or
+                // Cloudflare: reporting them as down would be noise. It shows what
+                // a meeting needs — the two keys, the vault and, if switched on,
+                // the calendar.
+                if (pub.edition === "meetings") {
+                    const guides = window.EBSecretGuides;
+                    const missing = guides && Array.isArray(pub.secrets) ? guides.missingStarterKeys(pub.secrets) : { transcription: false, ai: false };
+                    const calendarOn = pub.config?.integrations?.google?.enabled === true || pub.config?.integrations?.outlook?.enabled === true;
+                    rows = [
+                        { name: "Transcription key", ok: !missing.transcription, detail: "Missing" },
+                        { name: "AI key", ok: !missing.ai, detail: "Missing" },
+                        rows.find(r => r.name === "Vault index"),
+                        ...(calendarOn ? [rows.find(r => r.name === "Google Calendar")] : []),
+                    ];
+                }
                 const downCount = rows.filter(r => !r.ok).length;
                 dot.style.background = downCount === 0 ? "var(--primary)" : downCount <= rows.length / 2 ? "var(--warning)" : "var(--destructive)";
                 label.innerText = downCount === 0 ? "All systems operational" : `${downCount} service${downCount > 1 ? "s" : ""} need attention`;
@@ -2702,7 +3251,12 @@
         try {
             if (localStorage.getItem("even-brain:setup-open") === "true") toggleSetup();
         } catch {}
-        if (window.EBI18n) window.EBI18n.init();
+        // The start-free card renders in the interface language, so it waits
+        // for the language to load.
+        Promise.resolve(window.EBI18n ? window.EBI18n.init() : null).catch(() => {}).then(loadStartFree);
+        window.healthSummaryRefresh = () => { if (!embedded) loadHealthSummary(); };
+        // Keys added in System → Secrets in another tab hide the card on return.
+        window.addEventListener("focus", () => { if (!startFreeNotice) loadStartFree(); });
         initResizeGrips();
         applyTranscriptSettingsToUI();
         renderTranscript(true);

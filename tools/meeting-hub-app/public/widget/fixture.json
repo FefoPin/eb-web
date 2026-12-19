@@ -1,0 +1,14 @@
+{
+  "config": {
+    "token": "preview-token"
+  },
+  "response": {
+    "card_header": "Even Brain · Treino 1",
+    "card_calendar": "Hoje (4): Prox 16:00\nSync",
+    "card_chats": "Ultimos chats (3):\n• Even G2",
+    "exp_header": "Even Brain · T1 · 4 reun.",
+    "exp_calendar": "Calendarios (4): 16:00 Sync",
+    "exp_chats": "Ultimos chats:\n1. Even G2",
+    "exp_workout": "Treino do dia:\nTreino 1 (T1)"
+  }
+}

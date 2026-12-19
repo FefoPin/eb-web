@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Even Brain — Mini meeting</title>
+    <!--
+      The mini meeting window: transcript + Answer Assistant tips only, sized to
+      sit on top of the other person's video during a call.
+
+      Opened from the Meeting Assistant's "Mini window" button, inside a
+      Document Picture-in-Picture window (always on top) where the browser
+      supports it, otherwise as a small popup. It is also a page of its own
+      (/v1/meeting/mini), so the meetings-only install can open it directly.
+
+      It is a pure viewer of the same live stream the dashboard reads:
+      /v1/meeting/stream (WebSocket) for transcript and tips, /v1/meeting/status
+      as the safety-net poll, and the one shared transcript reducer. Nothing it
+      does can change the recording except the explicit Answer button.
+
+      Rendering never waits on requestAnimationFrame: the window that opened it
+      is usually backgrounded behind Teams/Meet, and a repaint latch only rAF
+      can lower froze the dashboard transcript once (see meeting_dashboard.html,
+      renderTranscript).
+    -->
+    <script src="/v1/meeting/stream-reducer.js"></script>
+    <script src="/v1/meeting/i18n.js"></script>
+    <style>
+        :root {
+            --bg: #0d1117;
+            --panel: #161b22;
+            --border: #2b3240;
+            --fg: #f0f3f6;
+            --muted: #9aa4b2;
+            --accent: #7cc4ff;
+            --tip: #ffd479;
+            --ok: #3fb950;
+            --warn: #d29922;
+            --busy: #58a6ff;
+            --fs: 16px;
+        }
+        @media (prefers-color-scheme: light) {
+            :root:not([data-theme="dark"]) {
+                --bg: #ffffff; --panel: #f4f6f8; --border: #d0d7de; --fg: #111418;
+                --muted: #57606a; --accent: #0969da; --tip: #9a6700;
+            }
+        }
+        :root[data-theme="light"] {
+            --bg: #ffffff; --panel: #f4f6f8; --border: #d0d7de; --fg: #111418;
+            --muted: #57606a; --accent: #0969da; --tip: #9a6700;
+        }
+        * { box-sizing: border-box; }
+        html, body { height: 100%; margin: 0; }
+        body {
+            background: var(--bg); color: var(--fg);
+            font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            display: flex; flex-direction: column; overflow: hidden;
+        }
+        button { font: inherit; color: inherit; }
+
+        .bar {
+            display: flex; align-items: center; gap: 6px; padding: 6px 8px;
+            border-bottom: 1px solid var(--border); background: var(--panel);
+            flex: 0 0 auto; min-height: 36px;
+        }
+        .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
+        .dot.rec { background: #f85149; animation: pulse 1.6s infinite; }
+        .dot.paused { background: var(--warn); }
+        @keyframes pulse { 50% { opacity: .35; } }
+        .timer { font-variant-numeric: tabular-nums; font-weight: 600; }
+        .mode { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
+        .ibtn {
+            border: 1px solid var(--border); background: transparent; border-radius: 6px;
+            padding: 2px 7px; cursor: pointer; font-size: 12px; line-height: 20px; white-space: nowrap;
+        }
+        .ibtn:hover { border-color: var(--accent); }
+        .ibtn.primary { background: var(--accent); color: #0d1117; border-color: var(--accent); font-weight: 600; }
+        .ibtn:disabled { opacity: .5; cursor: default; }
+
+        .body { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
+        .body.side { flex-direction: row; }
+        .pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
+        .pane-head {
+            display: flex; align-items: center; gap: 6px; padding: 4px 10px;
+            font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted);
+            flex: 0 0 auto;
+        }
+        .pane-head .grow { flex: 1; }
+        .phase { text-transform: none; letter-spacing: 0; }
+        .phase::before { content: "· "; }
+        .scroll { flex: 1 1 auto; overflow-y: auto; padding: 2px 10px 10px; min-height: 0; }
+
+        #tipsPane { flex: 0 0 auto; }
+        #transcriptPane { flex: 1 1 auto; }
+        .body.tips-collapsed #tipsPane .scroll,
+        .body.transcript-collapsed #transcriptPane .scroll { display: none; }
+        .body.tips-collapsed #tipsPane,
+        .body.transcript-collapsed #transcriptPane { flex: 0 0 auto !important; }
+        .body.tips-collapsed #transcriptPane,
+        .body.transcript-collapsed #tipsPane { flex: 1 1 auto !important; }
+        .body.tips-collapsed .split, .body.transcript-collapsed .split { display: none; }
+
+        .split {
+            flex: 0 0 8px; cursor: row-resize; position: relative; background: transparent;
+            touch-action: none;
+        }
+        .split::after {
+            content: ""; position: absolute; left: 50%; top: 50%; width: 36px; height: 3px;
+            transform: translate(-50%, -50%); border-radius: 2px; background: var(--border);
+        }
+        .split:hover::after, .split.dragging::after { background: var(--accent); }
+        .body.side .split { cursor: col-resize; }
+        .body.side .split::after { width: 3px; height: 36px; }
+
+        /* Tips */
+        .tip { font-size: var(--fs); }
+        .tip .kind { color: var(--tip); font-weight: 600; font-size: .8em; margin-bottom: 2px; }
+        .tip .question { color: var(--muted); font-size: .85em; margin-bottom: 4px; }
+        .tip ol { margin: 2px 0 6px; padding-left: 1.3em; }
+        .tip ol li { margin: 2px 0; font-weight: 600; }
+        .tip .answer { margin: 4px 0; }
+        .tip .more { color: var(--muted); font-size: .85em; margin-top: 4px; }
+        .tip .held { color: var(--muted); font-size: .75em; margin-left: 6px; font-weight: 400; }
+        .empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
+
+        /* Transcript */
+        .seg { margin: 0 0 6px; font-size: var(--fs); }
+        .seg .who { color: var(--accent); font-weight: 600; margin-right: 6px; font-size: .85em; }
+        .seg.partial { color: var(--muted); font-style: italic; }
+        .seg.newest { }
+        .live-jump {
+            position: absolute; right: 12px; bottom: 10px; display: none;
+            background: var(--accent); color: #0d1117; border: 0; border-radius: 12px;
+            padding: 3px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+        }
+        .live-jump.show { display: block; }
+        #transcriptPane { position: relative; }
+        .conn { font-size: 11px; color: var(--warn); }
+    </style>
+</head>
+<body>
+    <div class="bar">
+        <span class="dot" id="recDot"></span>
+        <span class="timer" id="timer">0:00</span>
+        <span class="mode" id="modeLabel" data-i18n-skip></span>
+        <span class="conn" id="connState" hidden>Reconnecting…</span>
+        <span id="answerSlot"></span>
+        <button class="ibtn" onclick="bumpFont(-1)" title="Smaller text">A−</button>
+        <button class="ibtn" onclick="bumpFont(1)" title="Larger text">A+</button>
+        <button class="ibtn" id="layoutBtn" onclick="toggleLayout()" title="Tips above or beside the transcript">⇆</button>
+        <button class="ibtn" onclick="openFullDashboard()" title="Open the full Meeting Assistant">↗</button>
+    </div>
+
+    <div class="body" id="body">
+        <section class="pane" id="tipsPane">
+            <div class="pane-head">
+                <span>💡</span><span>Tips</span>
+                <span class="phase" id="phaseLabel">Idle</span>
+                <span class="grow"></span>
+                <button class="ibtn" id="tipsCollapseBtn" onclick="toggleCollapse('tips')" title="Collapse the tips" aria-expanded="true">▾</button>
+            </div>
+            <div class="scroll" id="tipsBox" data-i18n-skip></div>
+        </section>
+        <div class="split" id="split" title="Drag to resize · double-click to reset"></div>
+        <section class="pane" id="transcriptPane">
+            <div class="pane-head">
+                <span>💬</span><span>Transcript</span>
+                <span class="grow"></span>
+                <button class="ibtn" id="transcriptCollapseBtn" onclick="toggleCollapse('transcript')" title="Collapse the transcript" aria-expanded="true">▾</button>
+            </div>
+            <div class="scroll" id="transcriptBox" data-i18n-skip></div>
+            <button class="live-jump" id="liveJump" onclick="returnToLive()">↓ Live</button>
+        </section>
+    </div>
+
+<script>
+"use strict";
+
+// ------------------------------------------------------------------
+// Per-viewer preferences (font size, layout, split, collapsed panes)
+// ------------------------------------------------------------------
+const PREFS_KEY = "even-brain:mini-window";
+const prefs = Object.assign(
+    { fontPx: 16, layout: "stack", tipsRatio: 0.42, collapsed: "" },
+    (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY) || "{}"); } catch { return {}; } })()
+);
+function savePrefs() { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch {} }
+
+const bodyEl = document.getElementById("body");
+const tipsPane = document.getElementById("tipsPane");
+const splitEl = document.getElementById("split");
+
+function applyPrefs() {
+    document.documentElement.style.setProperty("--fs", `${prefs.fontPx}px`);
+    bodyEl.classList.toggle("side", prefs.layout === "side");
+    bodyEl.classList.toggle("tips-collapsed", prefs.collapsed === "tips");
+    bodyEl.classList.toggle("transcript-collapsed", prefs.collapsed === "transcript");
+    document.getElementById("tipsCollapseBtn").textContent = prefs.collapsed === "tips" ? "▸" : "▾";
+    document.getElementById("transcriptCollapseBtn").textContent = prefs.collapsed === "transcript" ? "▸" : "▾";
+    document.getElementById("tipsCollapseBtn").setAttribute("aria-expanded", String(prefs.collapsed !== "tips"));
+    document.getElementById("transcriptCollapseBtn").setAttribute("aria-expanded", String(prefs.collapsed !== "transcript"));
+    // The split is a ratio, not pixels: resizing the mini window keeps the
+    // proportion the user chose.
+    tipsPane.style.flexBasis = `${Math.round(prefs.tipsRatio * 1000) / 10}%`;
+}
+function bumpFont(delta) {
+    prefs.fontPx = Math.max(11, Math.min(30, prefs.fontPx + delta * 2));
+    savePrefs(); applyPrefs(); scrollToLiveIfFollowing();
+}
+function toggleLayout() {
+    prefs.layout = prefs.layout === "side" ? "stack" : "side";
+    savePrefs(); applyPrefs();
+}
+function toggleCollapse(which) {
+    // A collapsed pane gives its height to the other one.
+    prefs.collapsed = prefs.collapsed === which ? "" : which;
+    savePrefs(); applyPrefs(); scrollToLiveIfFollowing();
+}
+
+// Drag-resize between tips and transcript.
+(function wireSplit() {
+    let dragging = false;
+    splitEl.addEventListener("pointerdown", (e) => {
+        dragging = true;
+        splitEl.classList.add("dragging");
+        splitEl.setPointerCapture(e.pointerId);
+        e.preventDefault();
+    });
+    splitEl.addEventListener("pointermove", (e) => {
+        if (!dragging) return;
+        const rect = bodyEl.getBoundingClientRect();
+        const side = prefs.layout === "side";
+        const pos = side ? (e.clientX - rect.left) / rect.width : (e.clientY - rect.top) / rect.height;
+        prefs.tipsRatio = Math.max(0.12, Math.min(0.85, pos));
+        applyPrefs();
+    });
+    const end = () => {
+        if (!dragging) return;
+        dragging = false;
+        splitEl.classList.remove("dragging");
+        savePrefs();
+    };
+    splitEl.addEventListener("pointerup", end);
+    splitEl.addEventListener("pointercancel", end);
+    splitEl.addEventListener("dblclick", () => { prefs.tipsRatio = 0.42; savePrefs(); applyPrefs(); });
+})();
+
+function openFullDashboard() {
+    // Inside Picture-in-Picture the page is an iframe; its top is the PiP
+    // window, whose opener is the dashboard tab.
+    try {
+        const opener = window.top.opener || window.opener;
+        if (opener && !opener.closed && opener.location.pathname === "/v1/meeting/dashboard") { opener.focus(); return; }
+    } catch {}
+    window.open("/v1/meeting/dashboard", "_blank");
+}
+
+// ------------------------------------------------------------------
+// Helpers
+// ------------------------------------------------------------------
+function escapeHtml(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+// Same rule as the dashboard: a model that answered with raw JSON still shows
+// the readable field, never the braces.
+function readableText(value) {
+    const text = String(value || "").trim();
+    if (!text) return "";
+    if (!/^[{[]/.test(text) && !/^"?\w+"?\s*:\s*"/.test(text)) return text;
+    for (const key of ["suggestedResponse", "suggestion", "suggestedQuestion", "answer", "text"]) {
+        const match = text.match(new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`));
+        if (match && match[1].trim()) return match[1].replace(/\\"/g, '"').replace(/\\n/g, " ").trim();
+    }
+    return "";
+}
+function fmtDuration(ms) {
+    const total = Math.max(0, Math.floor((ms || 0) / 1000));
+    const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
+    return h ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
+}
+
+// ------------------------------------------------------------------
+// Meeting clock + status
+// ------------------------------------------------------------------
+let clockAnchor = null;   // { elapsedMs, localAtMs, running }
+let recording = false;
+let startedAt = null;
+let currentMode = null;
+let latestPhase = "idle";
+
+function adoptMeetingClock(clock) {
+    if (!clock || typeof clock !== "object") return;
+    const elapsedMs = Number(clock.elapsedMs);
+    if (!Number.isFinite(elapsedMs)) return;
+    clockAnchor = { elapsedMs, localAtMs: Date.now(), running: clock.state === "running" };
+}
+function tickClock() {
+    if (!clockAnchor) return;
+    const ms = clockAnchor.elapsedMs + (clockAnchor.running ? Date.now() - clockAnchor.localAtMs : 0);
+    document.getElementById("timer").textContent = fmtDuration(ms);
+}
+setInterval(tickClock, 1000);
+
+const MODE_LABELS = {
+    conversation: "Conversation", meeting: "Meeting", interview: "Interview (candidate)",
+    interviewer: "Interviewer", presentation: "Presentation", lecture: "Lecture",
+};
+const PHASES = {
+    off: "Off", idle: "Idle", listening: "Listening", detecting: "Question detected",
+    insufficient_context: "Need context", generating: "Generating", ready: "Ready",
+    held: "Held", error: "Error",
+};
+function setPhase(phase) {
+    if (!PHASES[phase]) return;
+    latestPhase = phase;
+    // The "· " lives in CSS so the DOM translator sees the bare phrase.
+    document.getElementById("phaseLabel").textContent = PHASES[phase];
+    if (!tipOwned()) renderTips();
+}
+function applyStatus(s) {
+    if (!s || typeof s !== "object") return;
+    adoptMeetingClock(s.meetingClock);
+    tickClock();
+    if (typeof s.recording === "boolean") recording = s.recording;
+    if ("startedAt" in s) startedAt = s.startedAt;
+    const dot = document.getElementById("recDot");
+    dot.className = `dot${recording ? " rec" : startedAt ? " paused" : ""}`;
+    dot.title = recording ? "Recording" : startedAt ? "Paused" : "Idle";
+
+    const modeChanged = s.mode && s.mode !== currentMode;
+    if (modeChanged) currentMode = s.mode;
+    if (currentMode && (modeChanged || s.meetingTitle !== undefined)) {
+        // [data-i18n-skip]: the title is user content; the mode name goes through t().
+        document.getElementById("modeLabel").textContent =
+            [s.meetingTitle, t(MODE_LABELS[currentMode] || currentMode)].filter(Boolean).join(" · ");
+    }
+    if (modeChanged) { loadAnswerAction(); refreshTip(); }
+    if (!recording && !startedAt) setPhase("idle");
+    else if (s.qaPhase) setPhase(s.qaPhase);
+
+    if (Array.isArray(s.speakerSegments)) {
+        // The poll is the safety net behind the socket; its interim text is
+        // only trusted while the socket is down, so a 3 s old snapshot never
+        // overwrites fresher live text.
+        const outcome = MeetingStreamReducer.applyStreamMessage(streamState, {
+            type: "transcript",
+            sessionId: s.sessionId,
+            displayMode: "original",
+            speakerSegments: s.speakerSegments,
+            partial: socketOpen ? streamState.partial : (typeof s.sttPartial === "string" ? s.sttPartial : ""),
+        });
+        if (outcome.cleared) clearTip();
+        scheduleTranscript(outcome.cleared);
+    }
+}
+async function pollStatus() {
+    try {
+        const s = await fetch("/v1/meeting/status", { cache: "no-store" }).then((r) => r.json());
+        applyStatus(s);
+    } catch {}
+}
+
+// ------------------------------------------------------------------
+// Transcript
+// ------------------------------------------------------------------
+const streamState = MeetingStreamReducer.createStreamState();
+const transcriptBox = document.getElementById("transcriptBox");
+const MAX_ROWS = 80;   // the mini window is for "what is being said now"
+let following = true;
+
+function speakerLabelFor(seg) {
+    return seg.speakerLabel && seg.speakerId && seg.speakerId !== "person-unknown" ? seg.speakerLabel : "";
+}
+let transcriptQueued = false;
+let transcriptForce = false;
+function scheduleTranscript(force) {
+    if (force) transcriptForce = true;
+    if (transcriptQueued) return;
+    transcriptQueued = true;
+    // A timer, never rAF — see the header comment.
+    setTimeout(() => {
+        transcriptQueued = false;
+        const f = transcriptForce;
+        transcriptForce = false;
+        renderTranscript(f);
+    }, 60);
+}
+const rowNodes = new Map();   // key -> { node, text }
+let partialNode = null;
+function renderTranscript(force) {
+    const all = streamState.segments || [];
+    const segments = all.slice(-MAX_ROWS);
+    const partial = streamState.partial || "";
+    if (force) { transcriptBox.innerHTML = ""; rowNodes.clear(); partialNode = null; }
+    if (!segments.length && !partial) {
+        if (!transcriptBox.querySelector(".empty")) {
+            transcriptBox.innerHTML = `<div class="empty">${escapeHtml(t("Transcription appears here as soon as the meeting starts."))}</div>`;
+            rowNodes.clear(); partialNode = null;
+        }
+        return;
+    }
+    const empty = transcriptBox.querySelector(".empty");
+    if (empty) empty.remove();
+
+    const offset = all.length - segments.length;
+    const seen = new Set();
+    let cursor = transcriptBox.firstChild;
+    segments.forEach((seg, i) => {
+        const key = seg.id != null ? `id:${seg.id}` : `ix:${offset + i}:${seg.startMs ?? ""}`;
+        seen.add(key);
+        let entry = rowNodes.get(key);
+        if (!entry) {
+            const node = document.createElement("p");
+            node.className = "seg";
+            const who = document.createElement("span");
+            who.className = "who";
+            node.appendChild(who);
+            node.appendChild(document.createTextNode(""));
+            entry = { node, text: null, who: null };
+            rowNodes.set(key, entry);
+            transcriptBox.insertBefore(node, cursor);
+        } else if (entry.node !== cursor) {
+            transcriptBox.insertBefore(entry.node, cursor);
+        }
+        const label = speakerLabelFor(seg);
+        if (entry.who !== label) { entry.node.childNodes[0].textContent = label; entry.who = label; }
+        if (entry.text !== seg.text) { entry.node.childNodes[1].nodeValue = seg.text || ""; entry.text = seg.text; }
+        cursor = entry.node.nextSibling;
+    });
+    for (const [key, entry] of [...rowNodes.entries()]) {
+        if (seen.has(key)) continue;
+        entry.node.remove();
+        rowNodes.delete(key);
+    }
+    if (partial) {
+        if (!partialNode) { partialNode = document.createElement("p"); partialNode.className = "seg partial"; }
+        if (partialNode.textContent !== partial) partialNode.textContent = partial;
+        if (partialNode.parentNode !== transcriptBox || partialNode.nextSibling) transcriptBox.appendChild(partialNode);
+    } else if (partialNode && partialNode.parentNode) {
+        partialNode.remove();
+    }
+    scrollToLiveIfFollowing();
+}
+function scrollToLiveIfFollowing() {
+    if (following) transcriptBox.scrollTop = transcriptBox.scrollHeight;
+}
+function returnToLive() {
+    following = true;
+    scrollToLiveIfFollowing();
+    document.getElementById("liveJump").classList.remove("show");
+}
+transcriptBox.addEventListener("scroll", () => {
+    const near = transcriptBox.scrollHeight - transcriptBox.scrollTop - transcriptBox.clientHeight <= 60;
+    if (near === following) return;
+    following = near;
+    document.getElementById("liveJump").classList.toggle("show", !following);
+}, { passive: true });
+
+// ------------------------------------------------------------------
+// Tips (Answer Assistant QA events, or interview hints)
+// ------------------------------------------------------------------
+const tipsBox = document.getElementById("tipsBox");
+let currentQa = null;       // QA event from /v1/qa/current or a qa_event push
+let currentHint = null;     // { strategy, hint, holding } in interview modes
+let quickLog = "";
+let qaSeq = 0;
+
+const TYPE_LABELS = {
+    QUESTION: "❔ Question", TERM: "✳ Technical term", PROJECT_CONTEXT: "ℹ Context",
+    DECISION: "⚖ Decision", CONTRADICTION: "⚠ Contradiction", RISK: "⚠ Risk",
+    ACTION: "☑ Action", DEADLINE: "⏰ Deadline", DEPENDENCY: "🔗 Dependency", REQUIREMENT: "☑ Requirement",
+};
+function isInterviewMode() { return currentMode === "interview" || currentMode === "interviewer"; }
+function tipOwned() { return Boolean(currentQa || (currentHint && currentHint.hint) || quickLog); }
+function clearTip() { currentQa = null; currentHint = null; quickLog = ""; renderTips(); }
+
+function keyPoints(points) {
+    const list = (Array.isArray(points) ? points : []).map(readableText).filter(Boolean).slice(0, 3);
+    return list.length ? `<ol>${list.map((p) => `<li>${escapeHtml(p)}</li>`).join("")}</ol>` : "";
+}
+function renderTips() {
+    let html = "";
+    if (quickLog) html += `<div class="tip"><div class="answer">${escapeHtml(quickLog)}</div></div>`;
+    if (currentHint && currentHint.hint) {
+        const h = currentHint.hint;
+        const asker = currentHint.strategy === "interviewer_question";
+        const primary = asker ? h.primaryQuestion : (h.shortAnswer || h.standardAnswer || h.note);
+        const more = asker ? h.optionalFollowUp : "";
+        html += `<div class="tip">
+            <div class="kind">${escapeHtml(t(asker ? "Next question" : "Suggested answer"))}${currentHint.holding ? `<span class="held">📌 ${escapeHtml(t("held"))}</span>` : ""}</div>
+            ${!asker && h.questionText ? `<div class="question">${escapeHtml(h.questionText)}</div>` : ""}
+            ${keyPoints(h.keyPoints)}
+            ${readableText(primary) ? `<div class="answer">${escapeHtml(readableText(primary))}</div>` : ""}
+            ${readableText(more) ? `<div class="more">${escapeHtml(readableText(more))}</div>` : ""}
+        </div>`;
+    } else if (currentQa) {
+        const q = currentQa;
+        const answer = readableText(q.suggestedResponse) || readableText(q.suggestion);
+        const secondary = answer && readableText(q.suggestion) !== answer ? readableText(q.suggestion) : "";
+        const missing = readableText(q.suggestedQuestion);
+        html += `<div class="tip">
+            <div class="kind">${escapeHtml(t(TYPE_LABELS[q.type] || "💡 Tip"))}</div>
+            ${q.triggerText ? `<div class="question">${escapeHtml(q.triggerText)}</div>` : ""}
+            ${keyPoints(q.keyPoints)}
+            ${answer ? `<div class="answer">${escapeHtml(answer)}</div>` : ""}
+            ${secondary ? `<div class="more">${escapeHtml(secondary)}</div>` : ""}
+            ${missing ? `<div class="more">❓ ${escapeHtml(missing)}</div>` : ""}
+            ${!answer && !secondary && !missing ? `<div class="empty">${escapeHtml(t("The model returned no readable answer."))}</div>` : ""}
+        </div>`;
+    }
+    if (!html) {
+        const waiting = !recording && !startedAt ? "Start the meeting in Even Brain and tips appear here."
+            : isInterviewMode() ? "Listening for the question to suggest an answer…"
+            : "Watching for questions, decisions, risks and actions.";
+        html = `<div class="empty">${escapeHtml(t(waiting))}</div>`;
+    }
+    tipsBox.innerHTML = html;
+}
+async function refreshTip() {
+    const seq = ++qaSeq;
+    try {
+        if (isInterviewMode()) {
+            const data = await fetch("/v1/hints/current", { cache: "no-store" }).then((r) => r.json());
+            if (seq !== qaSeq) return;
+            currentQa = null;
+            currentHint = { strategy: data.strategy, hint: data.hint || null, holding: data.holding === true };
+        } else {
+            const data = await fetch("/v1/qa/current", { cache: "no-store" }).then((r) => r.json());
+            if (seq !== qaSeq) return;
+            currentHint = null;
+            currentQa = data.event || null;
+        }
+        renderTips();
+    } catch {}
+}
+
+// The one action the mini window offers: ask the Answer Assistant now.
+function isAnswerAction(action) {
+    return /\b(answer|respond|resposta|responder|répond)/i.test(`${action.id || ""} ${action.label || ""}`);
+}
+async function loadAnswerAction() {
+    const slot = document.getElementById("answerSlot");
+    try {
+        const data = await fetch("/v1/meeting/quick-actions").then((r) => r.json());
+        const action = (data.actions || []).find(isAnswerAction);
+        slot.innerHTML = "";
+        if (!action) return;
+        const btn = document.createElement("button");
+        btn.className = "ibtn primary";
+        btn.textContent = `💡 ${action.label}`;
+        btn.title = action.instruction || "";
+        btn.onclick = async () => {
+            const original = btn.textContent;
+            btn.disabled = true; btn.textContent = "…";
+            try {
+                const data = await fetch("/v1/meeting/quick-action/run", {
+                    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: action.id }),
+                }).then((r) => r.json());
+                if (!data.ok) { quickLog = `⚠ ${data.error || "failed"}`; renderTips(); }
+            } catch {}
+            finally { btn.disabled = false; btn.textContent = original; }
+        };
+        slot.appendChild(btn);
+    } catch {}
+}
+
+// ------------------------------------------------------------------
+// Live stream
+// ------------------------------------------------------------------
+let ws = null;
+let socketOpen = false;
+let reconnectTimer = null;
+function connect() {
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (ws) { try { ws.onclose = null; ws.close(); } catch {} ws = null; }
+    const url = (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host + "/v1/meeting/stream";
+    const socket = new WebSocket(url);
+    ws = socket;
+    socket.onopen = () => { if (socket !== ws) return; socketOpen = true; document.getElementById("connState").hidden = true; };
+    socket.onmessage = (event) => {
+        if (socket !== ws) return;
+        let data;
+        try { data = JSON.parse(event.data); } catch { return; }
+        handleMessage(data);
+    };
+    socket.onclose = () => {
+        if (socket !== ws) return;
+        ws = null; socketOpen = false;
+        document.getElementById("connState").hidden = false;
+        reconnectTimer = setTimeout(connect, 3000);
+    };
+}
+function handleMessage(data) {
+    if (data.type === "transcript" || data.type === "transcript_partial") {
+        if (data.meetingClock) { adoptMeetingClock(data.meetingClock); tickClock(); }
+        const outcome = MeetingStreamReducer.applyStreamMessage(streamState, data);
+        if (outcome.ignored) return;
+        if (outcome.cleared) clearTip();
+        if (outcome.changed) scheduleTranscript(outcome.cleared);
+        return;
+    }
+    if (data.type === "qa") {
+        if (data.reset) { quickLog = ""; currentQa = null; renderTips(); return; }
+        if (data.text) { quickLog = data.text; renderTips(); }
+    } else if (data.type === "qa_event" && data.event) {
+        qaSeq += 1;   // a push beats any GET still in flight
+        currentHint = null;
+        currentQa = data.event;
+        renderTips();
+        setPhase("ready");
+    } else if (data.type === "live_hint" && data.hint) {
+        qaSeq += 1;
+        currentQa = null;
+        currentHint = { strategy: data.strategy, hint: data.hint, holding: false };
+        renderTips();
+        setPhase("ready");
+    } else if (data.type === "status") {
+        adoptMeetingClock(data.meetingClock);
+        tickClock();
+        if (typeof data.recording === "boolean") applyStatus({ recording: data.recording });
+    }
+}
+
+// ------------------------------------------------------------------
+// i18n: the Meeting Assistant language (pt / en / fr) applies here too.
+// ------------------------------------------------------------------
+// The tip and transcript boxes are [data-i18n-skip] (user content), so the
+// few UI strings drawn inside them go through t(). t() answers null for a
+// phrase it does not know; the English original is the fallback.
+function t(text) {
+    if (!window.EBI18n || typeof window.EBI18n.t !== "function") return text;
+    const out = window.EBI18n.t(text);
+    return out == null ? text : out;
+}
+
+applyPrefs();
+renderTips();
+renderTranscript(true);
+if (window.EBI18n) {
+    // The language arrives asynchronously; redraw the boxes it cannot reach.
+    Promise.resolve(window.EBI18n.init()).then(() => { renderTips(); renderTranscript(true); }).catch(() => {});
+}
+connect();
+pollStatus();
+// The status poll is the safety net. Unlike the dashboard it keeps running
+// while hidden: a mini window that is not visible is not being read, but a
+// Picture-in-Picture window can report itself hidden while it is on screen.
+setInterval(pollStatus, 3000);
+// Tips in interview modes are pulled, not only pushed ("held" changes).
+setInterval(() => { if (isInterviewMode()) refreshTip(); }, 5000);
+</script>
+</body>
+</html>

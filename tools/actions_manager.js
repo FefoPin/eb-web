@@ -3,24 +3,21 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 
+// Generic on purpose. These seed `99_Config/actions.yaml` on the first run of a
+// NEW vault only; an existing vault keeps the list it already wrote. They used
+// to be the maintainer's own projects (his employer, products, and a family
+// member's name), which a stranger's fresh install then showed in its
+// project picker.
 const DEFAULT_ACTION_PROJECTS = [
-  "Checkout",
-  "Atlas",
   "Work",
-  "Business Analysis",
-  "Career / Interviews",
-  "Even Brain",
-  "Even G2",
-  "Automation / AI",
   "Personal",
+  "Career",
   "Finance / Taxes",
   "Family",
-  "Family",
   "Home / Admin",
+  "Health",
   "Travel",
-  "Fitness",
-  "Nutrition",
-  "Digital Content",
+  "Learning",
 ];
 
 const DEFAULT_PRIORITIES = [
@@ -128,13 +125,18 @@ function defaultActionConfig() {
     project_aliases: {
       Pessoal: "Personal",
       Trabalho: "Work",
-      "EvenBrain": "Even Brain",
-      "EvenG2": "Even G2",
     },
     retry_policy: {
       max_attempts: 5,
       base_delay_minutes: 5,
       max_delay_minutes: 240,
+    },
+    // Limits on the bulk resend (brain_sync), not on the sync of a freshly
+    // created action. Without it, the first run after an outage pushes the
+    // whole backlog — hundreds of stale or machine-extracted actions — at once.
+    todoist_bulk_sync: {
+      max_age_days: 7,
+      excluded_sources: "capture",
     },
     default_filter: "open",
   };
@@ -167,6 +169,10 @@ function writeDefaultActionConfig(file, config = defaultActionConfig()) {
     `  max_attempts: ${config.retry_policy.max_attempts}`,
     `  base_delay_minutes: ${config.retry_policy.base_delay_minutes}`,
     `  max_delay_minutes: ${config.retry_policy.max_delay_minutes}`,
+    "",
+    "todoist_bulk_sync:",
+    `  max_age_days: ${config.todoist_bulk_sync.max_age_days}`,
+    `  excluded_sources: ${yamlValue(config.todoist_bulk_sync.excluded_sources)}`,
     "",
     `default_filter: ${yamlValue(config.default_filter)}`,
     "",
@@ -226,6 +232,10 @@ function parseActionConfigYaml(text) {
     if (section === "retry_policy") {
       const attr = line.match(/^\s{2}([A-Za-z0-9_-]+):\s*(.*)$/);
       if (attr) config.retry_policy[attr[1]] = Number(attr[2]);
+    }
+    if (section === "todoist_bulk_sync") {
+      const attr = line.match(/^\s{2}([A-Za-z0-9_-]+):\s*(.*)$/);
+      if (attr) config.todoist_bulk_sync[attr[1]] = attr[1] === "max_age_days" ? Number(attr[2]) : parseScalar(attr[2]);
     }
   }
 
@@ -752,6 +762,7 @@ module.exports = {
   completeAction,
   createAction,
   defaultActionConfig,
+  parseActionConfigYaml,
   findActionById,
   findActionByTodoistId,
   inferRootForFile,

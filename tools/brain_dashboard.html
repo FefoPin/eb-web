@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <title>Even Brain Cockpit</title>
+  <title>Even Brain</title>
   <script src="/v1/instance-badge.js" defer></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -110,7 +110,7 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
 .g2-kv-label{font:500 9.5px 'IBM Plex Mono',monospace;color:#5f6b65;text-transform:uppercase;letter-spacing:.08em}
 .g2-kv-value{font:600 12px 'IBM Plex Mono',monospace;color:#c9d3ce;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}
 @media(max-width:850px){.g2-simulator-shell{grid-template-columns:1fr}.g2-display-canvas{font-size:14px}.g2-footer-container{font-size:12px}}
-/* Full-bleed tab panels (Conversas, Treino).
+/* Full-bleed tab panels (Conversas, Treino, Saúde).
    The stack above a tab panel is 104px of sticky top bar PLUS a 44px alert
    banner that is only there when a service needs attention — so any hardcoded
    `calc(100vh - Npx)` is wrong half the time (it used to be 118px, which both
@@ -154,6 +154,7 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
   <select aria-label="System language" value="{{ uiLanguage }}" onchange="{{ changeUiLanguage }}" style="background:#101614;border:1px solid rgba(255,255,255,.14);color:#e6ece8;border-radius:8px;padding:8px 9px;font:600 12px 'IBM Plex Sans',sans-serif;cursor:pointer">
     <option value="en">English</option><option value="pt">Português</option><option value="fr">Français</option>
   </select>
+  <button title="{{ tourTitle }}" onclick="{{ openTour }}" style="background:#101614;border:1px solid rgba(224,168,39,.45);color:#f0c25a;border-radius:8px;padding:8px 11px;font:600 12px 'IBM Plex Sans',sans-serif;cursor:pointer;white-space:nowrap">🎮 {{ tourButtonLabel }}</button>
   <button title="{{ flowsButtonTitle }}" onclick="{{ openFlows }}" style="background:#101614;border:1px solid rgba(39,224,138,.35);color:#7befb6;border-radius:8px;padding:8px 11px;font:600 12px 'IBM Plex Sans',sans-serif;cursor:pointer">🧭 {{ flowsButtonLabel }}</button>
   <button style="background:#27e08a;color:#04130c;border:0;border-radius:8px;padding:9px 16px;font:600 13px 'IBM Plex Sans',sans-serif;cursor:pointer" style-hover="background:#5fefac" onclick="{{ syncCalendarNow }}">Sincronizar</button>
 </div>
@@ -171,6 +172,117 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
       <button onclick="{{ closeFlows }}" aria-label="Close" style="background:transparent;border:0;color:#a3b2aa;font-size:18px;cursor:pointer">✕</button>
     </div>
     <iframe title="How it works" src="{{ flowsSrc }}" style="flex:1;width:100%;border:0;background:#070a09"></iframe>
+  </div>
+</sc-if>
+
+<!-- ══════════ FIRST STEPS: the game-like tour (TOUR_MISSIONS) ══════════
+     A card in the corner, not a modal: the user does each mission on the real
+     tab behind it, and the card ticks itself when the cockpit sees it done. -->
+<sc-if value="{{ tourOpen }}" hint-placeholder-val="{{ false }}">
+  <div role="dialog" aria-label="{{ tourTitle }}" data-tour-card style="position:fixed;right:16px;bottom:16px;width:min(410px,calc(100vw - 32px));max-height:calc(100dvh - 96px);overflow:auto;z-index:75;background:#0c1210;border:1px solid rgba(224,168,39,.45);border-radius:14px;box-shadow:0 18px 48px rgba(0,0,0,.7);padding:14px 16px;color:#e6ece8;font:13px/1.5 'IBM Plex Sans',sans-serif">
+    <div style="display:flex;align-items:center;gap:8px">
+      <span style="font-weight:700;font-size:14px">🎮 {{ tourTitle }}</span>
+      <span style="font:600 11px 'IBM Plex Mono',monospace;color:#f0c25a;background:rgba(224,168,39,.12);border-radius:99px;padding:2px 8px">{{ tourLevel }}</span>
+      <span style="flex:1"></span>
+      <span style="font:600 12px 'IBM Plex Mono',monospace;color:#7befb6">{{ tourPercent }}</span>
+      <button onclick="{{ closeTour }}" aria-label="{{ tourCloseLabel }}" title="{{ tourCloseLabel }}" style="background:transparent;border:0;color:#a3b2aa;font-size:16px;cursor:pointer;padding:0 2px">✕</button>
+    </div>
+    <div style="height:6px;background:#1a2420;border-radius:99px;margin:10px 0 10px;overflow:hidden"><div style="{{ tourBarStyle }}"></div></div>
+    <div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:12px">
+      <sc-for list="{{ tourDots }}" as="dot" hint-placeholder-count="10">
+        <button onclick="{{ dot.go }}" title="{{ dot.title }}" aria-label="{{ dot.title }}" style="{{ dot.style }}">{{ dot.icon }}</button>
+      </sc-for>
+    </div>
+    <sc-if value="{{ tourIsMission }}" hint-placeholder-val="{{ true }}">
+      <div style="font:600 10px 'IBM Plex Mono',monospace;letter-spacing:.8px;color:#7d8a83;text-transform:uppercase">{{ tourStepLabel }}</div>
+      <div style="font-weight:700;font-size:16px;margin:2px 0 8px">{{ tourMissionTitle }}</div>
+      <b style="display:block;font:600 10px 'IBM Plex Mono',monospace;letter-spacing:.8px;color:#7befb6;text-transform:uppercase">{{ tourWhyLabel }}</b>
+      <div style="color:#b9c6bf;margin-bottom:8px">{{ tourWhy }}</div>
+      <b style="display:block;font:600 10px 'IBM Plex Mono',monospace;letter-spacing:.8px;color:#7befb6;text-transform:uppercase">{{ tourTodoLabel }}</b>
+      <div style="display:flex;flex-direction:column;gap:3px;color:#d5ddd8;margin-bottom:10px">
+        <sc-for list="{{ tourTodo }}" as="item" hint-placeholder-count="3"><div>{{ item.text }}</div></sc-for>
+      </div>
+      <sc-if value="{{ tourHasTip }}" hint-placeholder-val="{{ false }}">
+        <div style="background:rgba(224,168,39,.08);border:1px solid rgba(224,168,39,.25);border-radius:8px;padding:8px 10px;color:#e8d6a8;font-size:12.5px;margin-bottom:10px">{{ tourTip }}</div>
+      </sc-if>
+      <sc-if value="{{ tourHasFields }}" hint-placeholder-val="{{ false }}">
+        <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px">
+          <sc-for list="{{ tourFields }}" as="f" hint-placeholder-count="2">
+            <label style="display:flex;flex-direction:column;gap:3px">
+              <span style="display:flex;gap:6px;align-items:baseline;flex-wrap:wrap;font-size:12px;color:#b9c6bf">{{ f.label }}<span style="color:#27e08a;font-size:11px">{{ f.status }}</span><sc-if value="{{ f.hasLink }}" hint-placeholder-val="{{ false }}"><a href="{{ f.link }}" target="_blank" rel="noopener" style="color:#7befb6;font-size:11px">{{ f.linkLabel }}</a></sc-if></span>
+              <input type="{{ f.type }}" value="{{ f.value }}" oninput="{{ f.oninput }}" placeholder="{{ f.placeholder }}" autocomplete="off" spellcheck="false" style="background:#101614;border:1px solid rgba(255,255,255,.14);color:#e6ece8;border-radius:7px;padding:7px 9px;font-size:12.5px;outline:none" style-focus="border-color:rgba(39,224,138,.5)">
+            </label>
+          </sc-for>
+          <button onclick="{{ tourSave }}" disabled="{{ tourBusy }}" style="align-self:flex-start;background:#27e08a;border:0;color:#04130c;border-radius:8px;padding:7px 14px;font:600 12.5px 'IBM Plex Sans',sans-serif;cursor:pointer">{{ tourSaveLabel }}</button>
+        </div>
+      </sc-if>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px">
+        <sc-for list="{{ tourButtons }}" as="b" hint-placeholder-count="0">
+          <button onclick="{{ b.go }}" disabled="{{ tourBusy }}" style="background:#101614;border:1px solid rgba(39,224,138,.45);color:#7befb6;border-radius:8px;padding:7px 12px;font:600 12px 'IBM Plex Sans',sans-serif;cursor:pointer">{{ b.label }}</button>
+        </sc-for>
+      </div>
+      <sc-if value="{{ tourHasFile }}" hint-placeholder-val="{{ false }}">
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;color:#b9c6bf;margin-bottom:8px">{{ tourFileLabel }}
+          <input type="file" accept=".json,application/json" onchange="{{ tourFileChange }}" style="font-size:12px;color:#b9c6bf">
+        </label>
+      </sc-if>
+      <sc-if value="{{ tourHasLinks }}" hint-placeholder-val="{{ false }}">
+        <div style="display:flex;flex-direction:column;gap:4px;margin-bottom:8px">
+          <sc-for list="{{ tourLinks }}" as="l" hint-placeholder-count="0"><a href="{{ l.href }}" target="_blank" rel="noopener" style="color:#7befb6;font-size:12.5px">{{ l.label }}</a></sc-for>
+        </div>
+      </sc-if>
+      <sc-if value="{{ tourHasNotice }}" hint-placeholder-val="{{ false }}">
+        <div role="status" style="{{ tourNoticeStyle }}">{{ tourNoticeText }}</div>
+      </sc-if>
+      <sc-if value="{{ tourHasLater }}" hint-placeholder-val="{{ false }}">
+        <div style="font-size:11.5px;color:#7d8a83;margin:8px 0">🧭 {{ tourLaterLabel }}: <span style="color:#a3b2aa">{{ tourLater }}</span></div>
+      </sc-if>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span style="{{ tourStatusStyle }}">{{ tourStatus }}</span>
+        <sc-if value="{{ tourCanMarkDone }}" hint-placeholder-val="{{ false }}">
+          <button onclick="{{ tourMarkDone }}" style="background:transparent;border:1px solid rgba(39,224,138,.4);color:#7befb6;border-radius:8px;padding:5px 10px;font:600 12px 'IBM Plex Sans',sans-serif;cursor:pointer">{{ tourMarkDoneLabel }}</button>
+        </sc-if>
+      </div>
+    </sc-if>
+    <sc-if value="{{ tourIsTrophy }}" hint-placeholder-val="{{ false }}">
+      <div style="text-align:center;padding:6px 0 4px">
+        <div style="font-size:38px;line-height:1.2">🏆</div>
+        <div style="font-weight:700;font-size:16px;margin:4px 0">{{ tourTrophyTitle }}</div>
+        <div style="color:#b9c6bf">{{ tourTrophyText }}</div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:4px;margin-top:8px">
+        <sc-for list="{{ tourPending }}" as="p" hint-placeholder-count="0">
+          <button onclick="{{ p.go }}" style="text-align:left;background:#101614;border:1px solid rgba(255,255,255,.1);color:#e6ece8;border-radius:8px;padding:6px 10px;font:500 12.5px 'IBM Plex Sans',sans-serif;cursor:pointer">{{ p.label }}</button>
+        </sc-for>
+      </div>
+    </sc-if>
+    <div style="display:flex;gap:8px;margin-top:14px">
+      <sc-if value="{{ tourHasBack }}" hint-placeholder-val="{{ false }}">
+        <button onclick="{{ tourBack }}" style="background:#101614;border:1px solid rgba(255,255,255,.14);color:#e6ece8;border-radius:8px;padding:8px 12px;font:600 12px 'IBM Plex Sans',sans-serif;cursor:pointer">{{ tourBackLabel }}</button>
+      </sc-if>
+      <span style="flex:1"></span>
+      <sc-if value="{{ tourIsMission }}" hint-placeholder-val="{{ true }}">
+        <button onclick="{{ tourNext }}" style="background:#27e08a;border:0;color:#04130c;border-radius:8px;padding:8px 14px;font:600 12.5px 'IBM Plex Sans',sans-serif;cursor:pointer">{{ tourNextLabel }}</button>
+      </sc-if>
+      <sc-if value="{{ tourIsTrophy }}" hint-placeholder-val="{{ false }}">
+        <button onclick="{{ tourRestart }}" style="background:#101614;border:1px solid rgba(255,255,255,.14);color:#e6ece8;border-radius:8px;padding:8px 12px;font:600 12px 'IBM Plex Sans',sans-serif;cursor:pointer">{{ tourRestartLabel }}</button>
+        <button onclick="{{ closeTour }}" style="background:#27e08a;border:0;color:#04130c;border-radius:8px;padding:8px 14px;font:600 12.5px 'IBM Plex Sans',sans-serif;cursor:pointer">{{ tourCloseLabel }}</button>
+      </sc-if>
+    </div>
+  </div>
+</sc-if>
+
+<!-- ══════════ PAGE INTRO: what this tab is for + how to configure it ══════════ -->
+<sc-if value="{{ pageIntroVisible }}" hint-placeholder-val="{{ true }}">
+  <div data-page-intro style="display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap;background:#0b1210;border-bottom:1px solid rgba(39,224,138,.14);padding:10px 20px;font-size:12.5px;line-height:1.5;color:#b9c6bf">
+    <div style="flex:1 1 320px;min-width:0"><b style="display:block;font:600 10px 'IBM Plex Mono',monospace;letter-spacing:.8px;color:#7befb6;text-transform:uppercase">{{ pageIntroPurposeLabel }}</b>{{ pageIntroPurpose }}</div>
+    <div style="flex:1 1 420px;min-width:0"><b style="display:block;font:600 10px 'IBM Plex Mono',monospace;letter-spacing:.8px;color:#7befb6;text-transform:uppercase">{{ pageIntroConfigureLabel }}</b>{{ pageIntroConfigure }}</div>
+    <button onclick="{{ hidePageIntro }}" style="background:transparent;border:0;color:#7d8a83;font-size:11px;cursor:pointer;padding:2px 0">{{ pageIntroHideLabel }} ✕</button>
+  </div>
+</sc-if>
+<sc-if value="{{ pageIntroCollapsed }}" hint-placeholder-val="{{ false }}">
+  <div style="background:#0b1210;border-bottom:1px solid rgba(255,255,255,.05);padding:3px 20px">
+    <button onclick="{{ showPageIntro }}" style="background:transparent;border:0;color:#7d8a83;font-size:11px;cursor:pointer;padding:0">{{ pageIntroShowLabel }}</button>
   </div>
 </sc-if>
 
@@ -333,22 +445,22 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
       </div>
     </div>
 
-    <!-- Copilot — one panel, adapts by mode. QA cues in normal modes; the
+    <!-- Answer Assistant — one panel, adapts by mode. QA cues in normal modes; the
          interview answer view in Interview mode. -->
     <sc-if value="{{ qaPanelVisible }}">
     <div style="background:#0d1210;border:1px solid rgba(255,255,255,.07);border-radius:12px">
-      <div style="display:flex;align-items:center;justify-content:space-between;padding:11px 14px;border-bottom:1px solid rgba(255,255,255,.06);font-weight:600;font-size:12.5px"><span>QA Copilot</span><span style="font:500 10px 'IBM Plex Mono',monospace;color:#27e08a">{{ qaStateLabel }}</span></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:11px 14px;border-bottom:1px solid rgba(255,255,255,.06);font-weight:600;font-size:12.5px"><span>Answer Assistant</span><span style="font:500 10px 'IBM Plex Mono',monospace;color:#27e08a">{{ qaStateLabel }}</span></div>
       <pre style="padding:14px;font-size:12.5px;color:#e6ece8;white-space:pre-wrap;font-family:inherit;margin:0" id="qaBox">{{ qaText }}</pre>
       <div style="display:flex;gap:7px;flex-wrap:wrap;padding:0 14px 8px"><button onclick="{{ qaUseful }}" disabled="{{ qaButtonsDisabled }}" style="{{ qaUsefulStyle }}">{{ qaUsefulLabel }}</button><button onclick="{{ qaNotUseful }}" disabled="{{ qaButtonsDisabled }}" style="{{ qaNotUsefulStyle }}">{{ qaNotUsefulLabel }}</button><button onclick="{{ qaCreateAction }}" disabled="{{ qaButtonsDisabled }}" style="{{ qaActionStyle }}">{{ qaActionLabel }}</button><button onclick="{{ qaSaveDecision }}" disabled="{{ qaDecisionDisabled }}" style="{{ qaDecisionStyle }}">{{ qaDecisionLabel }}</button><button onclick="{{ qaDismiss }}" disabled="{{ qaButtonsDisabled }}" style="margin-left:auto;background:transparent;border:0;color:#7d8a83;padding:5px 9px;cursor:pointer">Dismiss</button></div>
       <sc-if value="{{ qaOperationMessage }}"><div style="padding:0 14px 12px;color:{{ qaOperationMessageColor }};font:500 11px 'IBM Plex Mono',monospace">{{ qaOperationMessage }}</div></sc-if>
     </div>
     </sc-if>
 
-    <!-- Interview mode: the same Copilot slot, showing the answer to help you speak -->
+    <!-- Interview mode: the same Answer Assistant slot, showing the answer to help you speak -->
     <sc-if value="{{ interviewPanelVisible }}">
     <div style="background:#0d1210;border:1px solid rgba(39,224,138,.22);border-radius:12px">
       <div style="display:flex;align-items:center;justify-content:space-between;padding:11px 14px;border-bottom:1px solid rgba(255,255,255,.06)">
-        <div style="display:flex;align-items:center;gap:8px"><span style="font-weight:600;font-size:12.5px">Copilot · Entrevista</span><span style="font:500 10px 'IBM Plex Mono',monospace;color:#5f6b65">{{ interviewStatusLabel }}</span></div>
+        <div style="display:flex;align-items:center;gap:8px"><span style="font-weight:600;font-size:12.5px">Assistente de Respostas · Entrevista</span><span style="font:500 10px 'IBM Plex Mono',monospace;color:#5f6b65">{{ interviewStatusLabel }}</span></div>
         <button title="Ajustes (cargo, empresa, frequência, tamanho da resposta, largura no G2)." onclick="{{ toggleInterviewSettings }}" style="background:transparent;border:1px solid rgba(255,255,255,.12);color:#7d8a83;border-radius:7px;padding:4px 10px;font-size:12px;cursor:pointer">⚙ Ajustes</button>
       </div>
       <!-- Collapsible settings — everything optional; prep notes are auto-processed on save -->
@@ -359,14 +471,14 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
           <div>
             <label style="display:block;font-size:11px;color:#c9efd9;font-weight:600;margin-bottom:3px">Cargo / Empresa</label>
             <div style="display:flex;gap:6px">
-              <input placeholder="Cargo (ex: BA/PO)" value="{{ interviewRole }}" onchange="{{ changeInterviewRole }}" style="flex:1;min-width:0;background:#101614;border:1px solid rgba(255,255,255,.12);color:#e6ece8;border-radius:7px;padding:6px 9px;font-size:12px">
+              <input placeholder="Cargo da vaga (opcional)" value="{{ interviewRole }}" onchange="{{ changeInterviewRole }}" style="flex:1;min-width:0;background:#101614;border:1px solid rgba(255,255,255,.12);color:#e6ece8;border-radius:7px;padding:6px 9px;font-size:12px">
               <input placeholder="Empresa" value="{{ interviewCompany }}" onchange="{{ changeInterviewCompany }}" style="flex:1;min-width:0;background:#101614;border:1px solid rgba(255,255,255,.12);color:#e6ece8;border-radius:7px;padding:6px 9px;font-size:12px">
             </div>
             <div style="font-size:10.5px;color:#7d8a83;line-height:1.45;margin-top:4px">Dão contexto ao modelo. Preenchidos, as respostas usam o vocabulário do cargo e citam a empresa. Vazios, a resposta fica genérica.</div>
           </div>
 
           <div>
-            <label style="display:block;font-size:11px;color:#c9efd9;font-weight:600;margin-bottom:3px">Dicas — quando o Copilot fala</label>
+            <label style="display:block;font-size:11px;color:#c9efd9;font-weight:600;margin-bottom:3px">Dicas — quando o Assistente de Respostas fala</label>
             <select value="{{ interviewFrequency }}" onchange="{{ changeInterviewFrequency }}" style="width:100%;background:#101614;border:1px solid rgba(255,255,255,.12);color:#e6ece8;border-radius:6px;padding:6px;font-size:11.5px"><option value="low">Poucas</option><option value="balanced">Equilibrado (padrão)</option><option value="high">Muitas</option></select>
             <div style="font-size:10.5px;color:#7d8a83;line-height:1.45;margin-top:4px">
               <b style="color:#a8b3ad">Poucas:</b> só perguntas óbvias (confiança ≥72%), 12s entre dicas, máx 4/min — menos ruído, pode perder pergunta.<br>
@@ -389,7 +501,7 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
 
         </div>
         <div style="font-size:10.5px;color:#7d8a83;line-height:1.5;margin-top:11px;padding-top:9px;border-top:1px solid rgba(255,255,255,.05)">
-          📎 <b style="color:#a8b3ad">Prep Notes viram o pacote ao salvar:</b> tudo que você escreve/anexa em Notas de Preparação é indexado e passa a fundamentar as respostas. O rodapé de cada resposta mostra a fonte usada — <b style="color:#a8b3ad">Prep Notes</b> (tirada das suas notas) ou <b style="color:#a8b3ad">modelo</b> (gerada na hora). Sem Prep Notes o Copilot ainda responde, mas genérico.
+          📎 <b style="color:#a8b3ad">Prep Notes viram o pacote ao salvar:</b> tudo que você escreve/anexa em Notas de Preparação é indexado e passa a fundamentar as respostas. O rodapé de cada resposta mostra a fonte usada — <b style="color:#a8b3ad">Prep Notes</b> (tirada das suas notas) ou <b style="color:#a8b3ad">modelo</b> (gerada na hora). Sem Prep Notes o Assistente de Respostas ainda responde, mas genérico.
         </div>
       </div>
       </sc-if>
@@ -623,7 +735,7 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
 <div style="padding:16px 20px 90px;max-width:1000px;margin:0 auto">
   <div style="background:#0d1210;border:1px solid rgba(255,255,255,.07);border-radius:12px;display:flex;flex-direction:column;height:calc(100vh - 200px);min-height:420px">
     <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid rgba(255,255,255,.06)">
-      <div style="font-weight:600;font-size:14px">Iris Chat Copilot <span style="font:400 11px 'IBM Plex Mono',monospace;color:#5f6b65">RAG · Vault + NotebookLM</span></div>
+      <div style="font-weight:600;font-size:14px">Iris Chat <span style="font:400 11px 'IBM Plex Mono',monospace;color:#5f6b65">RAG · Vault + NotebookLM</span></div>
       <button style="background:transparent;border:1px solid rgba(255,255,255,.12);color:#a8b3ad;border-radius:7px;padding:6px 12px;font:500 12px 'IBM Plex Sans',sans-serif;cursor:pointer" style-hover="color:#e6ece8" onclick="{{ clearChat }}">Limpar Conversa</button>
     </div>
     
@@ -658,6 +770,11 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
 <!-- ══════════ TREINO ══════════ -->
 <sc-if value="{{ showTreino }}" hint-placeholder-val="{{ false }}">
   <div class="eb-fullpanel"><iframe title="Primary workout of the day" src="/v1/workout/app?profile=primary&view=today&expanded=1"></iframe></div>
+</sc-if>
+
+<!-- ══════════ SAÚDE (Apple Health, kept on this PC) ══════════ -->
+<sc-if value="{{ showSaude }}" hint-placeholder-val="{{ false }}">
+  <div class="eb-fullpanel"><iframe title="Saúde: sono, atividade, coração e treinos" src="/v1/health/app"></iframe></div>
 </sc-if>
 
 <!-- ══════════ SISTEMA ══════════ -->
@@ -985,8 +1102,9 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
 <script type="text/x-dc" data-dc-script="" data-props='{{"accentColor":{"editor":"color","default":"#27e08a","tsType":"string","options":["#27e08a","#2ad4e0","#e0a827","#8b96d8"]},"compact":{"editor":"boolean","default":false,"tsType":"boolean"}}}'>
 
 const EVEN_BRAIN_I18N = [
+  ["Resumo", "Overview", "Aperçu"],
   ["Reuniões", "Meetings", "Réunions"], ["Ações", "Actions", "Actions"], ["Agenda", "Calendar", "Agenda"],
-  ["Pesquisa", "Search", "Recherche"], ["Treino", "Workout", "Entraînement"], ["Sistema", "System", "Système"],
+  ["Pesquisa", "Search", "Recherche"], ["Treino", "Workout", "Entraînement"], ["Saúde", "Health", "Santé"], ["Sistema", "System", "Système"],
   ["Conversas", "Conversations", "Conversations"],
   ["Próximo:", "Next:", "Suivant :"], ["Sincronizar", "Sync", "Synchroniser"], ["total", "total", "total"],
   ["AÇÕES ABERTAS", "OPEN ACTIONS", "ACTIONS OUVERTES"], ["AGENDA HOJE", "TODAY'S CALENDAR", "AGENDA DU JOUR"],
@@ -1013,7 +1131,7 @@ const EVEN_BRAIN_I18N = [
   ["Histórico de reuniões ·", "Meeting history ·", "Historique des réunions ·"],
   ["Close", "Close", "Fermer"], ["Boundary", "Boundary", "Limite"], ["Answer", "Answer", "Répondre"],
   ["Completo", "Full", "Complet"], ["Decisões e ações", "Decisions and actions", "Décisions et actions"],
-  ["QA Copilot — Respostas Automáticas", "QA Copilot — Automatic Answers", "Copilote QA — Réponses automatiques"],
+  ["Assistente de Respostas — Respostas Automáticas", "Answer Assistant — Automatic Answers", "Assistant de réponses — Réponses automatiques"],
   ["Notas de Preparação", "Preparation Notes", "Notes de préparation"], ["contexto p/ próxima gravação", "context for the next recording", "contexte pour le prochain enregistrement"],
   ["Salvar Notas", "Save Notes", "Enregistrer les notes"], ["Limpar", "Clear", "Effacer"],
   ["📎 Anexar (até 5 — TXT, PDF, Word)", "📎 Attach (up to 5 — TXT, PDF, Word)", "📎 Joindre (jusqu’à 5 — TXT, PDF, Word)"],
@@ -1053,6 +1171,286 @@ const EVEN_BRAIN_I18N = [
   ["Título da nota…", "Note title…", "Titre de la note…"], ["Selecione uma reunião no histórico.", "Select a meeting from history.", "Sélectionnez une réunion dans l’historique."],
   ["ex: Minhas Anotações da Reunião…", "e.g. My Meeting Notes…", "ex. Mes notes de réunion…"],
 ];
+
+// One short intro per tab: what the page is FOR, and how to configure it.
+// Shown at the top of the tab (it replaced having to open "How it works" to
+// learn the basics). [pt, en, fr]. Keep each field to one or two sentences.
+const PAGE_INTROS = {
+  'Cockpit': {
+    purpose: ["Seu dia numa tela: próximas reuniões, ações abertas e o estado dos serviços.", "Your day on one screen: upcoming meetings, open actions and the state of every service.", "Votre journée sur un écran : réunions à venir, actions ouvertes et état des services."],
+    configure: ["Conecte agenda (Google/Outlook) e Todoist em Sistema → Configuração. O ponto colorido no topo mostra o que precisa de atenção.", "Connect your calendar (Google/Outlook) and Todoist in System → Configuration. The coloured dot at the top shows what needs attention.", "Connectez l’agenda (Google/Outlook) et Todoist dans Système → Configuration. Le point coloré en haut indique ce qui demande attention."],
+  },
+  'Business': {
+    purpose: ["Busca e acompanha o seu trabalho no Jira e no Confluence, com decisões e aprovações pendentes.", "Searches and follows your work in Jira and Confluence, with pending decisions and approvals.", "Recherche et suit votre travail dans Jira et Confluence, avec décisions et validations en attente."],
+    configure: ["Sistema → Configuração → Integrações: endereço e e-mail do Jira/Confluence; o token vai em Segredos.", "System → Configuration → Integrations: Jira/Confluence address and email; the token goes in Secrets.", "Système → Configuration → Intégrations : adresse et e-mail Jira/Confluence ; le jeton va dans Secrets."],
+  },
+  'Reuniões': {
+    purpose: ["Grava e transcreve a reunião ao vivo (seu microfone + o som dos outros na chamada), com Assistente de Respostas, tradução e nota salva no fim.", "Records and transcribes the meeting live (your microphone + the others on the call), with Answer Assistant, translation and a note saved at the end.", "Enregistre et transcrit la réunion en direct (votre micro + les autres dans l’appel), avec Assistant de réponses, traduction et note enregistrée à la fin."],
+    configure: ["Chaves de transcrição (Soniox/Deepgram) em Sistema → Segredos. Idioma e modo (conversa/entrevista) na própria tela. No Teams, use o microfone do computador ou da câmera para o fone Bluetooth não mudar de modo. Se algo falhar, abra 🧭 Pipeline.", "Transcription keys (Soniox/Deepgram) in System → Secrets. Language and mode (conversation/interview) on this screen. In Teams, use the computer or camera microphone so a Bluetooth headset does not switch mode. If something fails, open 🧭 Pipeline.", "Clés de transcription (Soniox/Deepgram) dans Système → Secrets. Langue et mode (conversation/entretien) sur cet écran. Dans Teams, utilisez le micro de l’ordinateur ou de la caméra pour que le casque Bluetooth ne change pas de mode. En cas de problème, ouvrez 🧭 Pipeline."],
+  },
+  'Ações': {
+    purpose: ["Suas tarefas: criadas à mão ou a partir das reuniões, com prioridade P1–P4 e sincronização com o Todoist.", "Your tasks: created by hand or from meetings, with P1–P4 priority and Todoist sync.", "Vos tâches : créées à la main ou depuis les réunions, priorité P1–P4 et synchronisation Todoist."],
+    configure: ["Chave do Todoist em Sistema → Segredos. A lista de projetos fica no vault, em 99_Config/actions.yaml.", "Todoist key in System → Secrets. The project list lives in the vault, in 99_Config/actions.yaml.", "Clé Todoist dans Système → Secrets. La liste des projets est dans le vault, 99_Config/actions.yaml."],
+  },
+  'Agenda': {
+    purpose: ["Seus próximos compromissos, com as notas de preparação de cada reunião.", "Your upcoming events, with the prep notes for each meeting.", "Vos prochains rendez-vous, avec les notes de préparation de chaque réunion."],
+    configure: ["Conecte o Google Calendar (ou Outlook) em Sistema → Configuração → Integrações. Se aparecer vazio, a conexão do Google pode ter expirado: conecte de novo.", "Connect Google Calendar (or Outlook) in System → Configuration → Integrations. If it is empty, the Google connection may have expired: reconnect.", "Connectez Google Agenda (ou Outlook) dans Système → Configuration → Intégrations. Si c’est vide, la connexion Google a peut-être expiré : reconnectez-la."],
+  },
+  'Pesquisa': {
+    purpose: ["Pergunte qualquer coisa às suas notas (o vault) e, se configurado, ao NotebookLM. Mostra de onde veio cada resposta.", "Ask anything of your notes (the vault) and, if configured, NotebookLM. Shows where each answer came from.", "Interrogez vos notes (le vault) et, si configuré, NotebookLM. Indique d’où vient chaque réponse."],
+    configure: ["A pasta do vault fica em Sistema → Configuração → Storage. O NotebookLM precisa de login: .venv\\Scripts\\notebooklm.exe login.", "The vault folder is set in System → Configuration → Storage. NotebookLM needs a login: .venv\\Scripts\\notebooklm.exe login.", "Le dossier du vault se règle dans Système → Configuration → Storage. NotebookLM demande une connexion : .venv\\Scripts\\notebooklm.exe login."],
+  },
+  'Conversas': {
+    purpose: ["Guarda no vault as suas conversas do ChatGPT e do Claude, com um resumo por dia.", "Saves your ChatGPT and Claude conversations into the vault, with a daily summary.", "Enregistre vos conversations ChatGPT et Claude dans le vault, avec un résumé quotidien."],
+    configure: ["Instale o userscript indicado nesta tela no navegador (Tampermonkey). A luz verde diz que a captura está recebendo; ligue ou desligue em Sistema → Configuração.", "Install the userscript shown on this screen in your browser (Tampermonkey). The green light means capture is receiving; turn it on or off in System → Configuration.", "Installez le userscript indiqué sur cet écran dans le navigateur (Tampermonkey). Le voyant vert indique que la capture reçoit ; activez ou désactivez dans Système → Configuration."],
+  },
+  'Treino': {
+    purpose: ["Seu programa de treino e o registro de cada sessão.", "Your workout programme and the log of each session.", "Votre programme d’entraînement et le suivi de chaque séance."],
+    configure: ["Escolha o perfil em Sistema → Configuração → Workout profile.", "Pick the profile in System → Configuration → Workout profile.", "Choisissez le profil dans Système → Configuration → Workout profile."],
+  },
+  'Saúde': {
+    purpose: ["Seu sono, passos, frequência cardíaca e treinos do Apple Health — os últimos anos e o dia de hoje — com os mesmos números que o G2 mostra.", "Your sleep, steps, heart rate and workouts from Apple Health — the last years and today — with the same numbers the G2 shows.", "Votre sommeil, vos pas, votre fréquence cardiaque et vos séances depuis Apple Health — les dernières années et aujourd’hui — avec les mêmes chiffres que le G2."],
+    configure: ["Exporte do app Saúde do iPhone e envie pela aba Health do app do celular (ou salve em 07_Health/inbox no OneDrive). Os dados ficam numa pasta local deste PC.", "Export from the iPhone Health app and send it from the phone app's Health tab (or save it to 07_Health/inbox in OneDrive). The data stays in a local folder on this PC.", "Exportez depuis l’app Santé de l’iPhone et envoyez-la depuis l’onglet Health de l’app mobile (ou enregistrez-la dans 07_Health/inbox sur OneDrive). Les données restent dans un dossier local de ce PC."],
+  },
+  'G2 Simulator': {
+    purpose: ["Mostra exatamente o que os óculos Even G2 exibiriam, sem precisar deles.", "Shows exactly what the Even G2 glasses would display, without wearing them.", "Montre exactement ce qu’afficheraient les lunettes Even G2, sans les porter."],
+    configure: ["Os óculos são opcionais: ative em Sistema → Configuração → Devices.", "The glasses are optional: enable them in System → Configuration → Devices.", "Les lunettes sont optionnelles : activez-les dans Système → Configuration → Devices."],
+  },
+  'Sistema': {
+    purpose: ["O estado de cada serviço do Even Brain e o lugar onde tudo se configura.", "The state of every Even Brain service, and the place where everything is configured.", "L’état de chaque service Even Brain, et l’endroit où tout se configure."],
+    configure: ["Abra o System Manager: Configuração (perfil, idioma, vault, integrações — inclusive Your role / Work context para o Assistente de Respostas) e Segredos (todas as chaves de API, num só lugar).", "Open the System Manager: Configuration (profile, language, vault, integrations — including Your role / Work context for the Answer Assistant) and Secrets (every API key, in one place).", "Ouvrez le System Manager : Configuration (profil, langue, vault, intégrations — y compris Your role / Work context pour l’Assistant de réponses) et Secrets (toutes les clés d’API, au même endroit)."],
+  },
+};
+const PAGE_INTRO_LABELS = {
+  purpose: ["Para que serve", "What it is for", "À quoi ça sert"],
+  configure: ["Como configurar", "How to configure", "Comment configurer"],
+  hide: ["ocultar", "hide", "masquer"],
+  show: ["ℹ️ Sobre esta página", "ℹ️ About this page", "ℹ️ À propos de cette page"],
+};
+const PAGE_INTRO_LANG = { pt: 0, en: 1, fr: 2 };
+function readHiddenIntros() {
+  try { return JSON.parse(localStorage.getItem('eb.pageIntroHidden') || '{}') || {}; } catch { return {}; }
+}
+function writeHiddenIntros(value) {
+  try { localStorage.setItem('eb.pageIntroHidden', JSON.stringify(value)); } catch { /* storage may be blocked */ }
+}
+
+// ══════════ FIRST STEPS: a guided, game-like tour for a new user ══════════
+// One mission per tab, in the order a new install needs them. Each mission
+// says what the tab is for and what to do there, and completes itself when the
+// cockpit can see it done (a profile name, a key, a recorded meeting…). The
+// setup happens in the card itself; the menu path is shown for doing it later.
+// Missions whose tab is turned off are skipped unless turning it on is the
+// mission. Progress lives in this browser only.
+// Strings: [pt, en, fr], like PAGE_INTROS.
+// Each mission can carry, besides its text:
+//   fields   inputs saved in place: `config` (a settings path) or `secretId` (a
+//            SecretStore id; `enable` is the settings patch that turns the
+//            integration on once its key is saved); `notionPage` links Notion
+//   buttons  one-click steps (handled in tourRun)
+//   file     a file to import (the Google OAuth client)
+//   links    where to get or install things
+//   tip      a short hint; `later` is the menu path to do it another day
+//   optional left out of the progress (the glasses are not for everyone)
+//   anyTab   still shown when its tab is off (turning it on is the mission)
+const TOUR_MISSIONS = [
+  {
+    id: 'welcome', tab: 'Cockpit', icon: '🧠', visit: true,
+    title: ['Bem-vindo ao seu segundo cérebro', 'Welcome to your second brain', 'Bienvenue dans votre second cerveau'],
+    why: ['O Even Brain grava suas reuniões, escreve o resumo, separa as suas ações das dos outros e guarda tudo em notas que são suas (o vault).', 'Even Brain records your meetings, writes the summary, separates your actions from everyone else\'s and keeps it all in notes you own (the vault).', 'Even Brain enregistre vos réunions, rédige le résumé, sépare vos actions de celles des autres et garde tout dans des notes qui vous appartiennent (le vault).'],
+    todo: [
+      ['Olhe a linha de status no alto: verde quer dizer que está tudo funcionando.', 'Look at the status line at the top: green means everything works.', 'Regardez la ligne d’état en haut : vert veut dire que tout fonctionne.'],
+      ['Cada missão abre a aba certa e já traz os campos para preencher aqui mesmo.', 'Each mission opens the right tab and brings the fields to fill in right here.', 'Chaque mission ouvre le bon onglet et apporte les champs à remplir ici même.'],
+    ],
+  },
+  {
+    id: 'profile', tab: 'Sistema', icon: '🪪',
+    title: ['Diga quem você é', 'Tell it who you are', 'Dites-lui qui vous êtes'],
+    why: ['Com o seu nome e apelidos, o resumo sabe quais ações são suas e quais são dos outros. O glossário ensina as siglas e nomes do seu trabalho.', 'With your name and nicknames, the summary knows which actions are yours and which are other people\'s. The glossary teaches it your work\'s acronyms and names.', 'Avec votre nom et vos surnoms, le résumé sait quelles actions sont les vôtres. Le glossaire lui apprend les sigles et noms de votre métier.'],
+    todo: [['Preencha e clique em Salvar.', 'Fill in and click Save.', 'Remplissez et cliquez sur Enregistrer.']],
+    fields: [
+      { key: 'name', config: 'profile.name', label: ['Nome completo', 'Full name', 'Nom complet'], placeholder: 'Maria Silva' },
+      { key: 'aliases', config: 'profile.aliases', label: ['Como te chamam nas reuniões (vírgulas)', 'What people call you in meetings (commas)', 'Comment on vous appelle en réunion (virgules)'], placeholder: 'Maria, Mari' },
+      { key: 'role', config: 'profile.role', label: ['Cargo', 'Role', 'Poste'], placeholder: 'Business Analyst' },
+      { key: 'glossary', config: 'profile.glossary', label: ['Glossário: siglas, sistemas, clientes, empresa', 'Glossary: acronyms, systems, clients, company', 'Glossaire : sigles, systèmes, clients, entreprise'], placeholder: 'API, CRM, Jira, Acme' },
+    ],
+    later: ['Sistema → System Manager → Configuração → Profile', 'System → System Manager → Configuration → Profile', 'Système → System Manager → Configuration → Profile'],
+    check: (ctx) => !!String(ctx.profile.name || '').trim(),
+  },
+  {
+    id: 'keys', tab: 'Sistema', icon: '🔑',
+    title: ['Ligue os motores', 'Start the engines', 'Démarrez les moteurs'],
+    why: ['Duas chaves fazem tudo andar: uma de transcrição transforma voz em texto; uma de IA escreve os resumos.', 'Two keys make everything run: a transcription key turns voice into text; an AI key writes the summaries.', 'Deux clés font tout tourner : une de transcription transforme la voix en texte ; une d’IA rédige les résumés.'],
+    tip: ['As melhores: Soniox para transcrição e OpenAI ou Anthropic para a IA. Para começar sem pagar: Google Gemini e Groq têm plano grátis de IA, e a Deepgram dá crédito grátis de transcrição ao criar a conta. Basta uma de cada tipo.', 'The best: Soniox for transcription and OpenAI or Anthropic for AI. To start for free: Google Gemini and Groq have free AI tiers, and Deepgram gives free transcription credit when you sign up. One of each kind is enough.', 'Les meilleures : Soniox pour la transcription et OpenAI ou Anthropic pour l’IA. Pour commencer gratuitement : Google Gemini et Groq ont une offre IA gratuite, et Deepgram offre du crédit de transcription à l’inscription. Une de chaque type suffit.'],
+    todo: [['Abra o link de uma chave, crie a chave, cole aqui e clique em Salvar.', 'Open a key\'s link, create the key, paste it here and click Save.', 'Ouvrez le lien d’une clé, créez-la, collez-la ici et cliquez sur Enregistrer.']],
+    fields: [
+      { key: 'soniox', secretId: 'transcription.soniox.api_key', label: ['Soniox · transcrição · recomendada', 'Soniox · transcription · recommended', 'Soniox · transcription · recommandée'], link: 'https://console.soniox.com/' },
+      { key: 'deepgram', secretId: 'transcription.deepgram.api_key', label: ['Deepgram · transcrição · crédito grátis', 'Deepgram · transcription · free credit', 'Deepgram · transcription · crédit gratuit'], link: 'https://console.deepgram.com/' },
+      { key: 'openai', secretId: 'ai.openai.api_key', label: ['OpenAI · IA · recomendada', 'OpenAI · AI · recommended', 'OpenAI · IA · recommandée'], link: 'https://platform.openai.com/api-keys' },
+      { key: 'anthropic', secretId: 'ai.anthropic.api_key', label: ['Anthropic (Claude) · IA · recomendada', 'Anthropic (Claude) · AI · recommended', 'Anthropic (Claude) · IA · recommandée'], link: 'https://console.anthropic.com/settings/keys' },
+      { key: 'gemini', secretId: 'ai.gemini.api_key', label: ['Google Gemini · IA · grátis', 'Google Gemini · AI · free', 'Google Gemini · IA · gratuit'], link: 'https://aistudio.google.com/apikey' },
+      { key: 'groq', secretId: 'ai.groq.api_key', label: ['Groq · IA · grátis', 'Groq · AI · free', 'Groq · IA · gratuit'], link: 'https://console.groq.com/keys' },
+    ],
+    later: ['Sistema → System Manager → Segredos', 'System → System Manager → Secrets', 'Système → System Manager → Secrets'],
+    check: (ctx) => ctx.secret(/^transcription\./) && ctx.secret(/^ai\./),
+  },
+  {
+    id: 'calendar', tab: 'Agenda', icon: '📅',
+    title: ['Conecte sua agenda', 'Connect your calendar', 'Connectez votre agenda'],
+    why: ['Com a agenda, cada gravação recebe o nome real da reunião, e o briefing da manhã sabe o que vem pela frente.', 'With the calendar, each recording gets the real meeting name, and the morning briefing knows what is coming.', 'Avec l’agenda, chaque enregistrement reçoit le vrai nom de la réunion, et le briefing du matin sait ce qui arrive.'],
+    todo: [
+      ['Google: clique em “Conectar conta Google” e autorize na janela que abrir.', 'Google: click “Connect Google account” and approve in the window that opens.', 'Google : cliquez sur « Connecter le compte Google » et autorisez dans la fenêtre.'],
+      ['Outlook: cole o link ICS do seu calendário e clique em Salvar.', 'Outlook: paste your calendar\'s ICS link and click Save.', 'Outlook : collez le lien ICS de votre calendrier et cliquez sur Enregistrer.'],
+    ],
+    tip: ['Link ICS do Outlook: Configurações → Calendário → Calendários compartilhados → Publicar um calendário → copie o link ICS.', 'Outlook ICS link: Settings → Calendar → Shared calendars → Publish a calendar → copy the ICS link.', 'Lien ICS d’Outlook : Paramètres → Calendrier → Calendriers partagés → Publier un calendrier → copiez le lien ICS.'],
+    buttons: [
+      { id: 'googleConnect', label: ['Conectar conta Google', 'Connect Google account', 'Connecter le compte Google'] },
+      { id: 'syncCalendar', label: ['Sincronizar agora', 'Sync now', 'Synchroniser'] },
+    ],
+    file: { id: 'googleClient', label: ['Se o Google pedir: arquivo credentials.json (cliente OAuth)', 'If Google asks: credentials.json file (OAuth client)', 'Si Google le demande : fichier credentials.json (client OAuth)'] },
+    fields: [
+      { key: 'outlook', secretId: 'integrations.outlook.calendar_url', label: ['Link ICS do Outlook', 'Outlook ICS link', 'Lien ICS d’Outlook'], placeholder: 'https://outlook.office365.com/owa/calendar/…/calendar.ics', enable: { integrations: { outlook: { enabled: true } } } },
+    ],
+    later: ['Sistema → System Manager → Configuração → Integrations', 'System → System Manager → Configuration → Integrations', 'Système → System Manager → Configuration → Integrations'],
+    check: (ctx) => ctx.doctor('calendar') === 'READY' || ctx.agendaEvents > 0,
+  },
+  {
+    id: 'meeting', tab: 'Reuniões', icon: '🎙️',
+    title: ['Grave sua primeira reunião', 'Record your first meeting', 'Enregistrez votre première réunion'],
+    why: ['No fim você recebe o resumo, as decisões, as suas ações e as que você está esperando de outras pessoas.', 'At the end you get the summary, the decisions, your actions and the ones you are waiting for from others.', 'À la fin vous recevez le résumé, les décisions, vos actions et celles que vous attendez des autres.'],
+    todo: [
+      ['Escolha a reunião da agenda (ou dê um título) e clique em Iniciar.', 'Pick the meeting from the calendar (or type a title) and click Start.', 'Choisissez la réunion dans l’agenda (ou donnez un titre) et cliquez sur Démarrer.'],
+      ['Fale ou deixe a chamada rolar: a transcrição aparece ao vivo.', 'Talk or let the call run: the transcript appears live.', 'Parlez ou laissez l’appel tourner : la transcription s’affiche en direct.'],
+      ['Clique em Parar. Em cerca de um minuto a nota chega ao histórico.', 'Click Stop. In about a minute the note reaches the history.', 'Cliquez sur Arrêter. En une minute environ la note arrive dans l’historique.'],
+    ],
+    later: ['Reuniões → escolha o evento → Iniciar', 'Meetings → pick the event → Start', 'Réunions → choisissez l’événement → Démarrer'],
+    check: (ctx) => ctx.meetings > 0,
+  },
+  {
+    id: 'actions', tab: 'Ações', icon: '✅',
+    title: ['Domine suas ações', 'Own your actions', 'Maîtrisez vos actions'],
+    why: ['Toda ação dita numa reunião cai aqui. As suas ficam com você; as dos outros ficam como “aguardando”, para você cobrar.', 'Every action said in a meeting lands here. Yours stay with you; other people\'s stay as “waiting”, so you can chase them.', 'Chaque action dite en réunion arrive ici. Les vôtres restent à vous ; celles des autres restent « en attente », pour les relancer.'],
+    todo: [['Marque uma ação como feita, ou ignore uma que não faz sentido.', 'Mark an action done, or ignore one that makes no sense.', 'Marquez une action comme faite, ou ignorez-en une qui n’a pas de sens.']],
+    later: ['Ações', 'Actions', 'Actions'],
+    check: (ctx) => ctx.actions > 0,
+  },
+  {
+    id: 'apps', tab: 'Ações', icon: '📱',
+    title: ['Leve tudo para o celular', 'Take it all to your phone', 'Emportez tout sur le téléphone'],
+    why: ['Com o Todoist, as suas ações viram tarefas no celular. Com o Notion, você abre a página “Hoje” (agenda, preparação de cada reunião, fala da daily) e todas as reuniões com transcrição.', 'With Todoist, your actions become tasks on your phone. With Notion, you open the “Hoje” (Today) page — agenda, prep for each meeting, the daily line — and every meeting with its transcript.', 'Avec Todoist, vos actions deviennent des tâches sur le téléphone. Avec Notion, vous ouvrez la page « Hoje » (Aujourd’hui) — agenda, préparation de chaque réunion, phrase du daily — et toutes les réunions avec transcription.'],
+    todo: [['Um dos dois já basta. Cole o token e clique em Salvar.', 'Either one is enough. Paste the token and click Save.', 'L’un des deux suffit. Collez le jeton et cliquez sur Enregistrer.']],
+    tip: ['Notion: crie uma integração interna (link do token), crie uma página “Even Brain”, abra ••• → Conexões e adicione a integração. Depois cole o link da página aqui.', 'Notion: create an internal integration (token link), create an “Even Brain” page, open ••• → Connections and add the integration. Then paste the page link here.', 'Notion : créez une intégration interne (lien du jeton), créez une page « Even Brain », ouvrez ••• → Connexions et ajoutez l’intégration. Puis collez ici le lien de la page.'],
+    fields: [
+      { key: 'todoist', secretId: 'integrations.todoist.api_token', label: ['Token do Todoist', 'Todoist token', 'Jeton Todoist'], link: 'https://app.todoist.com/app/settings/integrations/developer', enable: { integrations: { todoist: { enabled: true } } } },
+      { key: 'notion', secretId: 'integrations.notion.api_token', label: ['Token do Notion (integração interna)', 'Notion token (internal integration)', 'Jeton Notion (intégration interne)'], link: 'https://www.notion.so/profile/integrations' },
+      { key: 'notionPage', notionPage: true, label: ['Link da página do Notion', 'Notion page link', 'Lien de la page Notion'], placeholder: 'https://www.notion.so/Even-Brain-…' },
+    ],
+    later: ['Sistema → System Manager → Segredos; no terminal: node tools/notion_sync.js setup <link>', 'System → System Manager → Secrets; in a terminal: node tools/notion_sync.js setup <link>', 'Système → System Manager → Secrets ; dans un terminal : node tools/notion_sync.js setup <lien>'],
+    check: (ctx) => ctx.secret(/^integrations\.(todoist|notion)\./),
+  },
+  {
+    id: 'search', tab: 'Pesquisa', icon: '🔎',
+    title: ['Pergunte ao seu cérebro', 'Ask your brain', 'Interrogez votre cerveau'],
+    why: ['Pergunte qualquer coisa sobre o que foi dito e decidido. A resposta mostra de qual nota veio.', 'Ask anything about what was said and decided. The answer shows which note it came from.', 'Posez n’importe quelle question sur ce qui a été dit et décidé. La réponse indique la note d’origine.'],
+    todo: [['Digite uma pergunta, por exemplo: “o que decidimos sobre a API?”.', 'Type a question, for example: “what did we decide about the API?”.', 'Tapez une question, par exemple : « qu’avons-nous décidé sur l’API ? ».']],
+    later: ['Pesquisa', 'Search', 'Recherche'],
+    check: (ctx) => ctx.askedQuestion,
+  },
+  {
+    id: 'capture', tab: 'Conversas', anyTab: true, icon: '💬',
+    title: ['Traga suas conversas de IA', 'Bring in your AI chats', 'Récupérez vos conversations IA'],
+    why: ['Suas conversas do ChatGPT e do Claude viram notas no vault, com um resumo por dia. E é delas que sai boa parte do seu briefing e da sua daily: elas mostram o que você realmente fez.', 'Your ChatGPT and Claude chats become notes in the vault, with a daily summary. Much of your briefing and daily comes from them: they show what you actually did.', 'Vos conversations ChatGPT et Claude deviennent des notes dans le vault, avec un résumé par jour. Une bonne partie de votre briefing et de votre daily en vient : elles montrent ce que vous avez vraiment fait.'],
+    todo: [
+      ['Clique em “Ativar captura” e depois siga os links na ordem.', 'Click “Turn on capture”, then follow the links in order.', 'Cliquez sur « Activer la capture », puis suivez les liens dans l’ordre.'],
+      ['A luz da aba Conversas fica verde quando a captura recebe.', 'The Conversations tab light turns green once capture is receiving.', 'Le voyant de l’onglet Conversations passe au vert quand la capture reçoit.'],
+    ],
+    tip: ['Dica de ouro: ao terminar algo, conte ao chat (“terminei a spec do OLM-308”, “mandei o e-mail para a Daniela”). Isso entra no seu briefing e na fala da daily.', 'Golden tip: when you finish something, tell the chat (“finished the OLM-308 spec”, “sent the email to Daniela”). It goes into your briefing and your daily line.', 'Astuce : quand vous terminez quelque chose, dites-le au chat (« spec OLM-308 terminée », « e-mail envoyé à Daniela »). Cela entre dans votre briefing et votre daily.'],
+    buttons: [{ id: 'enableCapture', label: ['Ativar captura', 'Turn on capture', 'Activer la capture'], hideWhen: (ctx) => ctx.captureEnabled }],
+    links: [
+      { label: ['1. Instalar o Tampermonkey', '1. Install Tampermonkey', '1. Installer Tampermonkey'], href: () => 'https://www.tampermonkey.net/' },
+      { label: ['2. Instalar o script do Even Brain', '2. Install the Even Brain script', '2. Installer le script Even Brain'], href: (ctx) => `http://127.0.0.1:${ctx.capturePort}/even-capture.user.js` },
+      { label: ['3. Abrir o ChatGPT', '3. Open ChatGPT', '3. Ouvrir ChatGPT'], href: () => 'https://chatgpt.com/' },
+      { label: ['Abrir o Claude', 'Open Claude', 'Ouvrir Claude'], href: () => 'https://claude.ai/' },
+    ],
+    later: ['Sistema → System Manager → Configuração → Conversation ingestion', 'System → System Manager → Configuration → Conversation ingestion', 'Système → System Manager → Configuration → Conversation ingestion'],
+    check: (ctx) => ctx.doctor('chatgpt_ingestion') === 'READY' || ctx.doctor('claude_ingestion') === 'READY',
+  },
+  {
+    id: 'routine', tab: 'Cockpit', icon: '⏰', manual: true,
+    title: ['Automatize a rotina', 'Automate your routine', 'Automatisez votre routine'],
+    why: ['Todo dia útil: briefing às 7h45 (cada reunião com a última vez da mesma série) e, às 18h, o rascunho da daily com as suas reuniões e o que você contou ao ChatGPT e ao Claude. Na sexta, o status semanal. Tudo em 20_Trabalho/Briefings, e no celular pelo Notion.', 'Every workday: a briefing at 07:45 (each meeting with the last one of its series) and, at 18:00, a daily draft from your meetings and what you told ChatGPT and Claude. On Friday, the weekly status. All in 20_Trabalho/Briefings, and on your phone through Notion.', 'Chaque jour ouvré : briefing à 7h45 (chaque réunion avec la précédente de la série) et, à 18h, le brouillon du daily à partir de vos réunions et de ce que vous avez dit à ChatGPT et Claude. Le vendredi, le statut hebdomadaire. Tout dans 20_Trabalho/Briefings, et sur le téléphone via Notion.'],
+    todo: [['Clique no botão. Pronto: roda sozinho, mesmo se o PC estava desligado na hora.', 'Click the button. Done: it runs by itself, even if the PC was off at that time.', 'Cliquez sur le bouton. C’est fait : cela tourne seul, même si le PC était éteint à l’heure prévue.']],
+    buttons: [{ id: 'installRoutine', label: ['Ativar briefing e daily automáticos', 'Turn on automatic briefing and daily', 'Activer briefing et daily automatiques'] }],
+    later: ['PowerShell: tools\\install_daily_brief_tasks.ps1', 'PowerShell: tools\\install_daily_brief_tasks.ps1', 'PowerShell : tools\\install_daily_brief_tasks.ps1'],
+  },
+  {
+    id: 'g2', tab: 'G2 Simulator', anyTab: true, optional: true, icon: '👓',
+    title: ['Óculos Even G2', 'Even G2 glasses', 'Lunettes Even G2'],
+    why: ['Só para quem tem os óculos: transcrição, respostas e ações no visor. O simulador mostra exatamente o que eles exibem.', 'Only if you have the glasses: transcript, answers and actions in the display. The simulator shows exactly what they show.', 'Seulement si vous avez les lunettes : transcription, réponses et actions dans l’afficheur. Le simulateur montre exactement ce qu’elles affichent.'],
+    todo: [['Tem os óculos? Ative e veja o simulador. Não tem? Pode pular.', 'Have the glasses? Turn them on and look at the simulator. No glasses? Skip it.', 'Vous avez les lunettes ? Activez-les et regardez le simulateur. Sinon, passez.']],
+    buttons: [{ id: 'enableG2', label: ['Tenho os óculos: ativar', 'I have the glasses: turn on', 'J’ai les lunettes : activer'], hideWhen: (ctx) => ctx.glassesEnabled }],
+    later: ['Sistema → System Manager → Configuração → Devices', 'System → System Manager → Configuration → Devices', 'Système → System Manager → Configuration → Devices'],
+    check: (ctx) => ctx.glassesEnabled,
+  },
+];
+const TOUR_LABELS = {
+  button: ['Primeiros passos', 'First steps', 'Premiers pas'],
+  title: ['Primeiros passos', 'First steps', 'Premiers pas'],
+  mission: ['Missão', 'Mission', 'Mission'],
+  of: ['de', 'of', 'sur'],
+  why: ['Para que serve', 'What it is for', 'À quoi ça sert'],
+  todo: ['O que fazer', 'What to do', 'Que faire'],
+  later: ['Para fazer depois, pelo menu', 'To do it later, from the menu', 'Pour le faire plus tard, par le menu'],
+  optional: ['opcional', 'optional', 'optionnel'],
+  configured: ['✓ já configurada', '✓ already set', '✓ déjà configurée'],
+  getKey: ['obter ↗', 'get ↗', 'obtenir ↗'],
+  save: ['Salvar', 'Save', 'Enregistrer'],
+  saving: ['Salvando…', 'Saving…', 'Enregistrement…'],
+  saved: ['Salvo.', 'Saved.', 'Enregistré.'],
+  nothing: ['Preencha pelo menos um campo.', 'Fill in at least one field.', 'Remplissez au moins un champ.'],
+  done: ['✅ Missão cumprida', '✅ Mission complete', '✅ Mission accomplie'],
+  pending: ['⏳ Em andamento', '⏳ In progress', '⏳ En cours'],
+  markDone: ['Marcar como feita', 'Mark as done', 'Marquer comme faite'],
+  back: ['◀ Voltar', '◀ Back', '◀ Retour'],
+  next: ['Próxima ▶', 'Next ▶', 'Suivante ▶'],
+  finish: ['Concluir 🏁', 'Finish 🏁', 'Terminer 🏁'],
+  close: ['Fechar', 'Close', 'Fermer'],
+  restart: ['Recomeçar', 'Start over', 'Recommencer'],
+  trophy: ['Even Brain desbloqueado', 'Even Brain unlocked', 'Even Brain débloqué'],
+  trophyAll: ['Todas as missões cumpridas. Seu cérebro trabalha sozinho agora.', 'Every mission complete. Your brain runs on its own now.', 'Toutes les missions accomplies. Votre cerveau tourne seul maintenant.'],
+  trophySome: ['Ainda faltam algumas missões. Elas continuam aqui, é só clicar em cada uma.', 'A few missions are still open. They stay here: just click each one.', 'Il reste quelques missions. Elles restent ici : cliquez sur chacune.'],
+  levels: [
+    ['Novato', 'Rookie', 'Débutant'],
+    ['Explorador', 'Explorer', 'Explorateur'],
+    ['Analista', 'Analyst', 'Analyste'],
+    ['Mestre do Even Brain', 'Even Brain master', 'Maître d’Even Brain'],
+  ],
+};
+// "a.b.c" + value → { a: { b: { c: value } } }, merged into `target`.
+function tourSetPath(target, dotted, value) {
+  const keys = dotted.split('.');
+  let node = target;
+  keys.slice(0, -1).forEach((key) => { node[key] = node[key] && typeof node[key] === 'object' ? node[key] : {}; node = node[key]; });
+  node[keys[keys.length - 1]] = value;
+  return target;
+}
+function tourMergeInto(target, patch) {
+  for (const [key, value] of Object.entries(patch || {})) {
+    if (value && typeof value === 'object' && !Array.isArray(value)) tourMergeInto(target[key] = (target[key] && typeof target[key] === 'object' ? target[key] : {}), value);
+    else target[key] = value;
+  }
+  return target;
+}
+function readTour() {
+  try {
+    const value = JSON.parse(localStorage.getItem('eb.tour') || 'null');
+    if (value && typeof value === 'object') return { step: 0, seen: {}, manual: {}, dismissed: false, ...value };
+  } catch { /* storage may be blocked */ }
+  return { step: 0, seen: {}, manual: {}, dismissed: false };
+}
+function writeTour(value) {
+  try { localStorage.setItem('eb.tour', JSON.stringify(value)); } catch { /* storage may be blocked */ }
+}
 
 // Display-only repair for a meeting that was already polluted before the
 // provider-side silence filter activated. The canonical pipeline remains the
@@ -1094,6 +1492,13 @@ class Component extends DCLogic {
     agendaPickerOpen: false,
     healthPopoverOpen: false,
     flowsOpen: false,
+    // A new install opens the tour by itself; closing it is remembered.
+    tour: readTour(),
+    tourOpen: !readTour().dismissed,
+    tourDraft: {},
+    tourNotice: null,
+    tourBusy: false,
+    pageIntroHidden: readHiddenIntros(),
     selectedCalendarEventId: "",
     saveConfirmation: "",
     translationEnabled: false,
@@ -1444,7 +1849,7 @@ class Component extends DCLogic {
 
   async refreshAll() {
     try {
-      const [brainRes, actionRes, calendarRes, meetingRes, quickRes, notebookRes, sessionsRes, uiSettingsRes, modesRes, businessRes, qaCurrentRes, qaRecentRes, qaStatusRes, todoistCacheRes, systemConfigRes, systemDoctorRes] = await Promise.all([
+      const [brainRes, actionRes, calendarRes, meetingRes, quickRes, notebookRes, sessionsRes, uiSettingsRes, modesRes, businessRes, qaCurrentRes, qaRecentRes, qaStatusRes, todoistCacheRes, systemConfigRes, systemDoctorRes, captureAlertsRes] = await Promise.all([
         fetch("/v1/brain/status", { cache: 'no-store' }).then(r => r.json()).catch(() => ({})),
         fetch(`/v1/actions?status=all&filter=${encodeURIComponent(this.state.actionFilter || "open")}&project=${encodeURIComponent(this.state.actionProjectFilter || "")}`).then(r => r.json()).catch(() => ({})),
         fetch("/v1/calendar/events").then(r => r.json()).catch(() => ({})),
@@ -1461,6 +1866,7 @@ class Component extends DCLogic {
         fetch("/v1/todoist/cache", { cache: 'no-store' }).then(r => r.json()).catch(() => ({})),
         fetch("/v1/config/public", { cache: 'no-store' }).then(r => r.json()).catch(() => ({})),
         fetch("/v1/config/doctor", { cache: 'no-store' }).then(r => r.json()).catch(() => ({})),
+        fetch("/v1/capture/alerts?lang=pt", { cache: 'no-store' }).then(r => r.json()).catch(() => ({})),
       ]);
 
       const brain = brainRes.data || brainRes || {};
@@ -1621,6 +2027,18 @@ class Component extends DCLogic {
         { label: 'GMAIL', value: gmailOk ? "Conectado" : "Offline", sub: gmailLabel, dotStyle: dot(gmailOk ? accent : '#e05a4e') },
         { label: 'CLOUDFLARE', value: cfRisk === "high" ? "Risco Alto" : (cfRisk === "medium" ? "Risco Médio" : (cfRisk === 'low' ? "Normal" : 'Verificando')), sub: cfProgressPercent == null ? 'auditoria local · sem métrica de uso' : `${cfProgressPercent}% usage`, dotStyle: dot(cfRisk === 'high' ? '#e05a4e' : (cfRisk === 'medium' ? '#e0a827' : (cfRisk === 'low' ? accent : '#5f6b65'))) },
         { label: 'NOTEBOOKLM', value: notebook.ready ? "Pronto" : "Offline", sub: notebook.reason || "status", dotStyle: dot(notebook.ready ? accent : '#e05a4e') },
+        // Conversation capture (ChatGPT / Claude / Antigravity / Claude Code):
+        // anything that stopped working shows here and on the Conversas tab.
+        ...(captureAlertsRes?.enabled ? [(() => {
+          const serious = (captureAlertsRes.alerts || []).filter(a => a.severity === 'error' || a.severity === 'warn');
+          const hasError = serious.some(a => a.severity === 'error');
+          return {
+            label: 'CONVERSAS',
+            value: serious.length ? `${serious.length} alerta${serious.length > 1 ? 's' : ''}` : (captureAlertsRes.checked ? 'OK' : '-'),
+            sub: serious.length ? serious[0].title : 'captura funcionando',
+            dotStyle: dot(serious.length ? (hasError ? '#e05a4e' : '#e0a827') : (captureAlertsRes.checked ? accent : '#5f6b65')),
+          };
+        })()] : []),
       ].filter(card => enabledCard(card.label));
 
       // Update Topbar Sync Time & Next Sync Time (lastSyncTime + 6 hours)
@@ -1661,6 +2079,7 @@ class Component extends DCLogic {
 
       this.setState({
         statusCards,
+        captureAlertCount: ((captureAlertsRes?.alerts) || []).filter(a => a.severity === 'error' || a.severity === 'warn').length,
         history,
         cockpitQuickActions,
         today: todayMeetings,
@@ -1698,6 +2117,8 @@ class Component extends DCLogic {
         notebookReason: notebook.reason || notebook.status || (notebook.ready ? 'ready' : 'unavailable'),
         liveStatusCheckedAt: `Live status checked ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`,
         systemConfig: systemConfigRes?.ok === true ? systemConfigRes : this.state.systemConfig,
+        // Meetings-only edition (tools/edition.js): a tab it hides is never left open.
+        ...(systemConfigRes?.edition === 'meetings' && !['Reuniões', 'Sistema'].includes(this.state.tab) ? { tab: 'Reuniões' } : {}),
         systemDoctor: Array.isArray(systemDoctorRes?.checks) ? systemDoctorRes : this.state.systemDoctor,
         language: meetingStatus.languageMode === "manual" ? meetingStatus.selectedLanguage : "auto",
         detectedLanguage: meetingStatus.effectiveLanguage || meetingStatus.detectedLanguage || "auto",
@@ -2804,6 +3225,267 @@ class Component extends DCLogic {
     });
   }
 
+  // The "First steps" card: which missions apply, which are done — seen,
+  // ticked by hand, or visible in the cockpit's own data — the fields each
+  // mission saves in place, and the handlers that move between missions,
+  // switching to each mission's tab.
+  tourContext(systemConfig, systemDoctor) {
+    const secrets = systemConfig.secrets || [];
+    const checks = systemDoctor.checks || [];
+    const config = systemConfig.config || {};
+    return {
+      config,
+      profile: config.profile || {},
+      secretSet: (id) => secrets.some((secret) => secret.id === id && secret.configured),
+      secret: (pattern) => secrets.some((secret) => secret.configured && pattern.test(secret.id)),
+      doctor: (id) => (checks.find((check) => check.id === id) || {}).status || '',
+      agendaEvents: (this.state.today || []).length + (this.state.upcoming || []).length,
+      meetings: (this.state.history || []).length,
+      actions: (this.state.todoistActions || []).length,
+      askedQuestion: (this.state.chatMessages || []).some((message) => message.role === 'user'),
+      captureEnabled: config.features?.conversationIngestion === true,
+      capturePort: config.integrations?.capture?.port || 4025,
+      glassesEnabled: config.devices?.g2?.enabled === true,
+    };
+  }
+
+  tourMissions(tabNames) {
+    return TOUR_MISSIONS.filter((mission) => mission.anyTab || tabNames.includes(mission.tab));
+  }
+
+  tourNotice(text, ok = true) {
+    this.setState({ tourNotice: { text, ok }, tourBusy: false });
+  }
+
+  // Saves a mission's fields: settings in one patch, each pasted key in the
+  // SecretStore (plus the patch that turns its integration on), then the Notion
+  // page. Typed values leave the browser's memory once saved.
+  async tourSave(mission) {
+    const i = PAGE_INTRO_LANG[this.state.uiLanguage] ?? 1;
+    const draft = this.state.tourDraft || {};
+    const patch = {};
+    const secrets = [];
+    let notionPage = '';
+    for (const field of mission.fields || []) {
+      const value = draft[`${mission.id}.${field.key}`];
+      if (value == null) continue;
+      if (field.config) tourSetPath(patch, field.config, String(value).trim());
+      else if (field.secretId && String(value).trim()) {
+        secrets.push({ id: field.secretId, value: String(value).trim() });
+        if (field.enable) tourMergeInto(patch, field.enable);
+      } else if (field.notionPage && String(value).trim()) notionPage = String(value).trim();
+    }
+    if (!Object.keys(patch).length && !secrets.length && !notionPage) {
+      this.tourNotice(TOUR_LABELS.nothing[i], false);
+      return;
+    }
+    this.setState({ tourBusy: true, tourNotice: { text: TOUR_LABELS.saving[i], ok: true } });
+    const call = async (url, body, method = 'POST') => {
+      const response = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.ok === false) throw new Error(data.error || `HTTP ${response.status}`);
+      return data;
+    };
+    try {
+      for (const secret of secrets) await call(`/v1/config/secrets/${encodeURIComponent(secret.id)}`, { value: secret.value });
+      if (Object.keys(patch).length) await call('/v1/config/settings', { patch }, 'PUT');
+      let extra = '';
+      if (notionPage) {
+        const result = await call('/v1/config/integrations/notion/setup', { page: notionPage });
+        extra = result.todayPage ? ` Notion: ${result.todayPage}` : '';
+      }
+      const cleared = { ...draft };
+      for (const field of mission.fields || []) if (!field.config) delete cleared[`${mission.id}.${field.key}`];
+      this.setState({ tourDraft: cleared });
+      this.tourNotice(`${TOUR_LABELS.saved[i]}${extra}`);
+      this.refreshAll();
+    } catch (error) {
+      this.tourNotice(error.message, false);
+    }
+  }
+
+  // One-click steps. Each says what happened in the card's notice line.
+  async tourRun(id) {
+    const post = async (url, body = {}, method = 'POST') => {
+      const response = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.ok === false) throw new Error(data.error || data.message || `HTTP ${response.status}`);
+      return data;
+    };
+    this.setState({ tourBusy: true, tourNotice: null });
+    try {
+      if (id === 'googleConnect') {
+        await post('/v1/config/settings', { patch: { integrations: { google: { enabled: true } } } }, 'PUT');
+        const result = await post('/v1/auth/google/start');
+        this.tourNotice(result.message || 'Google: autorize na janela que abriu.');
+      } else if (id === 'syncCalendar') {
+        await this.syncCalendarNow();
+        this.tourNotice('OK');
+      } else if (id === 'enableCapture') {
+        await post('/v1/config/settings', { patch: { features: { conversationIngestion: true }, integrations: { chatgpt: { enabled: true }, claude: { enabled: true } } } }, 'PUT');
+        await post('/v1/system/start-services').catch(() => null);
+        this.tourNotice('OK');
+      } else if (id === 'enableG2') {
+        await post('/v1/config/settings', { patch: { devices: { g2: { enabled: true } } } }, 'PUT');
+        this.tourNotice('OK');
+      } else if (id === 'installRoutine') {
+        const result = await post('/v1/config/routine/install');
+        const tour = { ...(this.state.tour || readTour()) };
+        tour.manual = { ...(tour.manual || {}), routine: true };
+        writeTour(tour);
+        this.setState({ tour });
+        this.tourNotice(result.output || 'OK');
+      }
+      this.refreshAll();
+    } catch (error) {
+      this.tourNotice(error.message, false);
+    }
+  }
+
+  // The Google OAuth client file, read in the browser and sent to the same
+  // import route the System Manager uses.
+  async tourImportGoogleClient(event) {
+    const file = event?.target?.files?.[0];
+    if (!file) return;
+    this.setState({ tourBusy: true });
+    try {
+      const credentials = JSON.parse(await file.text());
+      const response = await fetch('/v1/config/integrations/google/import-oauth-client', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(credentials) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.ok === false) throw new Error(data.error || `HTTP ${response.status}`);
+      this.tourNotice('OK — agora clique em “Conectar conta Google”.');
+      this.refreshAll();
+    } catch (error) {
+      this.tourNotice(error.message, false);
+    } finally {
+      if (event?.target) event.target.value = '';
+    }
+  }
+
+  tourVals(tabNames, systemConfig, systemDoctor) {
+    const i = PAGE_INTRO_LANG[this.state.uiLanguage] ?? 1;
+    const L = (key) => TOUR_LABELS[key][i];
+    const tour = this.state.tour || readTour();
+    const missions = this.tourMissions(tabNames);
+    const ctx = this.tourContext(systemConfig, systemDoctor);
+    const total = missions.length;
+    const step = Math.max(0, Math.min(Number(tour.step) || 0, total));
+    const isDone = (mission) => {
+      if (tour.manual?.[mission.id]) return true;
+      if (mission.visit) return !!tour.seen?.[mission.id] || (this.state.tourOpen && mission === missions[step]);
+      try { return !!(mission.check && mission.check(ctx)); } catch { return false; }
+    };
+    // Optional missions (the glasses) never count against the progress.
+    const counted = missions.filter((mission) => !mission.optional);
+    const doneCount = counted.filter(isDone).length;
+    const percent = counted.length ? Math.round((doneCount / counted.length) * 100) : 0;
+    const save = (next, extra = {}) => {
+      writeTour(next);
+      this.setState({ tour: next, tourNotice: null, ...extra });
+    };
+    const goTo = (index) => {
+      const target = Math.max(0, Math.min(index, total));
+      const seen = { ...(tour.seen || {}) };
+      for (const mission of [missions[step], missions[target]]) if (mission?.visit) seen[mission.id] = true;
+      const tab = missions[target] && tabNames.includes(missions[target].tab) ? { tab: missions[target].tab } : {};
+      save({ ...tour, step: target, seen }, tab);
+    };
+    const level = percent === 100 ? 3 : percent >= 60 ? 2 : percent >= 30 ? 1 : 0;
+    const mission = missions[step];
+    const done = mission ? isDone(mission) : false;
+    const accent = this.props.accentColor ?? '#27e08a';
+    const draft = this.state.tourDraft || {};
+    const fields = (mission?.fields || []).map((field) => {
+      const key = `${mission.id}.${field.key}`;
+      const stored = field.config ? String(field.config.split('.').reduce((node, part) => node?.[part], ctx.config) ?? '') : '';
+      return {
+        label: field.label[i],
+        status: field.secretId && ctx.secretSet(field.secretId) ? L('configured') : '',
+        link: field.link || '',
+        hasLink: !!field.link,
+        linkLabel: L('getKey'),
+        placeholder: field.placeholder || (field.secretId ? '••••••••' : ''),
+        type: field.secretId ? 'password' : 'text',
+        value: draft[key] ?? stored,
+        oninput: (event) => this.setState({ tourDraft: { ...(this.state.tourDraft || {}), [key]: event.target.value } }),
+      };
+    });
+    const notice = this.state.tourNotice;
+    return {
+      tourOpen: !!this.state.tourOpen,
+      tourButtonLabel: `${L('button')} ${percent}%`,
+      tourTitle: L('title'),
+      tourLevel: TOUR_LABELS.levels[level][i],
+      tourPercent: `${percent}%`,
+      tourBarStyle: `height:100%;width:${percent}%;background:${accent};border-radius:99px;transition:width .4s`,
+      tourDots: [...missions, null].map((item, index) => ({
+        icon: item ? (isDone(item) ? '✅' : item.icon) : '🏆',
+        title: item ? `${item.title[i]}${item.optional ? ` (${L('optional')})` : ''}` : L('trophy'),
+        go: () => goTo(index),
+        style: `width:30px;height:30px;border-radius:8px;cursor:pointer;font-size:14px;line-height:1;background:${index === step ? 'rgba(39,224,138,.18)' : '#101614'};border:1px ${item?.optional ? 'dashed' : 'solid'} ${index === step ? accent : 'rgba(255,255,255,.1)'}`,
+      })),
+      tourIsMission: !!mission,
+      tourIsTrophy: !mission,
+      tourStepLabel: mission ? `${L('mission')} ${step + 1} ${L('of')} ${total}${mission.optional ? ` · ${L('optional')}` : ''}` : '',
+      tourMissionTitle: mission ? `${mission.icon} ${mission.title[i]}` : '',
+      tourWhyLabel: L('why'),
+      tourTodoLabel: L('todo'),
+      tourWhy: mission ? mission.why[i] : '',
+      tourTodo: mission ? mission.todo.map((row, index) => ({ text: mission.todo.length > 1 ? `${index + 1}. ${row[i]}` : row[i] })) : [],
+      tourHasTip: !!mission?.tip,
+      tourTip: mission?.tip ? `💡 ${mission.tip[i]}` : '',
+      tourFields: fields,
+      tourHasFields: fields.length > 0,
+      tourSaveLabel: this.state.tourBusy ? L('saving') : L('save'),
+      tourSave: () => mission && this.tourSave(mission),
+      tourBusy: !!this.state.tourBusy,
+      tourButtons: (mission?.buttons || []).filter((button) => !(button.hideWhen && button.hideWhen(ctx))).map((button) => ({
+        label: button.label[i],
+        go: () => this.tourRun(button.id),
+      })),
+      tourHasFile: !!mission?.file,
+      tourFileLabel: mission?.file ? mission.file.label[i] : '',
+      tourFileChange: (event) => this.tourImportGoogleClient(event),
+      tourLinks: (mission?.links || []).map((link) => ({ label: `${link.label[i]} ↗`, href: link.href(ctx) })),
+      tourHasLinks: !!mission?.links?.length,
+      tourHasLater: !!mission?.later,
+      tourLaterLabel: L('later'),
+      tourLater: mission?.later ? mission.later[i] : '',
+      tourHasNotice: !!notice?.text,
+      tourNoticeText: notice?.text || '',
+      tourNoticeStyle: `font-size:12px;margin-top:8px;color:${notice?.ok === false ? '#e05a4e' : '#7befb6'};overflow-wrap:anywhere`,
+      tourStatus: done ? L('done') : L('pending'),
+      tourStatusStyle: `display:inline-block;font:600 12px 'IBM Plex Sans',sans-serif;border-radius:99px;padding:4px 10px;${done ? `color:#04130c;background:${accent}` : 'color:#e0a827;background:rgba(224,168,39,.12);border:1px solid rgba(224,168,39,.3)'}`,
+      // Auto-checks cannot see everything (a calendar set up another way), so
+      // any open mission can be ticked by hand rather than block the game.
+      tourCanMarkDone: !!mission && !done,
+      tourMarkDoneLabel: L('markDone'),
+      tourMarkDone: () => {
+        if (!mission) return;
+        save({ ...tour, manual: { ...(tour.manual || {}), [mission.id]: true } });
+      },
+      tourHasBack: step > 0,
+      tourBackLabel: L('back'),
+      tourBack: () => goTo(step - 1),
+      tourNextLabel: step === total - 1 ? L('finish') : L('next'),
+      tourNext: () => goTo(step + 1),
+      tourCloseLabel: L('close'),
+      tourRestartLabel: L('restart'),
+      tourRestart: () => goTo(0),
+      tourTrophyTitle: `🏆 ${L('trophy')}`,
+      tourTrophyText: doneCount === counted.length ? L('trophyAll') : L('trophySome'),
+      tourPending: missions.map((item, index) => ({ item, index })).filter(({ item }) => !item.optional && !isDone(item)).map(({ item, index }) => ({
+        label: `${item.icon} ${item.title[i]}`,
+        go: () => goTo(index),
+      })),
+      openTour: () => {
+        const target = missions[step];
+        save({ ...tour, dismissed: false }, { tourOpen: true, ...(target && tabNames.includes(target.tab) ? { tab: target.tab } : {}) });
+      },
+      closeTour: () => save({ ...tour, dismissed: true }, { tourOpen: false }),
+    };
+  }
+
   renderVals() {
     const { tab, recording, translationEnabled, translationPanelOpen, transcriptFontSize, transcriptAlignment, diagOpen, statusCards, telemetry, history, today, todayLabel, upcoming, agendaDays, diagItems, toastMessage, lastSyncTime, nextSyncTime, diagMessage, diagDotStyle, diagMessageStyle, diagAlertOpen, diagAlert, todoistActions, todoistLiveTasks, todoistLiveUpdatedAt, newActionTitle, newActionProject, newActionDueDate, actionFilter, actionProjectFilter, actionProjects, chatMessages, chatInput, chatLocalOnly, g2Mode, g2RequestedMode, g2Scale, g2Connection, g2Page, g2Gesture, g2SearchInput, g2SearchSource, g2Latency, g2Overflow, g2Effect, g2PageIndex, hudHeader, hudBody, hudFooter, qaText, transcriptText, translationText, translationError, notesText, selectedMeetingTitle, selectedMeetingMeta, selectedMeetingTranscript, selectedMeetingSummary, selectedMeetingActions, selectedMeetingDecisions, selectedMeetingTranslation, selectedMeetingTranslationLang, selectedMeetingTranslationStatus, meetingHistoryOpen, uiLanguage } = this.state;
     const accent = this.props.accentColor ?? '#27e08a';
@@ -2836,9 +3518,17 @@ class Component extends DCLogic {
     const businessEnabled = systemConfig.config?.integrations?.businessWorkspace?.enabled === true;
     const captureEnabled = systemConfig.config?.features?.conversationIngestion === true || systemConfig.config?.integrations?.chatgpt?.enabled === true || systemConfig.config?.integrations?.claude?.enabled === true;
     const workoutEnabled = systemConfig.config?.features?.workout === true;
-    const tabNames = ['Cockpit',...(businessEnabled ? ['Business'] : []),'Reuniões','Ações','Agenda','Pesquisa',...(captureEnabled ? ['Conversas'] : []),...(workoutEnabled ? ['Treino'] : []),...(glassesEnabled ? ['G2 Simulator'] : []),'Sistema'];
+    // Health follows Workout unless it is switched off on its own.
+    const healthEnabled = systemConfig.config?.features?.health === true || (systemConfig.config?.features?.health !== false && workoutEnabled);
+    // The meetings-only edition shows the meeting assistant and System (where
+    // the keys are entered) — nothing else.
+    const meetingsOnly = systemConfig.edition === 'meetings';
+    const tabNames = meetingsOnly
+      ? ['Reuniões', 'Sistema']
+      : ['Cockpit',...(businessEnabled ? ['Business'] : []),'Reuniões','Ações','Agenda','Pesquisa',...(captureEnabled ? ['Conversas'] : []),...(workoutEnabled ? ['Treino'] : []),...(healthEnabled ? ['Saúde'] : []),...(glassesEnabled ? ['G2 Simulator'] : []),'Sistema'];
     const tabs = tabNames.map(name => ({
-      label: name,
+      // 'Cockpit' stays the internal id; people see "Resumo" (translated below).
+      label: name === 'Cockpit' ? 'Resumo' : (name === 'Conversas' && this.state.captureAlertCount ? `Conversas ⚠ ${this.state.captureAlertCount}` : name),
       // Treino opens the dedicated workout app with the user's own profiles
       // in its own tab — it is a standalone module, not a cockpit template.
       go: () => this.setState({ tab: name }),
@@ -2865,6 +3555,29 @@ class Component extends DCLogic {
       toggleHealthPopover: () => this.setState((state) => ({ healthPopoverOpen: !state.healthPopoverOpen })),
       goToSistema: () => this.setState({ tab: 'Sistema', healthPopoverOpen: false }),
       openPipelineFromDock: (event) => this.openPipelineFromDock(event),
+      ...(() => {
+        const intro = PAGE_INTROS[tab] || PAGE_INTROS.Cockpit;
+        const i = PAGE_INTRO_LANG[this.state.uiLanguage] ?? 1;
+        const hidden = !!(this.state.pageIntroHidden || {})[tab];
+        const setHidden = (value) => {
+          const next = { ...(this.state.pageIntroHidden || {}), [tab]: value };
+          writeHiddenIntros(next);
+          this.setState({ pageIntroHidden: next });
+        };
+        return {
+          pageIntroVisible: !hidden,
+          pageIntroCollapsed: hidden,
+          pageIntroPurposeLabel: PAGE_INTRO_LABELS.purpose[i],
+          pageIntroConfigureLabel: PAGE_INTRO_LABELS.configure[i],
+          pageIntroPurpose: intro.purpose[i],
+          pageIntroConfigure: intro.configure[i],
+          pageIntroHideLabel: PAGE_INTRO_LABELS.hide[i],
+          pageIntroShowLabel: PAGE_INTRO_LABELS.show[i],
+          hidePageIntro: () => setHidden(true),
+          showPageIntro: () => setHidden(false),
+        };
+      })(),
+      ...this.tourVals(tabNames, systemConfig, systemDoctor),
       openFlows: () => this.setState({ flowsOpen: true }),
       closeFlows: () => this.setState({ flowsOpen: false }),
       flowsOpen: this.state.flowsOpen,
@@ -2906,6 +3619,7 @@ class Component extends DCLogic {
       showPesquisa: tab === 'Pesquisa',
       showConversas: captureEnabled && tab === 'Conversas',
       showTreino: workoutEnabled && tab === 'Treino',
+      showSaude: healthEnabled && tab === 'Saúde',
       showG2Simulator: glassesEnabled && tab === 'G2 Simulator',
       showSistema: tab === 'Sistema',
       configurationOpen: this.state.configurationOpen,
@@ -3042,7 +3756,7 @@ class Component extends DCLogic {
         : (this.state.interviewHint?.standardAnswer || this.state.interviewHint?.shortAnswer || this.state.interviewHint?.note
           || (this.state.recording
             ? 'Ouvindo… a resposta aparece aqui assim que o entrevistador fizer uma pergunta.\nCada nova pergunta substitui esta resposta automaticamente.'
-            : 'Inicie a gravação da reunião para o Copilot ouvir as perguntas.')),
+            : 'Inicie a gravação da reunião para o Assistente de Respostas ouvir as perguntas.')),
       interviewKeyPoints: this.state.interviewHintHidden ? '' : (this.state.interviewHint?.keyPoints || []).map((point, i) => `${i + 1}. ${point}`).join('\n'),
       interviewSourceLine: (() => {
         const hint = this.state.interviewHint;

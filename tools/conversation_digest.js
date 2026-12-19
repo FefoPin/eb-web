@@ -28,12 +28,32 @@ const VAULT_ROOT = require("./runtime_paths").vaultRoot();
 const DIGEST_DIR = path.join(VAULT_ROOT, "99_Config", "capture-digests");
 const DIGEST_STORE_FILE = path.join(DIGEST_DIR, "digests.json");
 
-// Keep prompts (and cost) bounded — the tail of a long conversation carries the
-// conclusions, the head carries the question, so we keep both ends.
-const LLM_TRANSCRIPT_CHARS = 7000;
-const MAX_ASKED = 400;
-const MAX_ANSWERED = 700;
-const MAX_CONSIDERATION = 240;
+// Digest v2 (2026-10-03). v1 summarised a whole conversation as ONE "asked /
+// answered" pair clipped to 400 / 700 characters, and showed the model only the
+// first 55% and last 40% of 7 000 characters — so a chat with six questions
+// lost five answers, and anything asked in the middle was never even read.
+// v2 keeps one entry per real question, reads the WHOLE conversation (split
+// into parts when it is very long, never cut in the middle) and does not clip
+// what the model writes. The guards below only stop a runaway output.
+const DIGEST_VERSION = 2;
+const LLM_PART_CHARS = 60000;
+// 2026-10-14: 6 000 still cut the longest answers ("os resumos estão
+// cortados"); the user asked for no limit. These only stop a runaway output.
+const MAX_FIELD_CHARS = 30000;
+const MAX_EXCHANGES = 120;
+const MAX_ASKED = MAX_FIELD_CHARS;
+const MAX_ANSWERED = MAX_FIELD_CHARS;
+const MAX_CONSIDERATION = 6000;
+// A digest written under the old 6 000 / 1 200 caps that actually hit one is
+// rebuilt once; every other cached digest stays valid.
+const OLD_FIELD_CAP = 6000;
+const OLD_CONSIDERATION_CAP = 1200;
+function hitOldCaps(entry) {
+  const near = (text, cap) => String(text || "").length >= cap - 20;
+  return (entry.exchanges || []).some((e) => near(e && e.answer, OLD_FIELD_CAP) || near(e && e.question, OLD_FIELD_CAP))
+    || (entry.considerations || []).some((c) => near(c, OLD_CONSIDERATION_CAP))
+    || near(entry.summary, OLD_FIELD_CAP);
+}
 
 let knowledgeVault = null;
 function llmModule() {
@@ -106,11 +126,86 @@ function parseTranscript(noteBody) {
   const messages = [];
   for (let i = 1; i + 1 < parts.length; i += 2) {
     const label = parts[i].trim();
-    const text = parts[i + 1].trim();
+    let text = parts[i + 1].trim();
+    // Note format 2: "<!--t:ISO-->" says when this turn was written.
+    let ts = 0;
+    const marker = text.match(/^<!--t:([^>]+?)-->\s*/);
+    if (marker) {
+      ts = Date.parse(marker[1]) || 0;
+      text = text.slice(marker[0].length).trim();
+    }
     if (!text) continue;
-    messages.push({ role: USER_LABELS.has(label.toLowerCase()) ? "user" : "assistant", label, text });
+    messages.push({ role: USER_LABELS.has(label.toLowerCase()) ? "user" : "assistant", label, text, ts });
   }
   return messages;
+}
+
+/**
+ * Only the part of a conversation that happened inside a summary's window.
+ * The daily summary is about the last 36 h and the weekly about the last 7
+ * days. A chat started months ago and continued yesterday must contribute
+ * yesterday's discussion only, never its whole history (2026-10-06).
+ *
+ * - Turns with a time: kept when from <= ts <= to. If the window opens on an
+ *   answer, the question it answers is kept with it.
+ * - A note without times (written before format 2): its last two exchanges,
+ *   the closest honest approximation of "recent", flagged `approximate`.
+ */
+const UNTIMED_TAIL = 4;
+function windowMessages(messages, window) {
+  const all = Array.isArray(messages) ? messages : [];
+  if (!window || !Number.isFinite(window.from)) return { messages: all, approximate: false, total: all.length };
+  const to = Number.isFinite(window.to) ? window.to : Infinity;
+  if (!all.some((m) => m.ts > 0)) {
+    return { messages: all.slice(-UNTIMED_TAIL), approximate: all.length > UNTIMED_TAIL, total: all.length, before: all.slice(0, Math.max(0, all.length - UNTIMED_TAIL)) };
+  }
+  const keep = new Set();
+  all.forEach((m, i) => {
+    if (m.ts > 0 && m.ts >= window.from && m.ts <= to) keep.add(i);
+  });
+  // An untimed turn between two kept ones belongs to the same stretch.
+  all.forEach((m, i) => {
+    if (!(m.ts > 0) && keep.has(i - 1)) keep.add(i);
+  });
+  const first = Math.min(...keep);
+  if (keep.size && all[first].role !== "user" && first > 0 && all[first - 1].role === "user") keep.add(first - 1);
+  const kept = all.filter((_, i) => keep.has(i));
+  const start = keep.size ? Math.min(...keep) : all.length;
+  return { messages: kept, approximate: false, total: all.length, before: all.slice(0, start) };
+}
+
+/**
+ * What the chat was about before the window, as background for the model
+ * (2026-10-29): "only the last 24/36 h or week, but with the whole context from
+ * before". A window that opens mid-chat ("and the second option?") cannot be
+ * summarised honestly without it. The opening question says what the chat is
+ * for; the turns right before the window say where it had got to. Bounded, so
+ * a 400-message chat does not cost a 400-message prompt.
+ */
+const CONTEXT_HEAD_CHARS = 800;
+const CONTEXT_TAIL_CHARS = 5000;
+function earlierContext(before) {
+  const turns = (Array.isArray(before) ? before : []).filter((m) => cleanText(m.text));
+  if (!turns.length) return "";
+  const line = (m, max) => `${m.role === "user" ? "PERGUNTA" : "RESPOSTA"}: ${clip(cleanText(m.text), max)}`;
+  const head = turns[0].role === "user" ? line(turns[0], CONTEXT_HEAD_CHARS) : "";
+  const tail = [];
+  let used = 0;
+  for (let i = turns.length - 1; i >= (head ? 1 : 0); i -= 1) {
+    const text = line(turns[i], 1500);
+    if (used + text.length > CONTEXT_TAIL_CHARS) break;
+    tail.unshift(text);
+    used += text.length;
+  }
+  const skipped = turns.length - tail.length - (head ? 1 : 0);
+  return [head, skipped > 0 ? `[… ${skipped} mensagens anteriores omitidas …]` : "", ...tail].filter(Boolean).join("\n\n");
+}
+
+// A stable signature of exactly which turns a window kept, so a digest is
+// cached per (conversation, stretch) and reused while the stretch is unchanged.
+function windowSignature(messages) {
+  const crypto = require("crypto");
+  return crypto.createHash("sha256").update(messages.map((m) => `${m.ts || 0}\u0000${m.role}\u0000${m.text}`).join("\u0001")).digest("hex").slice(0, 16);
 }
 
 // Section bullets ("## Decisoes candidatas" etc.), minus the "[msg N]" prefix.
@@ -174,10 +269,38 @@ function extractiveDigest(input) {
   return {
     asked,
     answered,
-    considerations: considerations.slice(0, 4),
+    summary: answered,
+    exchanges: extractiveExchanges(messages),
+    considerations: considerations.slice(0, 6),
     mode: "extractive",
     model: "",
   };
+}
+
+// Small follow-ups ("ok", "obrigado", "e agora?") are not questions of their
+// own: they belong to the exchange before them.
+const TRIVIAL_TURN = /^(ok(ay)?|obrigad[oa]|valeu|thanks?( you)?|merci|perfeito|ótimo|otimo|top|show|beleza|certo|sim|não|nao|yes|no|continue|continua|go on|e agora\??)[.!? ]*$/i;
+
+/**
+ * Every real question with the answer that followed it, in order. Offline and
+ * deterministic: the fallback when no model is reachable, and never clipped
+ * beyond the runaway guard.
+ */
+function extractiveExchanges(messages) {
+  const exchanges = [];
+  let current = null;
+  for (const m of messages || []) {
+    const text = cleanText(m.text);
+    if (!text) continue;
+    if (m.role === "user") {
+      if (current && TRIVIAL_TURN.test(text)) continue;
+      current = { question: clip(text, MAX_FIELD_CHARS), answer: "" };
+      exchanges.push(current);
+    } else if (current) {
+      current.answer = clip(current.answer ? `${current.answer} ${text}` : text, MAX_FIELD_CHARS);
+    }
+  }
+  return exchanges.filter((e) => e.question).slice(0, MAX_EXCHANGES);
 }
 
 // ---------------------------------------------------------------------------
@@ -186,14 +309,36 @@ function extractiveDigest(input) {
 
 const LANGUAGE_NAMES = { pt: "português", en: "English", fr: "français" };
 
-function transcriptForLlm(messages, limit = LLM_TRANSCRIPT_CHARS) {
-  const lines = messages.map((m) => `${m.role === "user" ? "PERGUNTA" : "RESPOSTA"}: ${cleanText(m.text)}`);
-  const joined = lines.join("\n\n");
-  if (joined.length <= limit) return joined;
-  // Keep the head (the question + first answer) and the tail (the conclusion).
-  const head = joined.slice(0, Math.floor(limit * 0.55));
-  const tail = joined.slice(-Math.floor(limit * 0.4));
-  return `${head}\n\n[… trecho intermediário omitido …]\n\n${tail}`;
+/**
+ * The conversation as model input, in parts of at most `partChars`, each part
+ * starting at a question. Nothing is dropped: a very long conversation simply
+ * becomes several parts, digested one after the other.
+ */
+function transcriptParts(messages, partChars = LLM_PART_CHARS) {
+  const parts = [];
+  let current = "";
+  for (const m of messages || []) {
+    const line = `${m.role === "user" ? "PERGUNTA" : "RESPOSTA"}: ${cleanText(m.text)}`;
+    const startsQuestion = m.role === "user";
+    if (current && current.length + line.length + 2 > partChars && startsQuestion) {
+      parts.push(current);
+      current = "";
+    }
+    // A single turn larger than a part is split on its own.
+    if (line.length > partChars) {
+      if (current) { parts.push(current); current = ""; }
+      for (let i = 0; i < line.length; i += partChars) parts.push(line.slice(i, i + partChars));
+      continue;
+    }
+    current = current ? `${current}\n\n${line}` : line;
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
+// Kept for callers that want one string (tests, diagnostics).
+function transcriptForLlm(messages) {
+  return transcriptParts(messages, Number.MAX_SAFE_INTEGER).join("\n\n");
 }
 
 function parseLlmJson(raw) {
@@ -211,44 +356,87 @@ function parseLlmJson(raw) {
   }
 }
 
+function digestSystemPrompt(language, part, totalParts, period, hasContext = false) {
+  return [
+    "Você resume conversas de IA (ChatGPT/Claude) para o segundo cérebro pessoal de quem as teve.",
+    period ? `Você recebe as mensagens de ${period}. A conversa pode ter começado antes: resuma apenas o que aconteceu neste período.` : "",
+    // The earlier turns explain the period; they are not part of it.
+    hasContext ? "- Antes do período vem um CONTEXTO ANTERIOR da mesma conversa. Use-o só para entender do que se trata e a que as perguntas se referem. Não crie exchanges nem considerations a partir dele. A primeira frase do summary situa a pessoa em poucas palavras (ex.: \"Continuando o plano da impressora, você…\")." : "",
+    "Responda SOMENTE com um objeto JSON válido, sem markdown, no formato:",
+    '{"summary":"...","exchanges":[{"question":"...","answer":"..."}],"considerations":["..."]}',
+    "- exchanges: UM item para CADA pergunta ou pedido real da pessoa, na ordem em que aconteceram. Junte ao item anterior os acompanhamentos triviais (\"ok\", \"obrigado\", \"continue\").",
+    "- question: o que a pessoa perguntou ou pediu, reescrito de forma clara e completa (sem perder detalhes importantes do pedido).",
+    "- answer: o que a IA respondeu DE FATO para essa pergunta, completo e concreto: números, nomes, passos, código explicado em palavras, recomendações e conclusões. Não resuma a ponto de perder a resposta; não escreva \"a IA explicou\".",
+    "- summary: 2 a 5 frases sobre o que foi discutido NESTES trechos (o período do resumo), não sobre a conversa inteira.",
+    "- considerations: ressalvas, riscos, decisões tomadas, próximos passos e o que ficou em aberto (pode ser vazio).",
+    // Read on the glasses by the person who had the conversation: "The user
+    // sought help drafting…" is a report about a stranger.
+    "- Fale com a pessoa na segunda pessoa (\"você pediu…\", em inglês \"you asked…\"), nunca \"o usuário\" / \"the user\". Frases curtas e diretas.",
+    `- Escreva em ${language}. Não invente nada que não esteja na conversa.`,
+    totalParts > 1 ? `- Esta é a parte ${part} de ${totalParts} de uma conversa longa: inclua só as perguntas desta parte.` : "",
+  ].filter(Boolean).join("\n");
+}
+
+function cleanExchanges(list) {
+  return (Array.isArray(list) ? list : [])
+    .map((e) => ({ question: clip(e && (e.question || e.asked), MAX_FIELD_CHARS), answer: clip(e && (e.answer || e.answered), MAX_FIELD_CHARS) }))
+    .filter((e) => e.question || e.answer);
+}
+
 async function llmDigest(input, options = {}) {
   const vault = llmModule();
   if (!vault || typeof vault.generateText !== "function") return null;
 
   const language = LANGUAGE_NAMES[input.language] || LANGUAGE_NAMES.pt;
-  const systemPrompt =
-    `Você resume conversas de IA (ChatGPT/Claude) para um segundo cérebro pessoal. ` +
-    `Responda SOMENTE com um objeto JSON válido, sem markdown, no formato: ` +
-    `{"asked":"...","answered":"...","considerations":["...","..."]}. ` +
-    `"asked" = o que a pessoa pediu/queria, 1-2 frases. ` +
-    `"answered" = o que a IA respondeu de fato, 2-4 frases, com os números, nomes e conclusões concretas. ` +
-    `"considerations" = 2 a 4 itens curtos: ressalvas, riscos, decisões tomadas, próximos passos ou o que ficou em aberto. ` +
-    `Escreva em ${language}. Seja específico e factual: nada de "a IA explicou o assunto". ` +
-    `Não invente nada que não esteja na conversa.`;
-  const userPrompt = `Título: ${input.title || "(sem título)"}\nFonte: ${input.provider || ""}\n\nConversa:\n${transcriptForLlm(input.messages || [])}`;
-
-  let raw;
-  try {
-    raw = await vault.generateText(systemPrompt, userPrompt, {
-      maxTokens: options.maxTokens || 500,
-      temperature: 0.2,
-      timeoutMs: options.timeoutMs || 25000,
-      retries: options.retries != null ? options.retries : 1,
-    });
-  } catch {
-    return null;
+  const parts = transcriptParts(input.messages || [], options.partChars || LLM_PART_CHARS);
+  if (!parts.length) return null;
+  const exchanges = [];
+  const sumexamples = [];
+  const considerations = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const questions = (parts[i].match(/^PERGUNTA:/gm) || []).length;
+    const context = input.earlier ? `CONTEXTO ANTERIOR (não resuma):\n${input.earlier}\n\n` : "";
+    const userPrompt = `Título: ${input.title || "(sem título)"}\nFonte: ${input.provider || ""}\n\n${context}${context ? "Conversa no período:" : "Conversa:"}\n${parts[i]}`;
+    let raw;
+    try {
+      raw = await vault.generateText(digestSystemPrompt(language, i + 1, parts.length, input.period, Boolean(input.earlier)), userPrompt, {
+        // Enough room for every question to get a real answer.
+        maxTokens: options.maxTokens || Math.min(8000, 600 + 600 * Math.max(1, questions)),
+        temperature: 0.2,
+        timeoutMs: options.timeoutMs || 60000,
+        retries: options.retries != null ? options.retries : 1,
+        cheapFirst: true,
+      });
+    } catch {
+      raw = null;
+    }
+    const parsed = parseLlmJson(raw);
+    // One unreadable part must not throw away the others; it falls back to
+    // the deterministic exchanges of that part.
+    if (!parsed) {
+      if (parts.length === 1) return null;
+      exchanges.push(...extractiveExchanges(parseTranscript(`## Transcricao normalizada\n${parts[i].replace(/^PERGUNTA: /gm, "**Usuario:** ").replace(/^RESPOSTA: /gm, "**IA:** ")}`)));
+      continue;
+    }
+    exchanges.push(...cleanExchanges(parsed.exchanges));
+    if (parsed.summary || parsed.answered) sumexamples.push(clip(parsed.summary || parsed.answered, MAX_FIELD_CHARS));
+    for (const c of Array.isArray(parsed.considerations) ? parsed.considerations : []) {
+      const text = clip(c, MAX_CONSIDERATION);
+      if (text && !considerations.includes(text)) considerations.push(text);
+    }
   }
-  const parsed = parseLlmJson(raw);
-  if (!parsed) return null;
-
-  const considerations = Array.isArray(parsed.considerations)
-    ? parsed.considerations.map((c) => clip(c, MAX_CONSIDERATION)).filter(Boolean).slice(0, 4)
-    : [];
-  const asked = clip(parsed.asked, MAX_ASKED);
-  const answered = clip(parsed.answered, MAX_ANSWERED);
-  if (!asked && !answered) return null;
-
-  return { asked, answered, considerations, mode: "llm", model: "" };
+  if (!exchanges.length && !sumexamples.length) return null;
+  const summary = sumexamples.join(" ");
+  return {
+    // asked/answered stay for every surface that still reads them.
+    asked: (exchanges[0] && exchanges[0].question) || clip(input.title || "", MAX_ASKED),
+    answered: summary || (exchanges[0] && exchanges[0].answer) || "",
+    summary,
+    exchanges: exchanges.slice(0, MAX_EXCHANGES),
+    considerations: considerations.slice(0, 12),
+    mode: "llm",
+    model: "",
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -275,6 +463,12 @@ function saveStore(store, file = DIGEST_STORE_FILE) {
   const onDisk = loadStore(file);
   const merged = { ...onDisk, ...store, digests: { ...onDisk.digests, ...store.digests } };
   merged.generated_at = new Date().toISOString();
+  // Window digests ("key#signature") are only useful while their window is: the
+  // weekly one is the longest at 7 days, so 21 days is a generous retention.
+  const cutoff = Date.now() - 21 * 86400000;
+  for (const [key, entry] of Object.entries(merged.digests)) {
+    if (key.includes("#") && (Date.parse(entry && entry.generated_at) || 0) < cutoff) delete merged.digests[key];
+  }
   // Keep the caller's object in sync so it doesn't re-drop entries on a later save.
   store.digests = merged.digests;
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -287,11 +481,26 @@ function cacheKey(note) {
   return `${note.provider}:${note.conversation_id}`;
 }
 
-function cachedDigest(store, note) {
-  const entry = store.digests[cacheKey(note)];
+// The store key: the whole conversation (no window), or one stretch of it.
+function storeKey(note, signature) {
+  return signature ? `${cacheKey(note)}#${signature}` : cacheKey(note);
+}
+
+// A window digest written before the earlier history was given to the model
+// (2026-10-29) read a mid-chat stretch blind; it is rebuilt once with context.
+function lacksContext(entry, input) {
+  return Boolean(input && input.earlier) && entry.mode === "llm" && !entry.with_context;
+}
+
+function cachedDigest(store, note, signature = null, input = null) {
+  const entry = store.digests[storeKey(note, signature)];
+  // A windowed entry is keyed by exactly the turns it covers: always current.
+  if (entry && signature) return Number(entry.version || 1) >= DIGEST_VERSION && !(entry.mode === "llm" && !entry.uncapped && hitOldCaps(entry)) && !lacksContext(entry, input) ? entry : null;
   if (!entry) return null;
   // A conversation that grew gets a new content_hash => the digest is stale.
   if (note.content_hash && entry.content_hash && entry.content_hash !== note.content_hash) return null;
+  // A v1 digest (one clipped pair per conversation) is rebuilt once.
+  if (Number(entry.version || 1) < DIGEST_VERSION) return null;
   return entry;
 }
 
@@ -308,13 +517,19 @@ function readNoteBody(note) {
   }
 }
 
-function digestInputFromNote(note) {
+function digestInputFromNote(note, window = null) {
   const body = readNoteBody(note);
+  const scoped = windowMessages(parseTranscript(body), window);
   return {
     title: note.title,
     provider: note.provider,
     language: note.language || "pt",
-    messages: parseTranscript(body),
+    messages: scoped.messages,
+    approximate: scoped.approximate,
+    totalMessages: scoped.total,
+    period: window && window.label ? window.label : "",
+    earlier: earlierContext(scoped.before),
+    signature: windowSignature(scoped.messages),
     decisions: note.decisions && note.decisions.length ? note.decisions : sectionBullets(body, "Decisoes candidatas"),
     commitments: sectionBullets(body, "Compromissos candidatos"),
     actions: note.actions && note.actions.length ? note.actions : sectionBullets(body, "Acoes candidatas"),
@@ -327,20 +542,29 @@ function digestInputFromNote(note) {
  */
 async function buildDigest(note, options = {}) {
   const store = options.store || loadStore(options.storeFile);
-  const cached = options.refresh ? null : cachedDigest(store, note);
+  const input = digestInputFromNote(note, options.window || null);
+  const signature = options.window ? input.signature : null;
+  const cached = options.refresh ? null : cachedDigest(store, note, signature, input);
   // A cached extractive digest is upgraded once the LLM becomes reachable again.
   if (cached && (cached.mode === "llm" || options.useLlm === false)) return cached;
+  // Offline, a digest that only lacks the earlier context still beats extraction.
+  const previous = signature ? store.digests[storeKey(note, signature)] : null;
+  if (options.useLlm === false && previous && lacksContext(previous, input)) return previous;
 
-  const input = digestInputFromNote(note);
   let digest = null;
   if (options.useLlm !== false && input.messages.length) {
     digest = await llmDigest(input, options);
   }
   if (!digest) digest = extractiveDigest(input);
   if (!digest.asked && !digest.answered && cached) return cached;
+  // The LLM was unreachable: keep the blind LLM digest rather than replace it
+  // with extraction; it is retried with context on the next run.
+  if (digest.mode !== "llm" && previous && previous.mode === "llm") return previous;
 
   const entry = {
     ...digest,
+    version: DIGEST_VERSION,
+    uncapped: true,
     provider: note.provider,
     conversation_id: note.conversation_id,
     title: note.title,
@@ -348,8 +572,9 @@ async function buildDigest(note, options = {}) {
     content_hash: note.content_hash || "",
     output_file: note.output_file,
     generated_at: new Date().toISOString(),
+    ...(signature ? { window_signature: signature, window_messages: input.messages.length, total_messages: input.totalMessages, approximate: input.approximate, with_context: digest.mode === "llm" && Boolean(input.earlier) } : {}),
   };
-  store.digests[cacheKey(note)] = entry;
+  store.digests[storeKey(note, signature)] = entry;
   if (!options.deferSave) {
     try {
       saveStore(store, options.storeFile);
@@ -408,9 +633,18 @@ module.exports = {
   buildDigest,
   buildDigests,
   cacheKey,
+  storeKey,
+  windowMessages,
+  windowSignature,
+  earlierContext,
+  lacksContext,
   cleanText,
   clip,
+  DIGEST_VERSION,
   extractiveDigest,
+  extractiveExchanges,
+  transcriptParts,
+  transcriptForLlm,
   digestInputFromNote,
   loadStore,
   parseLlmJson,

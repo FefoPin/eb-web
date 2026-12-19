@@ -7,7 +7,7 @@ acompanha a transcrição, lê a tradução e consulta as sugestões do Copilot
 na mesma interface. No fim, guarda a conversa e encontra os resumos,
 decisões e próximos passos no histórico.
 
-Tem **três modos**: conversa normal, entrevista como candidato e entrevista
+Tem **quatro modos**: conversa normal, caso de produto, entrevista como candidato e entrevista
 como entrevistador. A agenda ajuda a preparar e iniciar as sessões; pesquisa,
 notas, tarefas e outras integrações complementam o assistente.
 
@@ -36,7 +36,7 @@ em baixo, o Copilot sugere uma prioridade e uma pergunta para definir o respons�
 
 ### Antes: preparar
 
-1. Abrir **Meetings**, definir o título e escolher um dos três modos.
+1. Abrir **Meetings**, definir o título e escolher um dos quatro modos.
 2. Associar o evento da agenda, se existir.
 3. Escolher deteção automática de idioma, português, inglês ou francês.
 4. Ativar a tradução se necessária e escolher o idioma de destino.
@@ -73,6 +73,13 @@ em baixo, o Copilot sugere uma prioridade e uma pergunta para definir o respons�
 - Recuperação de interrupções e alternância entre provedores configurados,
   conforme a disponibilidade. Falhas de rede, limites ou falta de créditos
   ainda podem impedir o funcionamento.
+- **Mini janela** (**⧉ Mini window**): só a transcrição e as dicas do
+  Copilot numa janela pequena que fica **por cima** da chamada — dá para a
+  pôr em cima do vídeo de quem está a falar. No Chrome e no Edge abre como
+  Picture-in-Picture (sempre visível); noutros navegadores, como janela
+  pop-up. Tem tamanho de letra (A−/A+), dicas acima ou ao lado da
+  transcrição, divisória arrastável e o botão **Answer**. Também abre
+  diretamente em `/v1/meeting/mini`.
 
 No exemplo acima, o Copilot ajuda a transformar a conversa numa decisão prática.
 Podes copiar a resposta, pedir outra sugestão ou criar uma ação a partir dela.
@@ -83,12 +90,31 @@ Podes copiar a resposta, pedir outra sugestão ou criar uma ação a partir dela
 - Pós-processamento com IA para resumo, decisões e ações, quando o provedor
   estiver configurado e houver transcrição suficiente.
 - Pesquisar sessões pelo título em **History**.
+- **👁 Ver** abre a reunião no próprio navegador, sem descarregar: o bloco
+  completo do Even Brain (resumo, ações, decisões, riscos, próximos passos,
+  rascunho de follow-up), com abas para a transcrição e a tradução, e botões
+  para copiar ou descarregar em TXT/PDF.
 - Descarregar a reunião completa em texto ou PDF, o resumo ou a tradução,
   quando esses conteúdos existirem.
 - Consultar, copiar ou descarregar o diagnóstico da conversa.
 - Encontrar o conteúdo guardado através da pesquisa do conhecimento local.
 
-## Os três modos
+### Só reuniões (instalação simples)
+
+Para quem só quer transcrição e dicas, sem o resto do EB-Web:
+
+```bash
+npm run start:meetings
+```
+
+A escolha fica guardada. O menu mostra apenas **Reuniões** e **Sistema**
+(onde se põem as chaves), o endereço principal abre logo o assistente de
+reunião, o estado do sistema só mostra o que interessa às reuniões, e os
+serviços de fundo das outras áreas (Todoist, Saúde, captura de conversas)
+não arrancam. Para voltar a ter tudo: `npm run start:full`. Nada se perde
+ao trocar — é a mesma instalação.
+
+## Os quatro modos
 
 O modo altera o objetivo do Copilot. Agenda, transcrição e controles da
 reunião continuam a fazer parte do mesmo fluxo.
@@ -98,6 +124,7 @@ reunião continuam a fazer parte do mesmo fluxo.
 | **Normal Conversation** | Reuniões, alinhamentos e conversas | Respostas, perguntas de seguimento, explicações e observações pertinentes | Pauta, projeto, documentos e decisões anteriores |
 | **Interview — Candidate** | Quando tu és o candidato | Sugerir respostas naturais na primeira pessoa, orientadas pela tua preparação | O teu CV, experiência, exemplos e descrição da vaga |
 | **Interview — Interviewer** | Quando tu conduzes a entrevista | Sugerir a próxima pergunta e aprofundamentos a partir das respostas do candidato | CV do candidato, vaga e critérios da entrevista |
+| **Live Product Case** | Treinar casos de produto, rever um caso, ou colaborar ao vivo com autorização | Guardar os factos do caso, recalcular os números a cada correção e mostrar o que uma restrição elimina | Os factos do caso e, se quiseres, as tuas histórias de carreira |
 
 Os resultados de IA devem ser revistos. O contexto orienta as sugestões,
 mas não constitui garantia de exatidão.
@@ -124,6 +151,21 @@ O Copilot sugere a próxima pergunta e um aprofundamento com base na resposta
 do candidato. Aqui, ajuda a explorar como o resultado foi medido e que escolha foi feita.
 
 ![Entrevista com a próxima pergunta e um aprofundamento sugeridos pelo Copilot](docs/screenshots/mode-interviewer.png)
+
+### 4. Live Product Case
+
+Escolhe **Live Product Case** em *Mode* e abre o **case workspace**. Por omissão é
+treino com um caso inventado: só recebes dados quando os pedes, e cada resposta
+traz uma mudança (uma correção, uma restrição, uma pergunta sobre causalidade).
+
+- Os números vêm de um catálogo fixo de fórmulas, nunca do modelo.
+- O uso ao vivo só arranca se confirmares que a **IA** e a **gravação** são
+  permitidas, e podes revogar a qualquer momento.
+- Perguntas do tipo "tell me about a time…" mostram uma história tua, de um ficheiro
+  local que preenches a partir de `config/career-evidence.example.json`. As
+  histórias não são enviadas a nenhum modelo.
+
+Detalhes, API e limites: [docs/LIVE_PRODUCT_CASE.md](docs/LIVE_PRODUCT_CASE.md).
 
 ## O que é um vault?
 
@@ -188,12 +230,12 @@ botão ou conector disponível não significa que o serviço já esteja ligado.
 | --- | --- | --- |
 | **Cockpit** | Agenda de hoje, próximos dias, atalhos e notas rápidas | Aplicação local; calendário configurado para obter eventos |
 | **Agenda** | Google/Outlook, horários, participantes, origem e ligação à gravação | Google OAuth ou Outlook ICS |
-| **Reuniões** | Preparação, anexos, três modos, captura, transcrição, tradução e Copilot | Auxiliar no Windows ou captura pelo navegador no Mac; provedores próprios de transcrição/IA |
+| **Reuniões** | Preparação (manual e automática a partir das tuas conversas), anexos, quatro modos, captura, transcrição, tradução e Copilot | Auxiliar no Windows ou captura pelo navegador no Mac; provedores próprios de transcrição/IA |
 | **Histórico** | Sessões, pesquisa por título, TXT/PDF, resumo, tradução e diagnósticos | Vault; IA para gerar resumos |
 | **Ações** | Tarefas locais, estado, prioridade, filtros e acompanhamento de sincronização | Vault; Todoist opcional |
 | **Pesquisa / Iris Chat Copilot** | Perguntas sobre conhecimento, pesquisa no vault, opção de consulta só local e escopo de projeto | Índice local; IA para respostas assistidas; NotebookLM opcional |
 | **Notas e conhecimento** | Notas rápidas, Markdown, organização de pastas e vault compatível com Obsidian | Pasta pessoal externa ao código |
-| **Conversas** | Ingestão de conversas ChatGPT/Claude e integração no conhecimento | Ingestão ativada, serviço de captura e userscript |
+| **Conversas** | Ingestão de conversas ChatGPT, Claude, Antigravity e Claude Code, pesquisa entre elas e alertas quando a captura para | Ingestão ativada, serviço de captura e userscript |
 | **NotebookLM** | Consulta por bridge, seleção de contexto e verificação de estado | Bridge e sessão próprios; configuração separada |
 | **Business** | Consulta de trabalho e conectores Jira/Confluence | Business Workspace ativado e contas autorizadas |
 | **Treino** | Rotinas e acompanhamento de sessões de treino | Módulo opcional, inicialmente desativado |
@@ -326,7 +368,7 @@ Para uma chamada no navegador:
    **Share tab audio**. Autoriza também o microfone.
 5. Mantém a janela de gravação aberta. Usa **Pause** ou **Save & finish**.
 
-Os três modos do Copilot usam a mesma transcrição, independentemente da
+Os quatro modos do Copilot usam a mesma transcrição, independentemente da
 origem do áudio. Só o áudio é enviado para o EB-Web; o vídeo da partilha
 não é enviado nem guardado. A disponibilidade do áudio partilhado varia
 consoante o navegador e a superfície escolhida; por isso a aplicação verifica
@@ -376,6 +418,21 @@ A pasta `.venv` é local e excluída do Git. O caminho Windows usa **WASAPI**;
 o caminho Mac usa a captura pelo navegador descrita acima. Transcrição,
 tradução e IA exigem serviços próprios configurados e podem ter custos
 cobrados pelos provedores.
+
+**Auscultadores Bluetooth no Windows.** Quando o Teams usa o microfone de uns
+auscultadores Bluetooth, o Windows muda-os para o perfil *Hands-Free* e cria um
+dispositivo novo ("Headset … Hands-Free"). A captura deteta o dispositivo novo e
+reinicia-se sozinha em poucos segundos para o incluir. Se o áudio dos outros
+participantes deixar mesmo de chegar, o painel mostra **"Áudio do sistema
+(Teams/Meet) sem sinal há N s"**; o teu microfone continua a ser transcrito. O
+mais fiável é escolher no Teams o microfone do computador ou da câmara, para os
+auscultadores ficarem no perfil estéreo.
+
+**Quando a transcrição falha:** abre **🧭 Pipeline → Captura de áudio**. A
+"verificação passo a passo" testa, por ordem, a captura, o teu microfone, o som
+dos outros, as saídas de som e o modo Hands-Free; a primeira linha vermelha é
+onde o som se perde, com o que fazer por baixo. Cada aba do painel tem também
+uma barra curta a explicar para que serve e como se configura.
 
 ### Captura opcional de conversas (ChatGPT e Claude)
 
@@ -455,6 +512,10 @@ automaticamente esses serviços.
 - A interface corre localmente, mas IA, transcrição e integrações enviam os
   dados necessários aos serviços configurados. Vault local não significa
   processamento de todos os pedidos offline.
+- **Perfil opcional.** Uma instalação nova não assume a profissão, a empresa
+  nem os projetos de ninguém. Se quiseres que o copiloto conheça o teu contexto,
+  preenche em **Configuração** os campos *Your role* e *Work context*; ficam no
+  ficheiro de definições local, nunca no repositório.
 - Partilhar este repositório privado partilha o código e imagens fictícias,
   não os dados de uma instalação. Cada pessoa configura o seu vault.
 - Para dar acesso à tua esposa: **Settings → Collaborators → Add people**,
@@ -471,6 +532,9 @@ npm run scan
 
 `npm run check` reúne essas verificações. Testes adicionais dos dispositivos:
 `npm run test:mobile`.
+
+Para contribuir (branches, pull requests e como não sobrescrever o trabalho de
+outra pessoa), lê [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Esta base foi exportada por uma allowlist explícita. O manifesto regista os
 ficheiros da exportação inicial; o processo verifica imports, procura
