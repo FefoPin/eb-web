@@ -405,6 +405,7 @@ async function llmDigest(input, options = {}) {
         temperature: 0.2,
         timeoutMs: options.timeoutMs || 60000,
         retries: options.retries != null ? options.retries : 1,
+        cheapFirst: true,
       });
     } catch {
       raw = null;

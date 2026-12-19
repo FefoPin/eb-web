@@ -911,7 +911,7 @@ async function processMeetingFile(file, options = {}) {
   // deduplicated by normalized title. AI items come first (richer metadata).
   // The "X will <verb> ..." pattern is only a fallback for when the AI did not
   // extract actions: on spoken transcripts it cuts mid-sentence and produced
-  // tasks like "create a task." and "be LSS check." next to good AI ones.
+  // tasks like "create a task." and "be QTZ check." next to good AI ones.
   const aiExtractedActions = Array.isArray(ai?.actionItems);
   const actionCandidates = [];
   const seenActionTitles = new Set();

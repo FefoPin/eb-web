@@ -286,7 +286,7 @@ test("history without an event title: a daily is found by its slot, a weekly onl
   // A Friday weekly at 10:30 skips Tuesday's 10:24 and finds last Friday's.
   assert.equal(brief.lastOfSeries("Ops weekly", notes, "2026-10-23", "10:30").title, "Ops: semana passada, sexta");
   // Same weekday and hour, but the note never names the event: a one-off, not the series.
-  assert.equal(brief.lastOfSeries("Sync - LSS Permission", notes, "2026-10-23", "14:15"), null);
+  assert.equal(brief.lastOfSeries("Sync - QTZ Permission", notes, "2026-10-23", "14:15"), null);
   // Nothing within 15 minutes: no guess.
   assert.equal(brief.lastOfSeries("Atlas - Daily", notes, "2026-10-26", "08:00"), null);
   // A titled note of the series always wins over a slot guess.

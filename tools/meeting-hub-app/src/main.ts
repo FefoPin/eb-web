@@ -39,7 +39,9 @@ const DEFAULT_MEETING_RELAY_STATUS_URL = 'https://even-g2-meeting-relay.example.
 const DEFAULT_MOBILE_MEETING_WS_URL =
   (import.meta as any).env?.VITE_MOBILE_MEETING_WS_URL ||
   'wss://even-brain-mobile-meetings.example.workers.dev/v1/mobile-meeting/stream'
-const APP_VERSION = '0.12.23'
+const DEFAULT_VM_RELAY_HTTP_URL =
+  ((import.meta as any).env?.VITE_VM_RELAY_HTTP_URL || 'https://YOUR-VM-RELAY.example.workers.dev/api').replace(/\/$/, '')
+const APP_VERSION = '0.12.25'
 const SEARCH_SOURCE_ORDER = [
   '1. Dados diretos: pessoas, treinos e calendario',
   '2. Reuniao atual ou recente',
@@ -62,6 +64,7 @@ perfMark('module-start')
 // used to override them, so a rebuild+reinstall is the only step needed.
 const BUILTIN_HTTP_RELAY_TOKEN = String((import.meta as any).env?.VITE_HTTP_RELAY_TOKEN || '').trim()
 const BUILTIN_MEETING_RELAY_TOKEN = String((import.meta as any).env?.VITE_MEETING_RELAY_TOKEN || '').trim()
+const BUILTIN_VM_RELAY_TOKEN = String((import.meta as any).env?.VITE_VM_RELAY_TOKEN || '').trim()
 
 function readLocalSetting(key: string) {
   try { return localStorage.getItem(key) || '' } catch { return '' }
@@ -74,6 +77,11 @@ function writeLocalSetting(key: string, value: string) {
 function readHttpRelayToken() {
   const saved = readLocalSetting('evenBrainRemoteToken').trim()
   return saved || BUILTIN_HTTP_RELAY_TOKEN
+}
+
+function readVmRelayToken() {
+  const saved = readLocalSetting('evenBrainVmRelayToken').trim()
+  return saved || BUILTIN_VM_RELAY_TOKEN
 }
 
 function readMeetingRelayToken() {
@@ -1254,6 +1262,58 @@ let mobileToday: any = null
 let mobileSumexamples: any = null
 let mobileWorkoutPlan: any = null
 let mobileSystemHealth: any = null
+let widgetRefreshState: { busy: boolean; status: string; preview: string } = { busy: false, status: '', preview: '' }
+
+async function refreshEvenHubWidget() {
+  if (widgetRefreshState.busy) return
+  widgetRefreshState = { ...widgetRefreshState, busy: true, status: 'Atualizando snapshot do widget...' }
+  renderMobileSystem()
+  const vmToken = readVmRelayToken()
+  if (bridgeAvailable && typeof (bridge as any).setLocalStorage === 'function' && vmToken) {
+    try { await (bridge as any).setLocalStorage('evenBrainVmRelayToken', vmToken) } catch { /* noop */ }
+  }
+  try {
+    const res = await api('/v1/widget/refresh', {
+      method: 'POST',
+      signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(25000) : undefined,
+    })
+    const snap = res?.snapshot || res
+    const preview = [snap?.card_header, snap?.card_calendar, snap?.card_chats].filter(Boolean).join('\n')
+    widgetRefreshState = {
+      busy: false,
+      status: res?.vm_synced ? 'Widget atualizado (PC + DigitalOcean).' : 'Widget atualizado no PC (sync VM pendente).',
+      preview,
+    }
+    setText('phoneStatus', widgetRefreshState.status)
+  } catch {
+    if (!vmToken) {
+      widgetRefreshState = { busy: false, status: 'PC offline e token VM ausente.', preview: widgetRefreshState.preview }
+    } else {
+      try {
+        const vmRes = await fetch(`${DEFAULT_VM_RELAY_HTTP_URL}/v1/widget/snapshot`, {
+          headers: { authorization: `Bearer ${vmToken}` },
+          signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(12000) : undefined,
+        })
+        if (!vmRes.ok) throw new Error(`HTTP ${vmRes.status}`)
+        const snap = await vmRes.json()
+        const preview = [snap?.card_header, snap?.card_calendar, snap?.card_chats].filter(Boolean).join('\n')
+        widgetRefreshState = {
+          busy: false,
+          status: 'Snapshot carregado da DigitalOcean (PC offline).',
+          preview,
+        }
+        setText('phoneStatus', widgetRefreshState.status)
+      } catch (vmErr: any) {
+        widgetRefreshState = {
+          busy: false,
+          status: `Falha ao atualizar widget: ${String(vmErr?.message || vmErr || 'erro').slice(0, 80)}`,
+          preview: widgetRefreshState.preview,
+        }
+      }
+    }
+  }
+  renderMobileSystem()
+}
 let mobileCockpitRoute: MobileCockpitRoute = 'root'
 let mobileSummaryPeriod: 'day' | 'week' = 'day'
 let mobileSummaryProjectIndex = 0
@@ -1375,10 +1435,10 @@ function summaryStatusLine() {
       const { pending, total } = summaryDigestPending()
       if (!pending) return ''
       return pending === total
-        ? 'Conversations captured — sumexamples still being written.'
+        ? 'Conversations captured — summaries still being written.'
         : `${pending} of ${total} conversations still being summarised.`
     }
-    case 'loading': return 'Loading sumexamples…'
+    case 'loading': return 'Loading summaries…'
     case 'no_data': return 'No AI conversations captured yet — nothing to summarise.'
     case 'stale': return `Summary outdated · last capture ${relativeSince(captured)}`
     case 'ingestion_error': return `Ingestion problem — ChatGPT/Claude capture is not writing notes${mobileSummaryDetail ? ` (${mobileSummaryDetail})` : ''}`
@@ -1806,7 +1866,7 @@ function diagnosticsMarkup() {
 
   return `<div class="product-section"><div class="product-section-label">Diagnostics · Meeting</div>${meeting}</div>
 <div class="product-section"><div class="product-section-label">Diagnostics · Search</div>${search}</div>
-<div class="product-section"><div class="product-section-label">Diagnostics · Sumexamples</div>${sumexamples}${rebuild}<div class="product-actions"><button class="ghost" data-mobile-rebuild="day" type="button">Rebuild daily summary</button><button class="ghost" data-mobile-rebuild="week" type="button">Rebuild weekly summary</button></div></div>
+<div class="product-section"><div class="product-section-label">Diagnostics · Summaries</div>${sumexamples}${rebuild}<div class="product-actions"><button class="ghost" data-mobile-rebuild="day" type="button">Rebuild daily summary</button><button class="ghost" data-mobile-rebuild="week" type="button">Rebuild weekly summary</button></div></div>
 <div class="product-section"><div class="product-section-label">Diagnostics · G2</div>${g2}</div>`
 }
 
@@ -1819,7 +1879,10 @@ function renderMobileSystem() {
     host.innerHTML = `${mobileHeader('System', selected.label || selected.id || 'Service', mobileFreshness('system'))}<div class="hero-block"><div class="hero-title">${escapeHtml(selected.state === 'connected' ? 'Connected' : (selected.state === 'attention' ? 'Needs attention' : 'Not configured'))}</div><div class="hero-meta">${escapeHtml(selected.detail || selected.freshness || 'Status unavailable')}</div></div><div class="product-section"><div class="product-row"><span class="product-row-main"><span class="product-row-title">Last successful sync</span><span class="product-row-sub">${escapeHtml(selected.freshness || selected.lastSuccessAt || 'Unknown')}</span></span></div>${selected.lastError ? `<div class="product-error">${escapeHtml(selected.lastError)}</div>` : '<div class="product-muted">No current errors.</div>'}</div><div class="product-actions"><button id="mobileSystemBack" type="button">Back to System</button></div>`
   } else {
     const overall = String(mobileSystemHealth?.status || 'unknown')
-    host.innerHTML = `${mobileHeader('Even Brain', 'System', mobileFreshness('system'))}<div class="hero-block"><div class="product-section-label">Overall</div><div class="hero-title">${escapeHtml(overall === 'healthy' ? 'Healthy' : (overall === 'degraded' ? 'Needs attention' : (overall === 'offline' ? 'Offline' : 'Status unavailable')))}</div><div class="hero-meta">${Number(mobileSystemHealth?.attentionCount || 0)} services need attention</div></div><div class="product-section">${services.length ? services.map((service: any) => `<button class="product-row system-row" data-mobile-service="${escapeHtml(service.id || '')}" type="button"><span class="status-dot ${escapeHtml(service.state || 'offline')}"></span><span class="product-row-main"><span class="product-row-title">${escapeHtml(service.label || service.id || 'Service')}</span><span class="product-row-sub">${escapeHtml(service.freshness || service.detail || 'Status unavailable')}</span></span><span class="product-row-value ${service.state === 'attention' ? 'warn' : ''}">${service.state === 'connected' ? 'Ready' : '›'}</span></button>`).join('') : '<div class="product-empty">System status is unavailable. The rest of the phone app remains usable.</div>'}</div>${diagnosticsMarkup()}<div class="product-actions"><button id="mobileSystemAdvanced" class="ghost" type="button">Settings & advanced</button></div>`
+    const widgetPreviewHtml = widgetRefreshState.preview
+      ? `<pre class="reader-mirror-body" style="min-height:auto;margin-top:8px">${escapeHtml(widgetRefreshState.preview)}</pre>`
+      : ''
+    host.innerHTML = `${mobileHeader('Even Brain', 'System', mobileFreshness('system'))}<div class="hero-block"><div class="product-section-label">Overall</div><div class="hero-title">${escapeHtml(overall === 'healthy' ? 'Healthy' : (overall === 'degraded' ? 'Needs attention' : (overall === 'offline' ? 'Offline' : 'Status unavailable')))}</div><div class="hero-meta">${Number(mobileSystemHealth?.attentionCount || 0)} services need attention</div></div><div class="panel"><div class="panel-title"><span class="panel-label">Widget do Dashboard G2</span></div><div class="product-muted">${escapeHtml(widgetRefreshState.status || 'Calendários, treino do dia e últimos chats (DigitalOcean 24/7).')}</div>${widgetPreviewHtml}<div class="product-actions" style="margin-top:10px"><button id="mobileRefreshWidget" class="primary" type="button" ${widgetRefreshState.busy ? 'disabled' : ''}>${widgetRefreshState.busy ? 'Atualizando...' : 'Atualizar Widget'}</button></div></div><div class="product-section">${services.length ? services.map((service: any) => `<button class="product-row system-row" data-mobile-service="${escapeHtml(service.id || '')}" type="button"><span class="status-dot ${escapeHtml(service.state || 'offline')}"></span><span class="product-row-main"><span class="product-row-title">${escapeHtml(service.label || service.id || 'Service')}</span><span class="product-row-sub">${escapeHtml(service.freshness || service.detail || 'Status unavailable')}</span></span><span class="product-row-value ${service.state === 'attention' ? 'warn' : ''}">${service.state === 'connected' ? 'Ready' : '›'}</span></button>`).join('') : '<div class="product-empty">System status is unavailable. The rest of the phone app remains usable.</div>'}</div>${diagnosticsMarkup()}<div class="product-actions"><button id="mobileSystemAdvanced" class="ghost" type="button">Settings & advanced</button></div>`
   }
 }
 
@@ -2707,8 +2770,12 @@ document.getElementById('mobileWorkout')?.addEventListener('click', (event) => {
 })
 
 document.getElementById('mobileSystem')?.addEventListener('click', (event) => {
-  const target = (event.target as HTMLElement).closest<HTMLElement>('[data-mobile-service],[data-mobile-rebuild],#mobileSystemBack,#mobileSystemAdvanced')
+  const target = (event.target as HTMLElement).closest<HTMLElement>('[data-mobile-service],[data-mobile-rebuild],#mobileRefreshWidget,#mobileSystemBack,#mobileSystemAdvanced')
   if (!target) return
+  if (target.id === 'mobileRefreshWidget') {
+    void refreshEvenHubWidget()
+    return
+  }
   if (target.dataset.mobileRebuild) {
     void rebuildSummary(target.dataset.mobileRebuild === 'week' ? 'week' : 'day')
     return
@@ -3411,6 +3478,12 @@ async function waitForBridgeWithTimeout(timeoutMs = 10000) {
 const bridge = await waitForBridgeWithTimeout()
 const bridgeAvailable = !(bridge as any).__noop
 perfMark('bridge-ready', { available: bridgeAvailable })
+if (bridgeAvailable && typeof (bridge as any).setLocalStorage === 'function') {
+  const vmToken = readVmRelayToken()
+  if (vmToken) {
+    void (bridge as any).setLocalStorage('evenBrainVmRelayToken', vmToken).catch(() => { /* noop */ })
+  }
+}
 g2GestureRouter = new G2GestureRouter({
   click: Number(OsEventTypeList.CLICK_EVENT),
   doublePress: Number(OsEventTypeList.DOUBLE_CLICK_EVENT),

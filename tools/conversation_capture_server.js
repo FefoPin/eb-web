@@ -195,6 +195,8 @@ function recordTelemetry(report) {
     entry.last_sweep_sent = Number(report.sent) || 0;
     entry.last_sweep_scanned = Number(report.scanned) || 0;
     entry.last_sweep_error = null;
+    // Counts the userscript saw (orgs, list sizes, window); no titles or text.
+    if (report.diag) entry.last_sweep_diag = String(report.diag).slice(0, 300);
   } else if (event === "sweep_error") {
     entry.last_sweep_error = { at: nowIso, mode: String(report.mode || "").slice(0, 20), error: String(report.error || "unknown").slice(0, 200) };
     if (report.error === "policy_gate") entry.last_gate_at = nowIso;
@@ -318,7 +320,113 @@ const runtime = {
   startedAt: new Date().toISOString(),
   lastResults: [],
   counts: { imported_new: 0, updated_existing: 0, unchanged: 0, skipped_before_cutoff: 0, failed: 0 },
+  // Last Antigravity local sync (see syncAntigravity).
+  antigravity: { enabled: false, last_run_at: null, scanned: 0, queued: 0, error: null },
+  // Last Claude Code local sync (see syncClaudeCode).
+  claude_code: { enabled: false, last_run_at: null, scanned: 0, queued: 0, error: null, since_days: 60 },
 };
+
+// ---------------------------------------------------------------------------
+// Antigravity: no browser to push captures, so poll its local index instead.
+// Only conversations whose last-modified time changed since the previous poll
+// are queued; the writer is idempotent anyway, so a restart re-queuing all of
+// them once only costs a few "unchanged" results.
+// ---------------------------------------------------------------------------
+
+const antigravitySeen = new Map();
+function syncAntigravity() {
+  const state = runtime.antigravity;
+  state.last_run_at = new Date().toISOString();
+  let out;
+  try {
+    out = require("./antigravity_capture").collect({});
+  } catch (error) {
+    out = { ok: false, error: error.message, scanned: 0, payloads: [] };
+  }
+  state.scanned = out.scanned;
+  state.error = out.ok ? null : out.error;
+  if (!out.ok) {
+    log("warn", "antigravity_sync_failed", { error: out.error });
+    return state;
+  }
+  let queued = 0;
+  for (const raw of out.payloads) {
+    const { _updated_ms: updatedMs, ...payload } = raw;
+    if (antigravitySeen.get(payload.conversation_id) === updatedMs) continue;
+    const check = writer.normalizePayload(payload, { maxBytes: MAX_BODY_BYTES });
+    if (!check.ok) {
+      log("warn", "antigravity_payload_rejected", { conversation_id: payload.conversation_id, error: check.error });
+      antigravitySeen.set(payload.conversation_id, updatedMs);
+      continue;
+    }
+    try {
+      enqueue({ payload, received_at: state.last_run_at, key: `antigravity:${payload.conversation_id}` });
+      antigravitySeen.set(payload.conversation_id, updatedMs);
+      queued += 1;
+    } catch (error) {
+      log("error", "enqueue_failed", { error: error.message, provider: "antigravity" });
+    }
+  }
+  state.queued = queued;
+  if (queued) {
+    log("info", "antigravity_sync", { scanned: out.scanned, queued });
+    setImmediate(drainQueue);
+  }
+  return state;
+}
+
+// ---------------------------------------------------------------------------
+// Claude Code: same idea, from its local session transcripts. A file is only
+// read when its size/mtime changed since the last poll, and only once it has
+// been quiet for a couple of minutes, so a session that is still running is
+// captured when it pauses instead of being re-imported on every poll.
+// ---------------------------------------------------------------------------
+
+const claudeCodeSeen = new Map();
+const CLAUDE_CODE_SETTLE_MS = 2 * 60000;
+function syncClaudeCode(options = {}) {
+  const state = runtime.claude_code;
+  state.last_run_at = new Date().toISOString();
+  const now = Date.now();
+  let out;
+  try {
+    out = require("./claude_code_capture").collect({
+      sinceMs: now - (Number(options.sinceDays || state.since_days) || 60) * 86400000,
+      skip: (f) => claudeCodeSeen.get(f.file) === `${f.size}:${f.mtimeMs}` || now - f.mtimeMs < CLAUDE_CODE_SETTLE_MS,
+    });
+  } catch (error) {
+    out = { ok: false, error: error.message, scanned: 0, payloads: [] };
+  }
+  state.scanned = out.scanned;
+  state.error = out.ok ? null : out.error;
+  if (!out.ok) {
+    log("warn", "claude_code_sync_failed", { error: out.error });
+    return state;
+  }
+  let queued = 0;
+  for (const raw of out.payloads) {
+    const { _file: file, _fingerprint: fingerprint, _updated_ms: _ignored, ...payload } = raw;
+    const check = writer.normalizePayload(payload, { maxBytes: MAX_BODY_BYTES });
+    if (!check.ok) {
+      log("warn", "claude_code_payload_rejected", { conversation_id: payload.conversation_id, error: check.error });
+      claudeCodeSeen.set(file, fingerprint);
+      continue;
+    }
+    try {
+      enqueue({ payload, received_at: state.last_run_at, key: `claude_code:${payload.conversation_id}` });
+      claudeCodeSeen.set(file, fingerprint);
+      queued += 1;
+    } catch (error) {
+      log("error", "enqueue_failed", { error: error.message, provider: "claude_code" });
+    }
+  }
+  state.queued = queued;
+  if (queued) {
+    log("info", "claude_code_sync", { scanned: out.scanned, queued });
+    setImmediate(drainQueue);
+  }
+  return state;
+}
 
 function scheduleIndexRefresh() {
   indexDirty = true;
@@ -592,8 +700,30 @@ function createHandler(token) {
         settings: loadSettings(),
         userscript: loadTelemetry().providers,
         digest_jobs: Object.keys(digestJobs),
+        antigravity: runtime.antigravity,
+        claude_code: runtime.claude_code,
+        alerts: captureAlerts(url.searchParams.get("lang") || "pt"),
       });
       return;
+    }
+
+    // What stopped working in capture (also persisted for the cockpit health).
+    if (req.method === "GET" && url.pathname === "/v1/capture/alerts") {
+      if (!authOk(req, token)) return sendJson(res, 401, { ok: false, error: "unauthorized" });
+      return sendJson(res, 200, { ok: true, alerts: captureAlerts(url.searchParams.get("lang") || "pt") });
+    }
+
+    // "Where did I already talk about X?" across every captured/imported chat.
+    if (req.method === "GET" && url.pathname === "/v1/capture/search") {
+      if (!authOk(req, token)) return sendJson(res, 401, { ok: false, error: "unauthorized" });
+      const q = String(url.searchParams.get("q") || "").slice(0, 200);
+      try {
+        const out = await require("./conversation_search").search(q, { limit: 40 });
+        return sendJson(res, out.ok ? 200 : 422, out);
+      } catch (error) {
+        log("error", "search_failed", { error: error.message });
+        return sendJson(res, 500, { ok: false, error: error.message });
+      }
     }
 
     // Compact answer for the userscript's status light: when this site last
@@ -897,6 +1027,69 @@ function readAllCaptureStates() {
   return out.sort((a, b) => String(b.last_synced_at || "").localeCompare(String(a.last_synced_at || ""))).slice(0, 200);
 }
 
+// ---------------------------------------------------------------------------
+// Capture alerts (capture_alerts.js decides; this gathers the inputs).
+// ---------------------------------------------------------------------------
+
+const ALERTS_FILE = process.env.EVEN_CAPTURE_ALERTS_FILE || path.join(VAULT_ROOT, "99_Config", "capture-review", "capture-alerts.json");
+const USERSCRIPT_FILE = path.join(__dirname, "conversation-capture", "even-capture.user.js");
+let servedScriptCache = { mtime: 0, version: null };
+
+function servedScript() {
+  try {
+    const mtime = fs.statSync(USERSCRIPT_FILE).mtimeMs;
+    if (mtime !== servedScriptCache.mtime) {
+      const head = fs.readFileSync(USERSCRIPT_FILE, "utf8").slice(0, 4000);
+      servedScriptCache = { mtime, version: (head.match(/@version\s+(\S+)/) || [])[1] || null };
+    }
+  } catch {
+    /* no userscript: no version alert */
+  }
+  return servedScriptCache;
+}
+
+function newestSyncByProvider() {
+  const out = {};
+  for (const provider of Object.keys(writer.PROVIDERS)) {
+    let newest = null;
+    for (const v of Object.values(readCaptureState(provider).conversations || {})) {
+      if (v && v.last_synced_at && (!newest || String(v.last_synced_at) > newest)) newest = String(v.last_synced_at);
+    }
+    out[provider] = newest;
+  }
+  return out;
+}
+
+function captureAlerts(lang = "pt") {
+  const alertsLib = require("./capture_alerts");
+  const integrations = runtime.config?.integrations || {};
+  const script = servedScript();
+  const raw = alertsLib.computeCaptureAlerts({
+    telemetry: loadTelemetry().providers || {},
+    newestSync: newestSyncByProvider(),
+    pollers: runtime.config ? { antigravity: runtime.antigravity, claude_code: runtime.claude_code } : {},
+    queueDepth: readQueue().length,
+    servedVersion: script.version,
+    servedSinceMs: script.mtime,
+    userscriptProviders: ["chatgpt", "claude"].filter((p) => integrations[p]?.enabled !== false),
+    startedAtMs: Date.parse(runtime.startedAt) || 0,
+  });
+  return raw.map((a) => alertsLib.describe(a, lang));
+}
+
+// The cockpit (provider :4011) has no capture token; it reads this file.
+function writeAlertsFile() {
+  try {
+    const alerts = captureAlerts("en");
+    fs.mkdirSync(path.dirname(ALERTS_FILE), { recursive: true });
+    const tmp = `${ALERTS_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ generated_at: new Date().toISOString(), alerts, alerts_pt: captureAlerts("pt") }, null, 2));
+    fs.renameSync(tmp, ALERTS_FILE);
+  } catch (error) {
+    log("warn", "alerts_write_failed", { error: error.message });
+  }
+}
+
 function autoPairEnabled() {
   const v = runtime.config?.conversation_ingestion?.capture?.auto_pair;
   return v !== false; // default on
@@ -966,6 +1159,40 @@ function start() {
   const sweep = setInterval(drainQueue, 15000);
   if (sweep.unref) sweep.unref();
 
+  // Antigravity local sync: on unless conversation_ingestion.antigravity.enabled
+  // is false; idles quietly when Antigravity is not installed.
+  const agyCfg = ingestion.antigravity || {};
+  if (agyCfg.enabled !== false && fs.existsSync(require("./antigravity_capture").antigravityDir())) {
+    runtime.antigravity.enabled = true;
+    const everyMs = Math.max(1, Number(agyCfg.interval_minutes) || 5) * 60000;
+    const first = setTimeout(syncAntigravity, 20000);
+    if (first.unref) first.unref();
+    const agyTimer = setInterval(syncAntigravity, everyMs);
+    if (agyTimer.unref) agyTimer.unref();
+  }
+
+  // Claude Code local sync: on unless conversation_ingestion.claude_code.enabled
+  // is false; idles when there is no ~/.claude/projects. The first run imports
+  // the last `since_days` (default 60) of sessions.
+  const ccCfg = ingestion.claude_code || {};
+  if (ccCfg.enabled !== false && fs.existsSync(require("./claude_code_capture").projectsDir())) {
+    runtime.claude_code.enabled = true;
+    if (Number(ccCfg.since_days) > 0) runtime.claude_code.since_days = Number(ccCfg.since_days);
+    const everyMs = Math.max(1, Number(ccCfg.interval_minutes) || 5) * 60000;
+    const first = setTimeout(syncClaudeCode, 30000);
+    if (first.unref) first.unref();
+    const ccTimer = setInterval(syncClaudeCode, everyMs);
+    if (ccTimer.unref) ccTimer.unref();
+  }
+  runtime.antigravity.interval_ms = Math.max(1, Number(agyCfg.interval_minutes) || 5) * 60000;
+  runtime.claude_code.interval_ms = Math.max(1, Number(ccCfg.interval_minutes) || 5) * 60000;
+
+  // Alerts for the cockpit, refreshed every 2 minutes.
+  const firstAlerts = setTimeout(writeAlertsFile, 45000);
+  if (firstAlerts.unref) firstAlerts.unref();
+  const alertsTimer = setInterval(writeAlertsFile, 2 * 60000);
+  if (alertsTimer.unref) alertsTimer.unref();
+
   return server;
 }
 
@@ -1002,6 +1229,10 @@ module.exports = {
   loadTelemetry,
   recordTelemetry,
   autoApprovePending,
+  syncAntigravity,
+  syncClaudeCode,
+  captureAlerts,
+  writeAlertsFile,
   ALLOWED_ORIGINS,
   DEFAULT_SETTINGS,
   runtime,

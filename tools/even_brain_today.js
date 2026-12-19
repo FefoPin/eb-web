@@ -312,6 +312,7 @@ const SERVICE_LABELS = {
   workout: "Workout data",
   ai: "AI providers",
   autosave: "Vault autosave",
+  capture: "Conversation capture",
 };
 
 function serviceState(ok, configured = true) {
@@ -485,6 +486,24 @@ function buildSystemHealth(input = {}, options = {}) {
       configured: autosave.checked === true,
       lastError: autosave.ok === false ? (autosave.reason || "stuck") : null,
     });
+  }
+
+  // Conversation capture (capture_alerts.js via the capture server). Only
+  // warn/error count; an `info` (e.g. a userscript update Tampermonkey has not
+  // fetched yet today) is shown in the Conversas tab, not raised here.
+  if (raw.capture) {
+    const capture = asObject(raw.capture);
+    const serious = (Array.isArray(capture.alerts) ? capture.alerts : []).filter((a) => a && (a.severity === "error" || a.severity === "warn"));
+    const first = serious[0];
+    push("capture", capture.checked === true && serious.length === 0,
+      first ? `${first.title}${serious.length > 1 ? ` (+${serious.length - 1})` : ""}` : (capture.checked === true ? "All capture sources healthy" : "Not checked yet"),
+      capture.generatedAt, {
+        configured: capture.checked === true,
+        lastError: first ? first.code : null,
+        action: first ? "open_conversas" : null,
+      });
+    const entry = entries[entries.length - 1];
+    if (first && first.remedy) entry.remedy = first.remedy;
   }
 
   // Gmail is optional: only report it when the caller actually looked it up,

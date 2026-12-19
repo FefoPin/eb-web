@@ -53,6 +53,28 @@ const PROVIDERS = {
     state_file: path.join(VAULT_ROOT, "90_Imports", "Claude", "claude-capture-state.json"),
     tag: "claude",
   },
+  // Google Antigravity (desktop agent). Not a browser capture: the capture
+  // server reads Antigravity's local index (tools/antigravity_capture.js) and
+  // files each conversation under its workspace folder name.
+  antigravity: {
+    label: "Antigravity",
+    source_label: "Antigravity local capture",
+    base_dir: path.join(VAULT_ROOT, "90_Imports", "Antigravity"),
+    out_dir: path.join(VAULT_ROOT, "90_Imports", "Antigravity", NO_PROJECT_FOLDER),
+    state_file: path.join(VAULT_ROOT, "90_Imports", "Antigravity", "antigravity-capture-state.json"),
+    tag: "antigravity",
+  },
+  // Claude Code sessions (CLI, desktop app Code tab, IDE). Read from the local
+  // session transcripts by tools/claude_code_capture.js, filed by the folder the
+  // session worked in.
+  claude_code: {
+    label: "Claude Code",
+    source_label: "Claude Code local capture",
+    base_dir: path.join(VAULT_ROOT, "90_Imports", "ClaudeCode"),
+    out_dir: path.join(VAULT_ROOT, "90_Imports", "ClaudeCode", NO_PROJECT_FOLDER),
+    state_file: path.join(VAULT_ROOT, "90_Imports", "ClaudeCode", "claude-code-capture-state.json"),
+    tag: "claude-code",
+  },
 };
 
 // The note IS the record the sumexamples are built from. 12 000 characters cut

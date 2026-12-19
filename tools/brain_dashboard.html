@@ -1280,7 +1280,7 @@ const TOUR_MISSIONS = [
   {
     id: 'keys', tab: 'Sistema', icon: '🔑',
     title: ['Ligue os motores', 'Start the engines', 'Démarrez les moteurs'],
-    why: ['Duas chaves fazem tudo andar: uma de transcrição transforma voz em texto; uma de IA escreve os resumos.', 'Two keys make everything run: a transcription key turns voice into text; an AI key writes the sumexamples.', 'Deux clés font tout tourner : une de transcription transforme la voix en texte ; une d’IA rédige les résumés.'],
+    why: ['Duas chaves fazem tudo andar: uma de transcrição transforma voz em texto; uma de IA escreve os resumos.', 'Two keys make everything run: a transcription key turns voice into text; an AI key writes the summaries.', 'Deux clés font tout tourner : une de transcription transforme la voix en texte ; une d’IA rédige les résumés.'],
     tip: ['As melhores: Soniox para transcrição e OpenAI ou Anthropic para a IA. Para começar sem pagar: Google Gemini e Groq têm plano grátis de IA, e a Deepgram dá crédito grátis de transcrição ao criar a conta. Basta uma de cada tipo.', 'The best: Soniox for transcription and OpenAI or Anthropic for AI. To start for free: Google Gemini and Groq have free AI tiers, and Deepgram gives free transcription credit when you sign up. One of each kind is enough.', 'Les meilleures : Soniox pour la transcription et OpenAI ou Anthropic pour l’IA. Pour commencer gratuitement : Google Gemini et Groq ont une offre IA gratuite, et Deepgram offre du crédit de transcription à l’inscription. Une de chaque type suffit.'],
     todo: [['Abra o link de uma chave, crie a chave, cole aqui e clique em Salvar.', 'Open a key\'s link, create the key, paste it here and click Save.', 'Ouvrez le lien d’une clé, créez-la, collez-la ici et cliquez sur Enregistrer.']],
     fields: [
@@ -1849,7 +1849,7 @@ class Component extends DCLogic {
 
   async refreshAll() {
     try {
-      const [brainRes, actionRes, calendarRes, meetingRes, quickRes, notebookRes, sessionsRes, uiSettingsRes, modesRes, businessRes, qaCurrentRes, qaRecentRes, qaStatusRes, todoistCacheRes, systemConfigRes, systemDoctorRes] = await Promise.all([
+      const [brainRes, actionRes, calendarRes, meetingRes, quickRes, notebookRes, sessionsRes, uiSettingsRes, modesRes, businessRes, qaCurrentRes, qaRecentRes, qaStatusRes, todoistCacheRes, systemConfigRes, systemDoctorRes, captureAlertsRes] = await Promise.all([
         fetch("/v1/brain/status", { cache: 'no-store' }).then(r => r.json()).catch(() => ({})),
         fetch(`/v1/actions?status=all&filter=${encodeURIComponent(this.state.actionFilter || "open")}&project=${encodeURIComponent(this.state.actionProjectFilter || "")}`).then(r => r.json()).catch(() => ({})),
         fetch("/v1/calendar/events").then(r => r.json()).catch(() => ({})),
@@ -1866,6 +1866,7 @@ class Component extends DCLogic {
         fetch("/v1/todoist/cache", { cache: 'no-store' }).then(r => r.json()).catch(() => ({})),
         fetch("/v1/config/public", { cache: 'no-store' }).then(r => r.json()).catch(() => ({})),
         fetch("/v1/config/doctor", { cache: 'no-store' }).then(r => r.json()).catch(() => ({})),
+        fetch("/v1/capture/alerts?lang=pt", { cache: 'no-store' }).then(r => r.json()).catch(() => ({})),
       ]);
 
       const brain = brainRes.data || brainRes || {};
@@ -2026,6 +2027,18 @@ class Component extends DCLogic {
         { label: 'GMAIL', value: gmailOk ? "Conectado" : "Offline", sub: gmailLabel, dotStyle: dot(gmailOk ? accent : '#e05a4e') },
         { label: 'CLOUDFLARE', value: cfRisk === "high" ? "Risco Alto" : (cfRisk === "medium" ? "Risco Médio" : (cfRisk === 'low' ? "Normal" : 'Verificando')), sub: cfProgressPercent == null ? 'auditoria local · sem métrica de uso' : `${cfProgressPercent}% usage`, dotStyle: dot(cfRisk === 'high' ? '#e05a4e' : (cfRisk === 'medium' ? '#e0a827' : (cfRisk === 'low' ? accent : '#5f6b65'))) },
         { label: 'NOTEBOOKLM', value: notebook.ready ? "Pronto" : "Offline", sub: notebook.reason || "status", dotStyle: dot(notebook.ready ? accent : '#e05a4e') },
+        // Conversation capture (ChatGPT / Claude / Antigravity / Claude Code):
+        // anything that stopped working shows here and on the Conversas tab.
+        ...(captureAlertsRes?.enabled ? [(() => {
+          const serious = (captureAlertsRes.alerts || []).filter(a => a.severity === 'error' || a.severity === 'warn');
+          const hasError = serious.some(a => a.severity === 'error');
+          return {
+            label: 'CONVERSAS',
+            value: serious.length ? `${serious.length} alerta${serious.length > 1 ? 's' : ''}` : (captureAlertsRes.checked ? 'OK' : '-'),
+            sub: serious.length ? serious[0].title : 'captura funcionando',
+            dotStyle: dot(serious.length ? (hasError ? '#e05a4e' : '#e0a827') : (captureAlertsRes.checked ? accent : '#5f6b65')),
+          };
+        })()] : []),
       ].filter(card => enabledCard(card.label));
 
       // Update Topbar Sync Time & Next Sync Time (lastSyncTime + 6 hours)
@@ -2066,6 +2079,7 @@ class Component extends DCLogic {
 
       this.setState({
         statusCards,
+        captureAlertCount: ((captureAlertsRes?.alerts) || []).filter(a => a.severity === 'error' || a.severity === 'warn').length,
         history,
         cockpitQuickActions,
         today: todayMeetings,
@@ -3514,7 +3528,7 @@ class Component extends DCLogic {
       : ['Cockpit',...(businessEnabled ? ['Business'] : []),'Reuniões','Ações','Agenda','Pesquisa',...(captureEnabled ? ['Conversas'] : []),...(workoutEnabled ? ['Treino'] : []),...(healthEnabled ? ['Saúde'] : []),...(glassesEnabled ? ['G2 Simulator'] : []),'Sistema'];
     const tabs = tabNames.map(name => ({
       // 'Cockpit' stays the internal id; people see "Resumo" (translated below).
-      label: name === 'Cockpit' ? 'Resumo' : name,
+      label: name === 'Cockpit' ? 'Resumo' : (name === 'Conversas' && this.state.captureAlertCount ? `Conversas ⚠ ${this.state.captureAlertCount}` : name),
       // Treino opens the dedicated workout app with the user's own profiles
       // in its own tab — it is a standalone module, not a cockpit template.
       go: () => this.setState({ tab: name }),

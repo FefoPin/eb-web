@@ -147,3 +147,63 @@ test("history reader: a View button per meeting, downloads kept, note text escap
   // The reader sits above the drawer it is opened from.
   assert.match(html, /\.reader-overlay \{[^}]*z-index: 350/);
 });
+
+// ---------- Start without paying (2026-11-26) ----------
+
+test("start free: which kind of key is missing, from statuses alone", () => {
+  const guides = require("./config/secret_guides");
+  const on = (...ids) => ids.map((id) => ({ id, configured: true }));
+  assert.deepEqual(guides.missingStarterKeys([]), { transcription: true, ai: true, any: true });
+  assert.deepEqual(guides.missingStarterKeys(null), { transcription: true, ai: true, any: true });
+  // The recommended free pair covers everything.
+  assert.equal(guides.missingStarterKeys(on("transcription.deepgram.api_key", "ai.gemini.api_key")).any, false);
+  // Groq alone transcribes (Whisper) and writes summaries (last-resort LLM).
+  assert.equal(guides.missingStarterKeys(on("ai.groq.api_key")).any, false);
+  // Deepgram alone: text, but no tips.
+  assert.deepEqual(guides.missingStarterKeys(on("transcription.deepgram.api_key")), { transcription: false, ai: true, any: true });
+  // A status that is present but not configured counts as missing.
+  assert.equal(guides.missingStarterKeys([{ id: "ai.gemini.api_key", configured: false }]).ai, true);
+  // Every id it relies on is a real guide, and the free steps all lead somewhere.
+  for (const id of [...guides.STARTER_NEEDS.transcription, ...guides.STARTER_NEEDS.ai]) assert.ok(guides.GUIDES[id], id);
+  for (const lang of ["pt", "en", "fr"]) {
+    const s = guides.startFree(lang);
+    assert.equal(s.steps.length, 3);
+    assert.ok(s.steps.every((step) => /^https:\/\//.test(step.url)));
+    assert.ok(!/reinicie|restart|redémarr/i.test(s.after.replace(/sem reiniciar|no restart|sans redémarrer/i, "")), s.after);
+  }
+});
+
+test("start free: the meeting assistant shows the card, saves into the SecretStore and escapes", () => {
+  const html = fs.readFileSync(path.join(__dirname, "meeting_dashboard.html"), "utf8");
+  assert.match(html, /<script src="\/v1\/configuration\/secret-guides\.js"><\/script>/);
+  assert.match(html, /id="startFreeCard" hidden data-i18n-skip/);
+  const fn = html.slice(html.indexOf("function renderStartFree"), html.indexOf("function dismissStartFree"));
+  assert.match(fn, /missingStarterKeys\(startFreeSecrets\)/);
+  // Unknown status is never shown as "missing".
+  assert.match(fn, /!startFreeSecrets\) \{ if \(card\) card\.hidden = true; return; \}/);
+  assert.match(fn, /type="password" autocomplete="off"/);
+  assert.match(fn, /fetch\(`\/v1\/config\/secrets\/\$\{encodeURIComponent\(id\)\}`/);
+  // Every interpolated guide text goes through escapeHtml.
+  for (const field of ["step.label", "g.freeText", "g.how", "step.url", "s.title", "s.intro", "s.after"]) {
+    assert.ok(fn.includes(`escapeHtml(${field})`), field);
+  }
+  // The pasted key leaves the input once saved.
+  assert.match(fn, /if \(input\) input\.value = "";/);
+});
+
+test("start free: meetings edition status lists keys, vault and calendar only", () => {
+  const html = fs.readFileSync(path.join(__dirname, "meeting_dashboard.html"), "utf8");
+  const fn = html.slice(html.indexOf("async function loadHealthSummary"), html.indexOf("} catch (e) {", html.indexOf("async function loadHealthSummary")));
+  const block = fn.slice(fn.indexOf('pub.edition === "meetings"'));
+  for (const name of ["Transcription key", "AI key", "Vault index", "Google Calendar"]) assert.ok(block.includes(`"${name}"`), name);
+  for (const name of ["Todoist", "Gmail alerts", "NotebookLM", "Cloudflare risk"]) assert.ok(!block.slice(0, block.indexOf("];") + 2).includes(`"${name}"`), name);
+});
+
+test("start free: a saved key counts on the next recording (key cache dropped)", () => {
+  const vault = require("./knowledge_vault");
+  assert.equal(typeof vault.clearApiKeyCache, "function");
+  const src = fs.readFileSync(path.join(__dirname, "g2_static_provider.js"), "utf8");
+  assert.match(src, /url\.pathname\.startsWith\("\/v1\/config\/secrets\/"\)\) clearApiKeyCache\(\);/);
+  // The transcript-health check matches this prefix; the hint names the free keys.
+  assert.match(src, /lastSttError = "No STT API key configured — add a free Deepgram or Groq key/);
+});

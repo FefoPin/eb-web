@@ -1,0 +1,74 @@
+{
+  "layout": "layout.json",
+  "config": {
+    "token": {
+      "type": "string",
+      "source": {
+        "localStorage": "evenBrainVmRelayToken"
+      },
+      "required": true
+    }
+  },
+  "interval": {
+    "seconds": 300
+  },
+  "data": {
+    "interval": 300,
+    "endpoint": "https://YOUR-VM-RELAY.example.workers.dev/api/v1/widget/snapshot",
+    "request": {
+      "method": "GET",
+      "url": "https://YOUR-VM-RELAY.example.workers.dev/api/v1/widget/snapshot",
+      "query": {
+        "token": {
+          "from": "config.token"
+        }
+      }
+    },
+    "responseMap": {
+      "card_header": "$.card_header",
+      "card_calendar": "$.card_calendar",
+      "card_chats": "$.card_chats",
+      "exp_header": "$.exp_header",
+      "exp_calendar": "$.exp_calendar",
+      "exp_chats": "$.exp_chats",
+      "exp_workout": "$.exp_workout"
+    }
+  },
+  "defaultData": {
+    "config": {
+      "token": "preview-token"
+    },
+    "response": {
+      "card_header": "Even Brain · Treino 1",
+      "card_calendar": "Hoje (4): Prox 16:00\nSync",
+      "card_chats": "Ultimos chats (3):\n• Even G2",
+      "exp_header": "Even Brain · T1 · 4 reun.",
+      "exp_calendar": "Calendarios (4): 16:00 Sync",
+      "exp_chats": "Ultimos chats:\n1. Even G2",
+      "exp_workout": "Treino do dia:\nTreino 1 (T1)"
+    }
+  },
+  "bindings": {
+    "card_header": {
+      "from": "data.card_header"
+    },
+    "card_calendar": {
+      "from": "data.card_calendar"
+    },
+    "card_chats": {
+      "from": "data.card_chats"
+    },
+    "exp_header": {
+      "from": "data.exp_header"
+    },
+    "exp_calendar": {
+      "from": "data.exp_calendar"
+    },
+    "exp_chats": {
+      "from": "data.exp_chats"
+    },
+    "exp_workout": {
+      "from": "data.exp_workout"
+    }
+  }
+}

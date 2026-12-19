@@ -93,7 +93,7 @@ function readerLibrary() {
 let searchHistory = null;
 try { searchHistory = require("./search_history"); } catch { searchHistory = null; }
 const { answerWorkoutQuestion, isWorkoutQuery } = workoutManager;
-const { answerKnowledgeQuestion, answerKnowledgeQuestionDetailed, isKnowledgeQuery, getApiKey, generateText, indexVault } = require("./knowledge_vault");
+const { answerKnowledgeQuestion, answerKnowledgeQuestionDetailed, isKnowledgeQuery, getApiKey, clearApiKeyCache, generateText, indexVault } = require("./knowledge_vault");
 const { answerCalendarQuestion, isCalendarQuery, loadDefaultMeetings } = require("./calendar_manager");
 const { syncGoogleCalendar } = require("./google_calendar_sync");
 const { sync: syncOutlookCalendar } = require("./sync_outlook_calendar");
@@ -134,6 +134,8 @@ const { answerPersonQuestion } = require("./person_lookup");
 const { SpeakerRegistry, SpeakerTurnStabilizer, appendSpeakerSegment, formatSpeakerSegments, groupTokensBySpeaker, localizedSpeakerLabel, speakerLabelSet } = require("./speaker_diarization");
 const interviewPrepPack = require("./interview_prep_pack");
 const InterviewerHints = require("./interviewer_hints");
+const { LiveProductCase, listScenarios: listLiveCaseScenarios } = require("./live_product_case");
+const { CareerEvidence } = require("./career_evidence");
 const { InterviewDetector } = require("./interview_detector");
 const { PipelineMonitor } = require("./meeting_pipeline");
 const vaultAutosave = require("./vault_autosave");
@@ -186,7 +188,10 @@ const DISPLAY_SETTINGS_FILE = runtimePaths.vaultPath("99_Config", "even-brain-di
 const USER_MEMORY_FILE = runtimePaths.vaultPath("99_Config", "even-brain-user-memory.json");
 const VOICE_SETTINGS_FILE = runtimePaths.vaultPath("99_Config", "even-brain-voice-settings.json");
 const UI_SETTINGS_FILE = runtimePaths.vaultPath("99_Config", "even-brain-ui-settings.json");
-const MEETING_SETTINGS_FILE = runtimePaths.vaultPath("99_Config", "even-brain-meeting-settings.json");
+// Overridable so a test run never reads, or rewrites, the language the user
+// picked for real meetings.
+const MEETING_SETTINGS_FILE = process.env.EVEN_BRAIN_MEETING_SETTINGS_FILE
+  || runtimePaths.vaultPath("99_Config", "even-brain-meeting-settings.json");
 let g2SimulatorSearchSequence = 0;
 let g2SimulatorLastSearchMeta = null;
 
@@ -204,6 +209,143 @@ function activePrepFile(perspective) {
     "99_Config",
     perspective === "interviewer" ? "active_interviewer_context.txt" : "active_prep_note.txt",
   );
+}
+
+/**
+ * Writes the active prep notes and rebuilds what is derived from them: the
+ * topic list (background LLM call) and the perspective's knowledge pack.
+ */
+function applyActivePrep(textToSave, perspective) {
+  const prepFile = activePrepFile(perspective);
+  fs.mkdirSync(path.dirname(prepFile), { recursive: true });
+  fs.writeFileSync(prepFile, textToSave, "utf8");
+
+  meetingSession.extractedTopics = [];
+  meetingSession.prepTopicsToken = null;
+  const hasKeys = getApiKey("glm") || getApiKey("anthropic") || getApiKey("openai") || getApiKey("gemini");
+  if (textToSave.trim() && hasKeys) {
+    // In the background (2026-10-03): the save used to wait for this
+    // optional LLM call, and with GLM out of balance the cascade made every
+    // prep-notes save take ~10 s. The topics land on the session when ready
+    // (GET returns them); a late answer for older notes is dropped.
+    const extractionToken = Symbol("prep-topics");
+    meetingSession.prepTopicsToken = extractionToken;
+    const sysPrompt = "Você é um extrator de tópicos. Extraia uma lista em JSON com até 15 palavras-chave ou tópicos importantes (ex: ['orçamento', 'prazo', 'migração']) do texto de preparação fornecido. Retorne APENAS um array JSON de strings, sem formatação markdown.";
+    generateText(sysPrompt, textToSave.slice(0, 4000), { maxTokens: 100 })
+      .then((response) => {
+        if (meetingSession.prepTopicsToken !== extractionToken) return;
+        const parsed = JSON.parse(String(response || "").replace(/```json|```/g, "").trim());
+        meetingSession.extractedTopics = Array.isArray(parsed) ? parsed.slice(0, 15).map(String) : [];
+        console.log("[Prep Notes] Tópicos extraídos:", meetingSession.extractedTopics);
+      })
+      .catch((e) => console.error("Falha ao extrair tópicos das notas de preparação:", e.message));
+  }
+
+  // Auto-build the correct perspective-specific knowledge pack. Candidate
+  // preparation and information about a person being interviewed must
+  // never share a derived pack.
+  //
+  // This is
+  // the fast deterministic parse (prepared answers, STAR, questions) — the
+  // optional LLM enrichment is left for an idle moment, never required.
+  try {
+    const pack = interviewPrepPack.buildPack(textToSave, {
+      perspective,
+      role: perspective === "interviewer" ? interviewerHints.config.target_role : interviewCopilot.config.target_role,
+      company: perspective === "interviewer" ? interviewerHints.config.company : interviewCopilot.config.target_company,
+      language: perspective === "interviewer" ? interviewerHints.config.language : interviewCopilot.config.interview_language,
+    });
+    if (perspective === "interviewer") {
+      interviewerHints.setPack(pack);
+    } else {
+      interviewPrepPack.savePack(pack, runtimePaths.vaultRoot());
+      interviewCopilot.setPack(pack);
+    }
+  } catch (e) {
+    console.error("[Live Hints] auto pack build:", e.message);
+  }
+}
+
+/** Removes the active prep notes of one perspective and what was derived from them. */
+function clearActivePrep(perspective) {
+  const prepFile = activePrepFile(perspective);
+  if (fs.existsSync(prepFile)) fs.unlinkSync(prepFile);
+  if (perspective === "interviewer") {
+    interviewerHints.setPack(null);
+  } else {
+    interviewCopilot.setPack(null);
+    const candidatePack = runtimePaths.vaultPath("99_Config", "interview-pack.json");
+    if (fs.existsSync(candidatePack)) fs.unlinkSync(candidatePack);
+  }
+  meetingSession.extractedTopics = [];
+  meetingSession.prepTopicsToken = null;
+}
+
+let autoPrepInstance = null;
+function autoPrep() {
+  if (!autoPrepInstance) {
+    autoPrepInstance = require("./meeting_auto_prep").createAutoPrep({
+      root: runtimePaths.vaultRoot(),
+      generateText: (sys, user, opts) => generateText(sys, user, opts),
+    });
+  }
+  return autoPrepInstance;
+}
+
+/**
+ * A meeting started from a calendar event gets that event's automatic prep in
+ * its prep notes (unless the user unticked it). Only a prep already built is
+ * used: starting a meeting never waits for a model.
+ */
+function includeAutoPrepForMeeting(event, perspective) {
+  try {
+    const autoPrepLib = require("./meeting_auto_prep");
+    const prep = autoPrep().get(event);
+    if (!prep) {
+      // Build it now for the next look at the prep panel; not awaited.
+      autoPrep().ensure(event).catch(() => {});
+      return false;
+    }
+    const prepFile = activePrepFile(perspective);
+    const current = fs.existsSync(prepFile) ? fs.readFileSync(prepFile, "utf8") : "";
+    if (current.includes(`— ${prep.title} (`) && autoPrepLib.hasAutoBlock(current)) return false;
+    applyActivePrep(autoPrepLib.withAutoBlock(current, prep), perspective);
+    return true;
+  } catch (error) {
+    console.warn("[Auto Prep] include falhou:", safeError(error));
+    return false;
+  }
+}
+
+/**
+ * After a meeting is saved its prep notes go to the history
+ * (20_Trabalho/Reunioes/_prep/<mês>/) and the active prep is cleared, so the
+ * next interview or meeting starts empty (user request 2026-12-04).
+ */
+function archiveActivePrepAfterMeeting({ title, calendarEvent, savedPath }) {
+  try {
+    const texts = {};
+    for (const perspective of ["candidate", "interviewer"]) {
+      const file = activePrepFile(perspective);
+      if (fs.existsSync(file)) texts[perspective] = fs.readFileSync(file, "utf8");
+    }
+    if (!Object.values(texts).some((t) => String(t || "").trim())) return null;
+    const archived = autoPrep().archivePrep({
+      texts,
+      meeting: {
+        title: title || calendarEvent?.title || "",
+        date: calendarEvent?.date || "",
+        start_time: calendarEvent?.start_time || "",
+        note: savedPath ? path.relative(runtimePaths.vaultRoot(), savedPath).replace(/\\/g, "/") : "",
+      },
+    });
+    for (const perspective of Object.keys(texts)) clearActivePrep(perspective);
+    if (archived) console.log(`[Prep Notes] Arquivadas em ${archived}`);
+    return archived;
+  } catch (error) {
+    console.warn("[Prep Notes] arquivar falhou:", safeError(error));
+    return null;
+  }
 }
 
 function readMeetingSettings() {
@@ -1456,6 +1598,32 @@ function conversationCaptureState(provider) {
   }
 }
 
+// Capture alerts written by the capture server every 2 minutes
+// (capture_alerts.js). A file older than 15 minutes means the capture server
+// itself stopped refreshing it — which is an alert of its own.
+function captureAlertsSnapshot(now = Date.now()) {
+  const file = path.join(runtimePaths.vaultRoot(), "99_Config", "capture-review", "capture-alerts.json");
+  const captureOn = configService.get("features.conversationIngestion", false) === true
+    || configService.get("integrations.chatgpt.enabled", false) === true
+    || configService.get("integrations.claude.enabled", false) === true;
+  if (!captureOn) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    const age = now - Date.parse(data.generated_at || 0);
+    const alerts = Array.isArray(data.alerts) ? data.alerts : [];
+    const alertsPt = Array.isArray(data.alerts_pt) ? data.alerts_pt : alerts;
+    if (!Number.isFinite(age) || age > 15 * 60 * 1000) {
+      const stale = { severity: "error", code: "capture_server_silent", title: "Conversation capture server is not responding", remedy: "Restart Even Brain" };
+      const stalePt = { ...stale, title: "O servidor de captura de conversas não responde", remedy: "Reinicie o Even Brain" };
+      return { checked: true, generatedAt: data.generated_at || null, alerts: [stale, ...alerts], alerts_pt: [stalePt, ...alertsPt] };
+    }
+    return { checked: true, generatedAt: data.generated_at, alerts, alerts_pt: alertsPt };
+  } catch {
+    // Not written yet (first 45 s after a capture restart): missing info, not a fault.
+    return { checked: false, generatedAt: null, alerts: [], alerts_pt: [] };
+  }
+}
+
 function vaultHealthSnapshot() {
   try {
     const root = require("./knowledge_vault").vaultPath();
@@ -1591,6 +1759,7 @@ function collectSystemHealth() {
     notebook: { ready: notebook.ready === true, reason: notebook.reason || notebook.status || "", lastCheckedAt: notebook.checkedAt || null },
     ai: aiHealthSnapshot(),
     autosave: safeRun(() => vaultAutosaver.status().health, null),
+    capture: safeRun(() => captureAlertsSnapshot(), null),
     gmail: brain?.gmail_cloudflare
       ? { ok: brain.gmail_cloudflare.synced === true || brain.gmail_cloudflare.status === "ok", reason: brain.gmail_cloudflare.status || "", lastSuccessAt: brain.gmail_cloudflare.last_sync_at || null }
       : null,
@@ -2152,7 +2321,12 @@ function createServer(options = {}) {
 
     const url = new URL(req.url, `http://${req.headers.host || `${HOST}:${PORT}`}`);
 
-    if (await handleConfigurationRoute({ req, res, url, configService: activeConfigService })) return;
+    if (await handleConfigurationRoute({ req, res, url, configService: activeConfigService })) {
+      // A key saved or removed must count on the next recording, not after the
+      // 30 s key cache expires.
+      if (req.method !== "GET" && url.pathname.startsWith("/v1/config/secrets/")) clearApiKeyCache();
+      return;
+    }
 
     const disabledDevice = unavailableDevice(url.pathname, activeConfigService);
     if (disabledDevice) {
@@ -2885,6 +3059,7 @@ function createServer(options = {}) {
         meetingTitle: body.meetingTitle || body.title,
         mode: body.mode,
         calendarEvent: body.calendarEvent,
+        autoPrep: body.autoPrep,
       });
       return sendJson(res, 200, getMeetingStatus());
     }
@@ -3019,6 +3194,9 @@ function createServer(options = {}) {
     }
     if (req.method === "GET" && url.pathname === "/v1/meeting/modes") {
       return sendJson(res, 200, { modes: listModes(), active: meetingSession.mode });
+    }
+    if (url.pathname === "/v1/live-case" || url.pathname.startsWith("/v1/live-case/")) {
+      if (await handleLiveCaseRoute(req, res, url)) return;
     }
     if (req.method === "POST" && url.pathname === "/v1/meeting/mode") {
       const body = JSON.parse(await readBody(req));
@@ -3530,12 +3708,120 @@ function createServer(options = {}) {
       }
     }
 
+    const buildLiveWidgetSnapshot = (profile = "primary") => {
+      const widgetSnapshot = require("./widget_snapshot");
+      const today = safeRun(() => buildTodayPayload(profile), {});
+      const sumexamples = safeRun(() => conversationSummaryCached(), {});
+      const nextRaw = today?.nextMeeting?.raw || (today?.nextMeeting ? {
+        title: today.nextMeeting.title,
+        date: today.nextMeeting.date,
+        start_time: today.nextMeeting.startTime,
+        end_time: today.nextMeeting.endTime,
+      } : null);
+      const prep = nextRaw ? safeRun(() => autoPrep().get(nextRaw), null) : null;
+      return widgetSnapshot.buildWidgetSnapshot({
+        today,
+        sumexamples,
+        prep,
+      });
+    };
+
+    if (req.method === "GET" && url.pathname === "/v1/widget/snapshot") {
+      try {
+        const widgetSnapshot = require("./widget_snapshot");
+        const syncedFile = process.env.EVEN_BRAIN_WIDGET_SNAPSHOT_FILE;
+        const synced = syncedFile ? widgetSnapshot.readSyncedSnapshot(syncedFile) : null;
+        if (synced) {
+          return sendJson(res, 200, { ...synced, source: "digitalocean_sync" });
+        }
+        const profile = url.searchParams.get("profile") || "primary";
+        const nowMs = Date.now();
+        if (
+          globalThis.__ebWidgetSnapshotCache &&
+          globalThis.__ebWidgetSnapshotCache.profile === profile &&
+          nowMs - globalThis.__ebWidgetSnapshotCache.at < 60_000
+        ) {
+          return sendJson(res, 200, globalThis.__ebWidgetSnapshotCache.payload);
+        }
+        const payload = buildLiveWidgetSnapshot(profile);
+        globalThis.__ebWidgetSnapshotCache = { at: nowMs, profile, payload };
+        return sendJson(res, 200, payload);
+      } catch (error) {
+        return sendJson(res, 200, { ok: false, error: safeError(error) });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/v1/widget/snapshot") {
+      try {
+        const syncedFile = process.env.EVEN_BRAIN_WIDGET_SNAPSHOT_FILE;
+        if (!syncedFile) {
+          return sendJson(res, 400, { ok: false, error: "widget snapshot file store not configured on this host" });
+        }
+        const raw = await readBody(req);
+        const body = raw.trim() ? JSON.parse(raw) : null;
+        if (!body || body.ok !== true || typeof body.card_calendar !== "string" || typeof body.card_chats !== "string") {
+          return sendJson(res, 400, { ok: false, error: "invalid widget snapshot payload" });
+        }
+        const widgetSnapshot = require("./widget_snapshot");
+        const savedPayload = { ...body, source: "digitalocean_sync", synced_at: new Date().toISOString() };
+        widgetSnapshot.writeSyncedSnapshot(syncedFile, savedPayload);
+        return sendJson(res, 200, { ok: true, saved: true, synced_at: savedPayload.synced_at });
+      } catch (error) {
+        return sendJson(res, 500, { ok: false, error: safeError(error) });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/v1/widget/refresh") {
+      try {
+        const profile = url.searchParams.get("profile") || "primary";
+        globalThis.__ebWidgetSnapshotCache = null;
+        todayCache = { at: 0, payload: null, profile: "" };
+        conversationSummaryCache = { at: 0, value: null };
+        const snapshot = buildLiveWidgetSnapshot(profile);
+        globalThis.__ebWidgetSnapshotCache = { at: Date.now(), profile, payload: snapshot };
+
+        let vmSynced = false;
+        let vmError = null;
+        const vmTokenFile = path.join(os.homedir(), ".openclaw", "even-brain-vm-relay-client-token.txt");
+        if (!process.env.EVEN_BRAIN_WIDGET_SNAPSHOT_FILE && fs.existsSync(vmTokenFile)) {
+          try {
+            const vmToken = fs.readFileSync(vmTokenFile, "utf8").trim();
+            const vmUrl = (process.env.EVEN_BRAIN_VM_RELAY_URL || "https://YOUR-VM-RELAY.example.workers.dev").replace(/\/$/, "");
+            if (vmToken) {
+              const pushRes = await fetch(`${vmUrl}/api/v1/widget/snapshot`, {
+                method: "POST",
+                headers: { "content-type": "application/json", authorization: `Bearer ${vmToken}` },
+                body: JSON.stringify({ ...snapshot, source: "digitalocean_sync" }),
+                signal: AbortSignal.timeout(8000),
+              });
+              const pushBody = await pushRes.json().catch(() => null);
+              vmSynced = Boolean(pushRes.ok && pushBody && pushBody.ok === true);
+              if (!vmSynced) vmError = `HTTP ${pushRes.status}`;
+            }
+          } catch (err) {
+            vmError = safeError(err);
+          }
+        }
+        return sendJson(res, 200, { ok: true, snapshot, vm_synced: vmSynced, ...(vmError ? { vm_error: vmError } : {}) });
+      } catch (error) {
+        return sendJson(res, 500, { ok: false, error: safeError(error) });
+      }
+    }
+
     if (req.method === "GET" && url.pathname === "/v1/system/health") {
       try {
         return sendJson(res, 200, collectSystemHealth());
       } catch (error) {
         return sendJson(res, 200, { ok: false, error: safeError(error), status: "offline", services: [], attention: [], connected: [] });
       }
+    }
+
+    // Capture alerts for the cockpit's Conversas tab badge (no capture token here).
+    if (req.method === "GET" && url.pathname === "/v1/capture/alerts") {
+      const snap = captureAlertsSnapshot();
+      const lang = url.searchParams.get("lang") === "pt" ? "pt" : "en";
+      const alerts = snap ? (lang === "pt" ? snap.alerts_pt : snap.alerts) : [];
+      return sendJson(res, 200, { ok: true, enabled: Boolean(snap), checked: snap?.checked === true, generatedAt: snap?.generatedAt || null, alerts });
     }
 
     // Everything ever asked through Search, newest first, optionally filtered.
@@ -4109,52 +4395,7 @@ function createServer(options = {}) {
       if (existingPrep && savedAttachments.length && body.text === undefined) {
         textToSave = existingPrep + (textToSave ? "\n\n" + textToSave : "");
       }
-      fs.writeFileSync(prepFile, textToSave, "utf8");
-      
-      meetingSession.extractedTopics = [];
-      meetingSession.prepTopicsToken = null;
-      const hasKeys = getApiKey("glm") || getApiKey("anthropic") || getApiKey("openai") || getApiKey("gemini");
-      if (textToSave.trim() && hasKeys) {
-        // In the background (2026-10-03): the save used to wait for this
-        // optional LLM call, and with GLM out of balance the cascade made every
-        // prep-notes save take ~10 s. The topics land on the session when ready
-        // (GET returns them); a late answer for older notes is dropped.
-        const extractionToken = Symbol("prep-topics");
-        meetingSession.prepTopicsToken = extractionToken;
-        const sysPrompt = "Você é um extrator de tópicos. Extraia uma lista em JSON com até 15 palavras-chave ou tópicos importantes (ex: ['orçamento', 'prazo', 'migração']) do texto de preparação fornecido. Retorne APENAS um array JSON de strings, sem formatação markdown.";
-        generateText(sysPrompt, textToSave.slice(0, 4000), { maxTokens: 100 })
-          .then((response) => {
-            if (meetingSession.prepTopicsToken !== extractionToken) return;
-            const parsed = JSON.parse(String(response || "").replace(/```json|```/g, "").trim());
-            meetingSession.extractedTopics = Array.isArray(parsed) ? parsed.slice(0, 15).map(String) : [];
-            console.log("[Prep Notes] Tópicos extraídos:", meetingSession.extractedTopics);
-          })
-          .catch((e) => console.error("Falha ao extrair tópicos das notas de preparação:", e.message));
-      }
-      
-      // Auto-build the correct perspective-specific knowledge pack. Candidate
-      // preparation and information about a person being interviewed must
-      // never share a derived pack.
-      //
-      // This is
-      // the fast deterministic parse (prepared answers, STAR, questions) — the
-      // optional LLM enrichment is left for an idle moment, never required.
-      try {
-        const pack = interviewPrepPack.buildPack(textToSave, {
-          perspective,
-          role: perspective === "interviewer" ? interviewerHints.config.target_role : interviewCopilot.config.target_role,
-          company: perspective === "interviewer" ? interviewerHints.config.company : interviewCopilot.config.target_company,
-          language: perspective === "interviewer" ? interviewerHints.config.language : interviewCopilot.config.interview_language,
-        });
-        if (perspective === "interviewer") {
-          interviewerHints.setPack(pack);
-        } else {
-          interviewPrepPack.savePack(pack, runtimePaths.vaultRoot());
-          interviewCopilot.setPack(pack);
-        }
-      } catch (e) {
-        console.error("[Live Hints] auto pack build:", e.message);
-      }
+      applyActivePrep(textToSave, perspective);
 
       return sendJson(res, 200, {
         ok: true,
@@ -4163,6 +4404,48 @@ function createServer(options = {}) {
         topics: meetingSession.extractedTopics || [],
         attachments: meetingSession.attachments.map((att) => ({ name: att.name, chars: att.chars })),
       });
+    }
+
+    // Automatic prep for a calendar event, from every captured conversation.
+    // GET returns the cached prep (never builds: building calls a model);
+    // POST builds it (force=true rebuilds).
+    if (url.pathname === "/v1/meeting/auto-prep" && (req.method === "GET" || req.method === "POST")) {
+      let event;
+      let force = false;
+      if (req.method === "POST") {
+        const body = JSON.parse((await readBody(req)) || "{}");
+        event = body.event || {};
+        force = body.force === true;
+      } else {
+        event = { title: url.searchParams.get("title") || "", date: url.searchParams.get("date") || "", start_time: url.searchParams.get("start_time") || "" };
+      }
+      const prepEvent = {
+        title: String(event.title || "").slice(0, 200),
+        date: String(event.date || "").slice(0, 10),
+        start_time: String(event.start_time || "").slice(0, 5),
+        end_time: String(event.end_time || "").slice(0, 5),
+        summary: String(event.summary || "").slice(0, 1500),
+        attendees: Array.isArray(event.attendees) ? event.attendees.slice(0, 30).map(String) : [],
+      };
+      const prep = autoPrep();
+      if (!prep.eligible(prepEvent)) return sendJson(res, 200, { ok: true, eligible: false, prep: null });
+      if (req.method === "GET") return sendJson(res, 200, { ok: true, eligible: true, prep: prep.get(prepEvent) });
+      if (meetingSession.recording && force) return sendJson(res, 409, { ok: false, error: "recording" });
+      try {
+        const built = await prep.ensure(prepEvent, { force });
+        return sendJson(res, 200, { ok: true, eligible: true, prep: built });
+      } catch (error) {
+        return sendJson(res, 500, { ok: false, error: safeError(error) });
+      }
+    }
+
+    if (req.method === "GET" && url.pathname === "/v1/meeting/prep-history") {
+      const id = url.searchParams.get("id");
+      if (id) {
+        const item = autoPrep().readHistory(id);
+        return item ? sendJson(res, 200, { ok: true, item }) : sendJson(res, 404, { ok: false, error: "not_found" });
+      }
+      return sendJson(res, 200, { ok: true, items: autoPrep().history({ limit: Number(url.searchParams.get("limit") || 30) }) });
     }
 
     if (req.method === "GET" && url.pathname === "/v1/meeting/prep-notes") {
@@ -4180,17 +4463,7 @@ function createServer(options = {}) {
 
     if (req.method === "DELETE" && url.pathname === "/v1/meeting/prep-notes") {
       const perspective = prepPerspective(url.searchParams.get("perspective"));
-      const prepFile = activePrepFile(perspective);
-      if (fs.existsSync(prepFile)) fs.unlinkSync(prepFile);
-      if (perspective === "interviewer") {
-        interviewerHints.setPack(null);
-      } else {
-        interviewCopilot.setPack(null);
-        const candidatePack = runtimePaths.vaultPath("99_Config", "interview-pack.json");
-        if (fs.existsSync(candidatePack)) fs.unlinkSync(candidatePack);
-      }
-      meetingSession.extractedTopics = [];
-      meetingSession.prepTopicsToken = null;
+      clearActivePrep(perspective);
       meetingSession.attachments = [];
       return sendJson(res, 200, { ok: true, perspective });
     }
@@ -7155,6 +7428,17 @@ function commitMeetingTranscriptText(text, meta = {}) {
     } catch (e) {
       console.error("[Interviewer Hints] enqueueFinal:", e.message);
     }
+  } else if (assistanceStrategy === "live_product_case") {
+    // Only a started case listens: practice (the learner rehearsing aloud) or
+    // an authorized session with both permissions confirmed. The engine itself
+    // refuses speech otherwise, so recording alone never turns it on.
+    try {
+      if (liveProductCase.isAcceptingSpeech()) {
+        liveProductCase.input({ text: cleanText, role: "unknown", source: "speech" });
+      }
+    } catch (e) {
+      console.error("[Live Case] input:", e.message);
+    }
   } else {
     try {
       const suggestion = interviewDetector.push(cleanText, activeSessionId);
@@ -7368,6 +7652,9 @@ async function runMeetingActionUnlocked(action, opts = {}) {
       meetingSession.meetingTitle = opts.meetingTitle;
       qaEngine.setMeetingTitle(opts.meetingTitle);
     }
+    if (meetingSession.calendarEvent && opts.autoPrep !== false) {
+      includeAutoPrepForMeeting(meetingSession.calendarEvent, prepPerspective(null));
+    }
     markAudioSourceState(AUDIO_SOURCE_PC, { requested: true, active: audioCaptureSockets.size > 0 });
     pulseAudioStartCommand();
     startStreamingSttForMeeting().catch((error) => {
@@ -7463,6 +7750,16 @@ async function runMeetingActionUnlocked(action, opts = {}) {
       });
     } else if (savedPath) {
       vaultAutosaver.schedule("meeting");
+    }
+    // The prep notes belonged to this meeting: keep them in the history and
+    // start the next meeting empty. Behind the same test seam as the
+    // post-processing, because the lifecycle tests run against the real vault.
+    if (savedPath && process.env.G2_SKIP_MEETING_POSTPROCESS !== "1") {
+      archiveActivePrepAfterMeeting({
+        title: meetingSession.meetingTitle,
+        calendarEvent: meetingSession.calendarEvent,
+        savedPath,
+      });
     }
     resetMeetingSession();
     broadcastStatus();
@@ -7562,9 +7859,11 @@ function resetMeetingSession() {
   // is intentionally NOT reset so the chosen target language is remembered.
   meetingSession.translationEnabled = false;
   meetingSession.translationEverEnabled = false;
-  // Session-only links and upload indicators reset. Preparation context is
-  // intentionally reusable across interview rounds and is removed only by the
-  // explicit Clear action; candidate and interviewer files remain isolated.
+  // Session-only links and upload indicators reset. Since 2026-12-04 a saved
+  // meeting archives its preparation context and clears it (see
+  // archiveActivePrepAfterMeeting, on the stop path); a reset keeps it, so a
+  // discarded take can be restarted with the same notes. Candidate and
+  // interviewer files remain isolated.
   meetingSession.calendarEvent = null;
   meetingSession.attachments = [];
   meetingSession.extractedTopics = [];
@@ -8319,6 +8618,128 @@ const interviewerHints = new InterviewerHints({
   },
 });
 const interviewerState = { lastHint: null, lastHintAt: 0 };
+
+// Live Product Case: one in-memory case per provider. The snapshot goes to
+// .tmp/live-case (gitignored, outside the vault) so a crash does not lose the
+// session; nothing about it reaches the vault unless the user exports it.
+const liveProductCase = new LiveProductCase({
+  // GLM has no balance and the case model call is optional: skip it outright.
+  generateText: (system, user, opts) => generateText(system, user, { ...opts, skipGlm: true }),
+  persistDir: path.join(runtimePaths.PROJECT_ROOT, ".tmp", "live-case"),
+  // A small curated pack, read locally. Missing is fine: the mode says so.
+  career: new CareerEvidence({
+    file: process.env.EVEN_BRAIN_CAREER_PACK || runtimePaths.vaultPath("99_Config", "career-evidence.json"),
+  }),
+  log: logEvent,
+});
+liveProductCase.onChange((state) => {
+  broadcast({
+    type: "live_case",
+    revision: state.revision,
+    status: state.status,
+    submode: state.submode,
+    displayText: state.displayText,
+  });
+});
+
+const LIVE_CASE_ACTIONS = {
+  next: () => liveProductCase.next(),
+  hint: () => liveProductCase.hint(),
+  feedback: () => liveProductCase.feedback(),
+  reveal: () => liveProductCase.reveal(),
+  end: () => ({ ok: true, state: liveProductCase.end() }),
+  reset: () => ({ ok: true, state: liveProductCase.reset() }),
+  pause: () => ({ ok: true, state: liveProductCase.pause() }),
+  resume: () => {
+    const state = liveProductCase.resume();
+    if (state.status === "active") return { ok: true, state };
+    return liveProductCase.isPermitted()
+      ? { ok: false, error: "not_active", state }
+      : { ok: false, error: "consent_required", message: "Permission was revoked. Start a new session and confirm it again.", state };
+  },
+  revoke: () => ({ ok: true, state: liveProductCase.revokeConsent() }),
+  "career/back": () => liveProductCase.backToCase(),
+};
+
+// Routes under /v1/live-case. Returns true when it answered.
+async function handleLiveCaseRoute(req, res, url) {
+  const route = url.pathname.slice("/v1/live-case".length).replace(/^\/+/, "");
+  if (req.method === "GET" && (route === "" || route === "state")) {
+    sendJson(res, 200, {
+      ok: true,
+      modeActive: getMode(meetingSession.mode).assistanceStrategy === "live_product_case",
+      recording: meetingSession.recording,
+      listening: liveProductCase.isAcceptingSpeech() && meetingSession.recording
+        && getMode(meetingSession.mode).assistanceStrategy === "live_product_case",
+      scenarios: listLiveCaseScenarios(),
+      state: liveProductCase.snapshot(),
+    });
+    return true;
+  }
+  if (req.method === "GET" && route === "ui") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" });
+    res.end(fs.readFileSync(path.join(__dirname, "live_case_workspace.html")));
+    return true;
+  }
+  if (req.method === "GET" && route === "export.md") {
+    res.writeHead(200, { "Content-Type": "text/markdown; charset=utf-8" });
+    res.end(liveProductCase.exportMarkdown());
+    return true;
+  }
+  if (req.method !== "POST") return false;
+  let body = {};
+  try { body = JSON.parse((await readBody(req, 256 * 1024)) || "{}"); } catch {
+    sendJson(res, 400, { ok: false, error: "invalid_json" });
+    return true;
+  }
+  let result;
+  if (route === "start") {
+    result = liveProductCase.start({
+      submode: String(body.submode || "practice"),
+      caseId: body.caseId ? String(body.caseId) : null,
+      title: body.title ? String(body.title).slice(0, 120) : null,
+      consent: { aiAllowed: body.consent?.aiAllowed === true, recordingAllowed: body.consent?.recordingAllowed === true },
+    });
+    logEvent({ event: "live_case_start", submode: body.submode || "practice", caseId: body.caseId || null, ok: result.ok, error: result.error || null });
+  } else if (route === "input") {
+    const role = ["interviewer", "candidate", "unknown"].includes(body.role) ? body.role : "unknown";
+    result = liveProductCase.input({ text: String(body.text || "").slice(0, 4000), role, source: "typed" });
+  } else if (route === "fact") {
+    result = liveProductCase.setFact({ key: String(body.key || ""), value: body.value, unit: body.unit });
+  } else if (route === "fact/confirm") {
+    result = liveProductCase.confirmFact(String(body.id || ""));
+  } else if (route === "fact/reject") {
+    result = liveProductCase.rejectFact(String(body.id || ""));
+  } else if (route === "career") {
+    result = liveProductCase.askCareer(String(body.question || "").slice(0, 600));
+  } else if (route === "career/select") {
+    result = liveProductCase.selectStory(String(body.id || ""));
+  } else if (route === "import") {
+    result = liveProductCase.importTranscript(String(body.text || "").slice(0, 200000));
+  } else if (route === "analyse") {
+    result = await liveProductCase.analyse({ question: String(body.question || "").slice(0, 400) });
+    logEvent({ event: "live_case_analyse", ok: result.ok, error: result.error || null, latencyMs: result.analysis?.latencyMs ?? null });
+  } else if (route === "export") {
+    // Only on an explicit request: a dated note under 20_Trabalho/Live Product Case.
+    const state = liveProductCase.snapshot();
+    if (state.status === "idle") { sendJson(res, 409, { ok: false, error: "no_case" }); return true; }
+    const dir = runtimePaths.vaultPath("20_Trabalho", "Live Product Case");
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+    const file = path.join(dir, `${stamp}-${String(state.caseId || "case").replace(/[^a-z0-9_-]/gi, "")}.md`);
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(file, liveProductCase.exportMarkdown(), "utf8");
+    result = { ok: true, file: path.relative(runtimePaths.vaultRoot(), file).replace(/\\/g, "/") };
+  } else if (LIVE_CASE_ACTIONS[route]) {
+    result = LIVE_CASE_ACTIONS[route]();
+  } else {
+    return false;
+  }
+  sendJson(res, result.ok ? 200 : (result.error === "not_active" || result.error === "consent_required" ? 409 : 400), {
+    ...result,
+    state: result.state || liveProductCase.snapshot(),
+  });
+  return true;
+}
 
 // Shared-renderer G2 body for a hint (key points first, then opening). Used for
 // both the WS broadcast to the app and the simulator/HTTP pull context.
@@ -9332,7 +9753,8 @@ function clampNumber(value, min, max, fallback) {
 
 function buildSonioxStartConfig(apiKey, model, language) {
   const config = {
-    api_key: apiKey,
+    // No api_key here: Soniox refuses keys in the first message from
+    // 2027-01-15. The key travels as an Authorization header on connect.
     model,
     audio_format: "pcm_s16le",
     sample_rate: 16000,
@@ -10447,7 +10869,7 @@ function openStreamingSocket(provider, sessionId, { probe = false } = {}) {
     ws = new WebSocket(streamingProviderUrl(provider, model, language), {
       headers: provider === "deepgram"
         ? { Authorization: `Token ${key}` }
-        : (provider === "openai-realtime" ? { Authorization: `Bearer ${key}` } : undefined),
+        : { Authorization: `Bearer ${key}` }, // openai-realtime and soniox
       ...sttSocketTlsOptions(),
     });
 
@@ -11040,8 +11462,9 @@ async function transcribeAudio(wavBuffer, options = {}) {
 
   meetingSession.sttProvider = "none";
   meetingSession.sttModel = null;
-  meetingSession.lastSttError = "No STT API key configured (groq or openai).";
-  console.error("[Transcription] No STT API key configured (groq or openai).");
+  // The prefix "No STT API key" is matched by the transcript-health check.
+  meetingSession.lastSttError = "No STT API key configured — add a free Deepgram or Groq key (Meeting Assistant → Start without paying, or System → Secrets).";
+  console.error("[Transcription] No STT API key configured (Soniox, Deepgram, Groq or OpenAI).");
   return null;
 }
 function setupWebSocketServer(server, options = {}) {
@@ -11332,6 +11755,21 @@ if (require.main === module) {
       refreshCalendarCache("startup").catch(() => {});
       const calendarTimer = setInterval(() => refreshCalendarCache("timer").catch(() => {}), CALENDAR_REFRESH_INTERVAL_MS);
       if (typeof calendarTimer.unref === "function") calendarTimer.unref();
+      // Automatic prep for the next meetings, built ahead of time so opening
+      // the prep panel (or starting the meeting) finds it ready. One meeting
+      // at a time, never while recording.
+      const prepareAutoPrep = () => {
+        if (meetingSession.recording) return;
+        let events = [];
+        try { events = (loadDefaultMeetings() || { meetings: [] }).meetings || []; } catch { events = []; }
+        autoPrep().prepareUpcoming(events, { withinHours: 20, max: 4, isBusy: () => meetingSession.recording })
+          .then((built) => { if (built.length) console.log(`[Auto Prep] ${built.length} prep(s): ${built.map((p) => p.title).join(" | ")}`); })
+          .catch((error) => console.warn("[Auto Prep] falhou:", safeError(error)));
+      };
+      const autoPrepFirst = setTimeout(prepareAutoPrep, 3 * 60 * 1000);
+      const autoPrepTimer = setInterval(prepareAutoPrep, 30 * 60 * 1000);
+      if (typeof autoPrepFirst.unref === "function") autoPrepFirst.unref();
+      if (typeof autoPrepTimer.unref === "function") autoPrepTimer.unref();
       // A health export saved to the OneDrive inbox from the iPhone imports by
       // itself, even if no screen asks for the summary.
       // The meetings-only edition (tools/edition.js) does not start the jobs

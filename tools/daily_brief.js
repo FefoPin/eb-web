@@ -210,7 +210,7 @@ function lastOfSeries(eventTitle, notes, beforeDate, startTime = "") {
   const daily = /\b(daily|stand ?up|diaria)\b/.test(key);
   const weekday = weekdayIndex(beforeDate);
   // A one-off meeting can sit in a weekly's slot, so beyond a daily the note
-  // must also name something of the event ("LSS", "API"), not just share its hour.
+  // must also name something of the event ("QTZ", "API"), not just share its hour.
   const distinctive = key.split(" ").filter((token) => token.length >= 3 && !SLOT_GENERIC_WORDS.has(token));
   const namesEvent = (note) => {
     const words = new Set(seriesKey(`${note.title} ${note.summary}`).split(" "));

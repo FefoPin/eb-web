@@ -1,0 +1,62 @@
+{
+  "_readme": [
+    "Example with invented stories. Copy it to 99_Config/career-evidence.json in your vault and replace the content with your own.",
+    "evidence: verified (you have a record), self_reported (your own account), proposal (proposed or evaluated, never shipped).",
+    "topics, best first: intro, failure, say_no, conflict, prioritisation, strategy, zero_to_one, discovery, customer_feedback, mvp, metrics, risk_rollout, regulated, technical, leadership, ai_product, international, small_company, adoption.",
+    "cue, role, decision, learning, result and measure appear on the glasses view: keep each under about 170 characters (measure under 120).",
+    "result: only an outcome you can back up. Without it, \"what was the result?\" shows \"No verified result to quote\" and then measure.",
+    "claims: figures somebody may ask you about. An unresolved figure is never allowed inside a story.",
+    "context (optional): one of these words must also be in the question before it counts as being about that figure."
+  ],
+  "stories": [
+    {
+      "id": "intro",
+      "title": "Opening",
+      "topics": ["intro"],
+      "evidence": "self_reported",
+      "cue": "Started in support, moved into product to own the outcome. Six years on delivery software for small shops.",
+      "caution": []
+    },
+    {
+      "id": "slot_booking",
+      "title": "Delivery slots for a bakery chain",
+      "topics": ["zero_to_one", "mvp", "discovery", "customer_feedback"],
+      "keywords": ["delivery", "bakery"],
+      "primary": true,
+      "evidence": "verified",
+      "cue": "Shops asked for a calendar. The real problem was missed deliveries, so we shipped two fixed slots first.",
+      "situation": "Shop owners asked for a full booking calendar. Visits showed that most complaints were about missed deliveries.",
+      "role": "I ran the shop visits, set the scope and wrote the acceptance tests with the two engineers.",
+      "decision": "Two fixed slots instead of a calendar: it tested the need without changing the routing system.",
+      "learning": "Ask what went wrong last time before discussing the feature that was requested.",
+      "result": "Missed deliveries fell in all three pilot shops during the first month, from the delivery log.",
+      "measure": "Missed deliveries per hundred orders, and how many shops still phone to change a slot.",
+      "caution": ["Pilot in three shops only: do not present it as a full rollout."]
+    },
+    {
+      "id": "label_outage",
+      "title": "Labels that stopped printing",
+      "topics": ["failure", "risk_rollout", "technical"],
+      "keywords": ["printer", "label"],
+      "evidence": "self_reported",
+      "cue": "I signed off a label change tested on one printer model. Two shops could not print. Now we test every model first.",
+      "situation": "A label layout change passed our tests, but two shops used an older printer model.",
+      "role": "I approved the release, so I called both shops and led the rollback.",
+      "decision": "Roll back first, find the cause after: shops could not ship without labels.",
+      "learning": "A passing test on our equipment is not the same as a working shop.",
+      "measure": "Failed prints per release, and time to roll back.",
+      "caution": []
+    }
+  ],
+  "claims": [
+    {
+      "id": "repeat_orders",
+      "label": "12% more repeat orders",
+      "status": "unresolved",
+      "match": ["12%", "twelve percent"],
+      "context": ["repeat", "orders", "cv", "resume"],
+      "safe_wording": "Repeat orders went up after the slots launched. I would need to check the period and the comparison before quoting a number.",
+      "missing": "The report, the period and the comparison group."
+    }
+  ]
+}

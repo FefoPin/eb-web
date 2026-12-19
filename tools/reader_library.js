@@ -104,6 +104,8 @@ async function extractDocument(kind, bytes, { title = "", fileName = "", timeout
 function conversationLabel(provider) {
   if (provider === "claude") return "Claude";
   if (provider === "chatgpt") return "ChatGPT";
+  if (provider === "antigravity") return "Antigravity";
+  if (provider === "claude_code") return "Claude Code";
   return String(provider || "AI");
 }
 
