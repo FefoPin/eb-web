@@ -108,6 +108,12 @@
         .btn:hover { background: var(--panel-hover); }
         .btn:disabled { opacity: 0.35; cursor: not-allowed; }
         .btn-primary { background: var(--primary); color: var(--primary-foreground); }
+        /* "Already saved" is a state to read, not a dead button to squint at. */
+        .btn-primary.is-saved, .btn-primary.is-saved:disabled { opacity: 1; background: transparent; color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); cursor: default; }
+        .prep-save-state { font-size: 11.5px; color: var(--muted-foreground); }
+        .prep-save-state.ok { color: var(--primary); }
+        .prep-save-state.dirty { color: var(--warning); }
+        .prep-save-state.err { color: var(--destructive); }
         .btn-primary:hover { background: var(--primary-soft); }
         .btn-outline { background: transparent; border: 1px solid var(--border-strong); color: var(--foreground); }
         .btn-outline:hover { background: var(--elevated); }
@@ -181,9 +187,6 @@
             box-shadow: var(--shadow-float);
         }
         @media (max-width: 900px) { .setup-grid { grid-template-columns: 1fr; } }
-        /* Click-away target so the floating panel behaves like a real popover. */
-        .setup-scrim { position: absolute; inset: 0; z-index: 80; display: none; }
-        .setup-scrim.open { display: block; }
         .setup-panel-body { padding: 12px 16px 14px; }
         .setup-panel-body h3 { font-size: 12.5px; font-weight: 600; margin-bottom: 2px; }
         .setup-panel-body h3 span { font-size: 11px; color: var(--subtle-foreground); font-family: var(--font-mono); font-weight: 400; margin-left: 6px; }
@@ -225,6 +228,7 @@
         .start-free-notice { font-size: 12px; margin-top: 6px; }
         .start-free-notice.err { color: var(--destructive); }
         .start-free-notice.ok { color: var(--primary); }
+        .start-free-notice.warn { color: var(--warning); }
         .setup-fields .span2 { grid-column: 1 / -1; }
 
         .switch { position: relative; display: inline-block; width: 34px; height: 19px; flex: none; }
@@ -633,7 +637,6 @@
             <p style="font-size:12px;margin-top:6px">Desktop apps: route call output to a virtual device such as BlackHole, then select it as Call input. Your microphone must be a different device. Headphones are recommended.</p>
         </div>
         <p id="browserAudioMessage" role="status" style="font-size:13px;padding:4px 12px;color:var(--foreground)"></p>
-        <div class="setup-scrim" id="setupScrim" onclick="toggleSetup()"></div>
         <div class="setup-grid" id="setupPanel" hidden>
             <div class="eb-panel">
                 <div class="setup-panel-body">
@@ -680,9 +683,10 @@
             <div class="eb-panel">
                 <div class="setup-panel-body">
                 <h3 id="prepTitle">Preparation notes<span id="prepSubtitle">context for the Answer Assistant</span></h3>
-                <textarea id="prepNotesText" class="field" style="margin-top:10px;" placeholder="Add observations, documents or context the Answer Assistant should use…"></textarea>
+                <textarea id="prepNotesText" class="field" style="margin-top:10px;" oninput="renderPrepSaveState()" placeholder="Add observations, documents or context the Answer Assistant should use…"></textarea>
                 <div class="prep-actions">
-                    <button class="btn btn-primary btn-sm" onclick="savePrepNotesByUser()">Save notes</button>
+                    <button id="prepSaveBtn" class="btn btn-primary btn-sm" onclick="savePrepNotesByUser()" disabled>Save notes</button>
+                    <span id="prepSaveState" class="prep-save-state" role="status"></span>
                     <button class="btn btn-outline btn-sm" onclick="triggerPrepAttach()">📎 Attach</button>
                     <input id="prepFileInput" type="file" multiple accept=".txt,.pdf,.doc,.docx" style="display:none" onchange="handlePrepFileSelect(event)">
                     <button class="btn btn-ghost btn-sm" onclick="clearPrepNotes()">Clear</button>
@@ -1223,6 +1227,9 @@
                 document.getElementById("browserAudioMessage").textContent = "Loading audio configuration. Try again shortly.";
                 return;
             }
+            // Notes typed but not saved belong to this meeting. Saved first, because
+            // on Mac/Linux "Start" may continue in another window, which reads them.
+            const savingNotes = (action === "start" || action === "stop") && (prepSaving || prepNotesDirty()) ? savePrepNotesByUser() : null;
             if (action === "start" && audioCaptureConfig.browserRequired && embedded) {
                 const url = new URL("/v1/meeting/dashboard", location.origin);
                 url.searchParams.set("calendarEvent", document.getElementById("calendarEventSelect").value);
@@ -1240,6 +1247,11 @@
             const translationEnabled = document.getElementById("translationToggle").checked;
             const translationLang = document.getElementById("translationLangSelect").value;
             // Keep existing content if permissions are denied or a session is resumed.
+            // Starting never waits long for the notes (a late save still lands in this
+            // meeting; the browser also wants the audio prompt soon after the click).
+            // Finishing does wait: a save arriving after the archive would lead the
+            // notes to the next meeting instead.
+            if (savingNotes) await (action === "stop" ? savingNotes : Promise.race([savingNotes, new Promise(r => setTimeout(r, 1500))]));
             try {
                 let browserCaptureId;
                 if (action === "start" && audioCaptureConfig.browserRequired) {
@@ -1282,7 +1294,7 @@
             if (sel) sel.value = "";
             document.getElementById("autoPrepMeta").textContent = "";
             setTimeout(() => {
-                loadPrepNotes(document.getElementById("modeSelect").value);
+                loadPrepNotes(document.getElementById("modeSelect").value, { discard: true });
                 const history = document.getElementById("prepHistory");
                 if (history && history.open) loadPrepHistory();
                 updateSummaryBar();
@@ -1606,6 +1618,7 @@
                         if (!res.ok) return;
                         document.getElementById("prepNotesText").value = res.item.text || "";
                         document.getElementById("prepMeta").innerText = trUi("Loaded from history — Save notes to use it.");
+                        renderPrepSaveState();
                     };
                     row.append(label, btn);
                     list.appendChild(row);
@@ -1620,7 +1633,6 @@
             const panel = document.getElementById("setupPanel");
             const open = panel.hidden;
             panel.hidden = !open;
-            document.getElementById("setupScrim").classList.toggle("open", open);
             // The panel floats, so it has to be anchored just under the summary
             // bar rather than assuming a fixed offset.
             if (open) {
@@ -1634,6 +1646,16 @@
             document.getElementById("summaryToggle").setAttribute("aria-expanded", String(open));
             try { localStorage.setItem("even-brain:setup-open", String(open)); } catch {}
         }
+
+        // A click anywhere else closes the floating panel AND still does its own
+        // job. An invisible layer used to swallow that first click, so "Start
+        // recording" did nothing while the setup was open.
+        document.addEventListener("click", (e) => {
+            const panel = document.getElementById("setupPanel");
+            if (panel.hidden) return;
+            const path = e.composedPath();
+            if (!path.includes(panel) && !path.includes(document.getElementById("summaryToggle"))) toggleSetup();
+        });
 
         function updateSummaryBar() {
             const langSel = document.getElementById("langSelect");
@@ -1658,43 +1680,95 @@
                 ? "Paste candidate info or attach CV and job description…"
                 : "Add observations, documents or context the Answer Assistant should use…";
         }
-        function loadPrepNotes(mode) {
-            prepLoadPromise = loadPrepNotesNow(mode);
+        // What the server has. The button compares the box with it, so "saved" is
+        // never a message that could go stale: change one letter and it is gone.
+        let prepSaved = { text: "", perspective: "candidate", at: null };
+        let prepSaving = false;
+        let prepSaveError = "";
+        function prepNotesDirty() {
+            return document.getElementById("prepNotesText").value.trim() !== prepSaved.text.trim();
+        }
+        function prepNotesAreSaved(text, perspective, at = null) {
+            prepSaved = { text: String(text || ""), perspective, at };
+            prepSaveError = "";
+            renderPrepSaveState();
+        }
+        function renderPrepSaveState() {
+            const btn = document.getElementById("prepSaveBtn");
+            const state = document.getElementById("prepSaveState");
+            const dirty = prepNotesDirty();
+            const saved = !dirty && !prepSaving && Boolean(prepSaved.text.trim());
+            btn.disabled = prepSaving || !dirty;
+            btn.classList.toggle("is-saved", saved);
+            // Written in English like the rest of the page: meeting_i18n translates it.
+            const show = (el, text) => { if (el.dataset.shown !== text) { el.dataset.shown = text; el.textContent = text; } };
+            show(btn, prepSaving ? "Saving…" : saved ? "✓ Saved" : "Save notes");
+            const time = prepSaved.at ? prepSaved.at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : "";
+            state.className = `prep-save-state ${prepSaving ? "" : prepSaveError ? "err" : dirty ? "dirty" : saved ? "ok" : ""}`;
+            show(state, prepSaving ? "" : prepSaveError ? `Not saved: ${prepSaveError}` : dirty ? "Not saved yet" : saved && time ? `Saved at ${time}` : "");
+        }
+        function loadPrepNotes(mode, options) {
+            prepLoadPromise = loadPrepNotesNow(mode, options);
             return prepLoadPromise;
         }
-        async function loadPrepNotesNow(mode) {
+        async function loadPrepNotesNow(mode, { discard = false } = {}) {
             updatePrepNotesLabels(mode);
             const perspective = prepPerspective(mode);
+            const box = document.getElementById("prepNotesText");
+            // Picking the meeting type after typing used to reload the box and
+            // throw the text away.
+            if (!discard && prepNotesDirty()) {
+                if (perspective === prepSaved.perspective) return;
+                if (!await savePrepNotes(prepSaved.perspective)) return;
+            }
+            const before = box.value;
             try {
                 const data = await fetch(`/v1/meeting/prep-notes?perspective=${perspective}`, { cache: "no-store" }).then(r => r.json());
-                document.getElementById("prepNotesText").value = data.text || "";
+                if (!discard && box.value !== before) return; // typed while loading
+                box.value = data.text || "";
+                prepNotesAreSaved(box.value, perspective);
                 const bits = [];
                 if ((data.topics || []).length) bits.push(`${data.topics.length} topics extracted`);
                 if ((data.attachments || []).length) bits.push(`Attached: ${data.attachments.map(a => a.name).join(", ")}`);
                 document.getElementById("prepMeta").innerText = bits.join(" · ");
             } catch (e) { console.error("prep notes load error", e); }
         }
-        async function savePrepNotes() {
+        /** Resolves true once the server confirmed it has the text. */
+        async function savePrepNotes(perspective = prepPerspective(document.getElementById("modeSelect").value)) {
             const mode = document.getElementById("modeSelect").value;
-            const perspective = prepPerspective(mode);
             const text = document.getElementById("prepNotesText").value;
+            prepSaving = true;
+            prepSaveError = "";
+            renderPrepSaveState();
             try {
-                await fetch("/v1/meeting/prep-notes", {
+                const res = await fetch("/v1/meeting/prep-notes", {
                     method: "POST", headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ text, perspective, replace: true }),
+                    signal: AbortSignal.timeout(15000),
                 });
-                document.getElementById("prepMeta").innerText = "Saved.";
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+                prepSaving = false;
+                prepNotesAreSaved(text, perspective, new Date());
                 if (["interview", "interviewer"].includes(mode)) refreshLiveHint(mode);
-            } catch (e) { alert("Error saving notes: " + e.message); }
+                return true;
+            } catch (e) {
+                prepSaving = false;
+                prepSaveError = e.message;
+                renderPrepSaveState();
+                return false;
+            }
         }
         async function clearPrepNotes() {
             const mode = document.getElementById("modeSelect").value;
             const perspective = prepPerspective(mode);
             try {
-                await fetch(`/v1/meeting/prep-notes?perspective=${perspective}`, { method: "DELETE" });
+                const res = await fetch(`/v1/meeting/prep-notes?perspective=${perspective}`, { method: "DELETE" });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 document.getElementById("prepNotesText").value = "";
                 document.getElementById("prepMeta").innerText = "Cleared.";
-            } catch (e) {}
+                prepNotesAreSaved("", perspective);
+            } catch (e) { document.getElementById("prepMeta").innerText = "Error: " + e.message; }
         }
         function triggerPrepAttach() {
             const input = document.getElementById("prepFileInput");
@@ -3101,7 +3175,6 @@
             paste: ["Cole a chave aqui", "Paste the key here", "Collez la clé ici"],
             save: ["Salvar", "Save", "Enregistrer"],
             saving: ["Salvando…", "Saving…", "Enregistrement…"],
-            saved: ["✓ Chave salva. Vale na próxima gravação.", "✓ Key saved. It applies to the next recording.", "✓ Clé enregistrée. Elle vaut pour le prochain enregistrement."],
             done: ["✓ configurada", "✓ configured", "✓ configurée"],
             empty: ["Cole a chave antes de salvar.", "Paste the key before saving.", "Collez la clé avant d’enregistrer."],
             hide: ["Ocultar", "Hide", "Masquer"],
@@ -3111,6 +3184,8 @@
         const START_FREE_DISMISS = "even-brain:start-free-hidden";
         let startFreeSecrets = null;
         let startFreeNotice = null;
+        // Saved, but the service refused it: the step stays open to paste another.
+        const startFreeRejected = new Set();
         function startFreeLang() {
             const lang = window.EBI18n && typeof window.EBI18n.getLanguage === "function" ? window.EBI18n.getLanguage() : "en";
             return ["pt", "en", "fr"].includes(lang) ? lang : "en";
@@ -3135,6 +3210,9 @@
             try { dismissed = sessionStorage.getItem(START_FREE_DISMISS) === "1"; } catch {}
             // Keep the card up for the notice of the key just saved.
             if ((!missing.any && !startFreeNotice) || dismissed) { card.hidden = true; return; }
+            // The card is rebuilt on every return to this tab, which is exactly when
+            // a key was just copied: keep what is already pasted.
+            const typed = Object.fromEntries([...card.querySelectorAll("input[data-secret-id]")].map(el => [el.dataset.secretId, el.value]));
             const lang = startFreeLang();
             const s = guides.startFree(lang);
             const L = guides.labels(lang);
@@ -3142,7 +3220,7 @@
             const lead = missing.transcription && missing.ai ? sf("missingBoth") : missing.transcription ? sf("missingStt") : missing.ai ? sf("missingAi") : "";
             const steps = s.steps.map((step, index) => {
                 const g = guides.guideFor(step.id, lang);
-                const done = configured.has(step.id);
+                const done = configured.has(step.id) && !startFreeRejected.has(step.id);
                 return `<li class="start-free-step${done ? " done" : ""}">
                     <b>${index + 1}. ${escapeHtml(step.label)}</b>
                     ${g.freeText ? `<span class="free">${escapeHtml(g.freeText)}</span>` : ""}
@@ -3154,16 +3232,18 @@
                     </span>`}
                 </li>`;
             }).join("");
-            const notice = startFreeNotice ? `<div class="start-free-notice ${startFreeNotice.ok ? "ok" : "err"}">${escapeHtml(startFreeNotice.text)}</div>` : "";
+            const notice = startFreeNotice ? `<div class="start-free-notice ${startFreeNotice.kind || (startFreeNotice.ok ? "ok" : "err")}" role="status">${escapeHtml(startFreeNotice.text)}</div>` : "";
             card.innerHTML = `<div class="start-free-head"><div>
                     <h3>🔑 ${escapeHtml(s.title)}</h3>
                     <p>${lead ? `<span class="start-free-missing">${escapeHtml(lead)}</span> ` : ""}${escapeHtml(s.intro)}</p>
                 </div><button class="btn btn-ghost btn-sm" onclick="dismissStartFree()">${escapeHtml(sf("hide"))}</button></div>
                 <ol class="start-free-steps">${steps}</ol>${notice}
                 <div class="start-free-foot">${escapeHtml(s.after)} ${escapeHtml(sf("network"))} · <a href="/v1/configuration#secrets" target="_blank" rel="noopener">${escapeHtml(sf("others"))} ↗</a> · ${escapeHtml(s.checked)}</div>`;
+            for (const el of card.querySelectorAll("input[data-secret-id]")) el.value = typed[el.dataset.secretId] || "";
             card.hidden = false;
         }
         async function saveStarterKey(button) {
+            const guides = window.EBSecretGuides;
             const id = button.getAttribute("data-secret-id");
             const input = [...document.querySelectorAll("#startFreeCard input[data-secret-id]")].find(el => el.getAttribute("data-secret-id") === id);
             const value = String(input?.value || "").trim();
@@ -3177,7 +3257,15 @@
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok || data.ok === false) throw new Error(data.error || `HTTP ${response.status}`);
                 if (input) input.value = "";
-                startFreeNotice = { ok: true, text: sf("saved") };
+                // Saved is certain; now ask the service whether the key works.
+                button.textContent = guides.keyText("testing", startFreeLang());
+                const tested = await fetch(`/v1/config/test/${encodeURIComponent(id)}`, {
+                    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ online: true }),
+                }).then(r => r.json()).catch(() => ({ state: "unknown" }));
+                startFreeRejected[tested.state === "rejected" ? "add" : "delete"](id);
+                const result = guides.keyResult({ id, ...tested }, startFreeLang(), { saved: true });
+                const step = guides.startFree(startFreeLang()).steps.find(item => item.id === id);
+                startFreeNotice = { ok: result.kind === "ok", kind: { ok: "ok", warn: "warn", bad: "err" }[result.kind], text: `${step ? step.label + ": " : ""}${result.text}` };
             } catch (e) {
                 startFreeNotice = { ok: false, text: String(e && e.message || e) };
             }

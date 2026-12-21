@@ -18,3 +18,8 @@ main{padding:30px clamp(22px,4vw,56px) 110px;max-width:1280px;width:100%}.top{di
 .free-start{border-color:rgba(39,224,138,.35);margin-bottom:18px}.free-start h3{margin:0 0 6px}.free-steps{margin:10px 0;padding-left:20px;display:flex;flex-direction:column;gap:8px}.free-steps li{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}.free-steps li.done span:first-child{color:var(--green2)}.free-actions{display:flex;gap:6px}
 .secret-guide{margin-top:8px;font-size:13px;line-height:1.5;color:var(--muted);display:flex;flex-direction:column;gap:4px;align-items:flex-start}.secret-guide p{margin:0}.secret-guide b{color:var(--text);font-weight:600}
 .free-badge{display:inline-block;font-size:10.5px;font-weight:700;letter-spacing:.05em;padding:2px 8px;border-radius:999px;border:1px solid var(--line)}.free-badge.free{color:var(--green);border-color:rgba(39,224,138,.45)}.free-badge.credit{color:var(--blue);border-color:rgba(116,183,255,.45)}.free-badge.paid{color:var(--amber);border-color:rgba(230,174,57,.45)}.free-badge.n\/a{color:var(--muted)}.free-badge.rec{color:#04130c;background:var(--green);border-color:var(--green)}
+/* What happened to a key stays written next to it, not in a message that fades. */
+.secret-name .key-line{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:5px}.secret-name .key-line span{display:inline;margin:0}
+.secret-name .key-badge{font-weight:700;letter-spacing:.5px}.secret-name .key-badge.saved{color:var(--green)}
+.secret-result{font-size:11.5px;line-height:1.45;margin-top:7px;color:var(--muted)}.secret-result:empty{display:none}
+.secret-result.ok{color:var(--green)}.secret-result.warn{color:var(--amber)}.secret-result.bad{color:var(--red)}

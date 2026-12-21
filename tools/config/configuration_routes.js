@@ -3,6 +3,7 @@
 const path = require("path");
 const { execFile, spawn } = require("child_process");
 const { runDoctor } = require("./doctor");
+const { shadowingVariable, testKey } = require("./key_test");
 const { SECRET_DEFINITIONS } = require("./schema");
 const { sanitizeError } = require("./redaction");
 
@@ -142,7 +143,7 @@ async function handleConfigurationRoute({ req, res, url, configService, doctor =
       const status = req.method === "DELETE"
         ? configService.deleteSecret(id)
         : configService.setSecret(id, (await readJsonBody(req)).value);
-      writeJson(req, res, 200, { ok: true, id, status, secretValueReturned: false });
+      writeJson(req, res, 200, { ok: true, id, status, shadowedBy: shadowingVariable(configService, id), secretValueReturned: false });
       return true;
     }
     const testMatch = url.pathname.match(/^\/v1\/config\/test\/([^/]+)$/);
@@ -151,14 +152,16 @@ async function handleConfigurationRoute({ req, res, url, configService, doctor =
       const body = await readJsonBody(req);
       if (SECRET_DEFINITIONS[requested]) {
         const secretStatus = configService.secretStatus(requested);
-        const target = requested === "ai.openai.api_key" ? "openai" : (requested === "transcription.soniox.api_key" ? "soniox" : null);
-        if (!target || !body.online) {
+        if (body.online) {
+          // `value`: a key typed but not saved yet can be tested before saving.
+          const tested = await (options.testKey || testKey)(configService, requested, { value: typeof body.value === "string" ? body.value : "" });
+          writeJson(req, res, 200, { ok: ["live", "limited", "untestable"].includes(tested.state), target: requested, ...tested, secretsIncluded: false });
+          return true;
+        }
+        {
           writeJson(req, res, 200, { ok: secretStatus.configured, target: requested, status: secretStatus.configured ? "READY" : "OPTIONAL_NOT_CONFIGURED", detail: secretStatus.configured ? "configured" : "not configured", secretsIncluded: false });
           return true;
         }
-        const report = await doctor(configService, { target, online: true });
-        writeJson(req, res, 200, { ok: report.ok, target: requested, checks: report.checks, secretsIncluded: false });
-        return true;
       }
       const report = await doctor(configService, { target: requested, online: Boolean(body.online) });
       writeJson(req, res, 200, { ok: report.ok, target: requested, checks: report.checks, secretsIncluded: false });

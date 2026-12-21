@@ -95,9 +95,11 @@ try { searchHistory = require("./search_history"); } catch { searchHistory = nul
 const { answerWorkoutQuestion, isWorkoutQuery } = workoutManager;
 const { answerKnowledgeQuestion, answerKnowledgeQuestionDetailed, isKnowledgeQuery, getApiKey, clearApiKeyCache, generateText, indexVault } = require("./knowledge_vault");
 const { answerCalendarQuestion, isCalendarQuery, loadDefaultMeetings } = require("./calendar_manager");
+const { userTimezone } = require("./user_timezone");
 const { syncGoogleCalendar } = require("./google_calendar_sync");
 const { sync: syncOutlookCalendar } = require("./sync_outlook_calendar");
 const { createLocalActionAndMaybeTodoist, closeTodoistTask, readTodoistCache, refreshTodoistCache, startTodoistAutoRefresh, syncActionFileToTodoist, todoistHealth } = require("./todoist_manager");
+const actionSuggestions = require("./action_suggestions");
 const { actionToApi, createAction, findActionById, listActions, readActionConfig, summarizeActions, updateAction, completeAction } = require("./actions_manager");
 const { processMeetingFile } = require("./meeting_postprocess");
 const { runBrainSync, status: brainStatus } = require("./brain_sync");
@@ -877,7 +879,7 @@ function normalizeMeetings(input) {
   return [];
 }
 
-function meetingStartMs(meeting, timezone = "Europe/Paris") {
+function meetingStartMs(meeting, timezone = userTimezone()) {
   const date = meeting.date || meeting.start_date || meeting.day;
   const time = meeting.start_time || meeting.time || "00:00";
   if (!date) return 0;
@@ -930,7 +932,7 @@ function upcomingMeetings(limit = 3) {
     const now = Date.now();
     if (!upcomingMeetingsCache.list || now - upcomingMeetingsCache.at > UPCOMING_MEETINGS_TTL_MS) {
       const loaded = loadDefaultMeetings();
-      const timezone = loaded?.timezone || "Europe/Paris";
+      const timezone = loaded?.timezone || userTimezone();
       const list = normalizeMeetings(loaded)
         .map((meeting) => ({ meeting, startMs: meetingStartMs(meeting, timezone) }))
         .filter((entry) => entry.startMs >= now - 5 * 60 * 1000)
@@ -972,7 +974,7 @@ function displayPreviewSnapshot() {
     const today = new Date();
     const pad = (n) => String(n).padStart(2, "0");
     const todayStr = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
-    const scheduled = workoutManager.scheduledWorkout(plan, workoutManager.weekdayKey(todayStr, plan.timezone || "Europe/Paris"), {
+    const scheduled = workoutManager.scheduledWorkout(plan, workoutManager.weekdayKey(todayStr, plan.timezone || userTimezone()), {
       lastWorkoutId: workoutManager.lastCompletedWorkoutId(path.join(WORKOUT_DIR, "workout-history.json")),
     });
     const active = session.active ? workoutManager.workoutById(plan, session.workout_id) : null;
@@ -1109,7 +1111,7 @@ function loadWorkoutSnapshot(profile = "primary") {
   const files = workoutFilesForProfile(profile);
   const plan = workoutManager.loadPlan(files.planFile);
   const session = workoutManager.loadSession(files.sessionFile) || {};
-  const timezone = plan.timezone || "Europe/Paris";
+  const timezone = plan.timezone || userTimezone();
   const today = new Date();
   const pad = (n) => String(n).padStart(2, "0");
   const todayStr = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
@@ -1244,7 +1246,7 @@ async function buildG2SimulatorContext(stateOverride = null) {
   const listDate = today?.nextMeeting?.date || today?.dateKey || "";
   const meetings = listDate
     ? allMeetings.filter((meeting) => String(meeting.date || "") === listDate)
-      .sort((a, b) => meetingStartMs(a, calendarLoaded?.timezone || "Europe/Paris") - meetingStartMs(b, calendarLoaded?.timezone || "Europe/Paris"))
+      .sort((a, b) => meetingStartMs(a, calendarLoaded?.timezone || userTimezone()) - meetingStartMs(b, calendarLoaded?.timezone || userTimezone()))
     : [];
   const tomorrowKey = today?.dateKey
     ? new Date(`${today.dateKey}T12:00:00Z`).toISOString().slice(0, 10)
@@ -1427,6 +1429,7 @@ async function snapshotContext(profile) {
 // Read-after-write: completing or creating an action must show up on the next
 // refresh, not up to a TTL later.
 function invalidateSnapshotContext() {
+  todayCache = { at: 0, payload: null, profile: "" };
   snapshotContextCache = { at: 0, context: null, profile: "", inFlight: null };
   invalidateG2HeavyContext();
 }
@@ -1801,6 +1804,17 @@ function nextMeetingRecap(meeting, openActions) {
   }
 }
 
+/** The to-do board without its provenance: the phone and the glasses show the item, not how it was found. */
+function todoBoardForPhone(openActions) {
+  return safeRun(() => {
+    const { date, counts, suggestions, actions } = actionSuggestions.board({ actions: openActions });
+    const lean = ({ id, type, title, description, kind, date: day, priority, when }) => ({
+      id, type, title, description: String(description || "").split("\n\n")[0].slice(0, 400), kind, date: day, priority, ...(when ? { when } : {}),
+    });
+    return { date, counts, suggestions: suggestions.slice(0, 15).map(lean), actions: actions.slice(0, 30).map(lean) };
+  }, null);
+}
+
 function buildTodayPayload(profile = "primary") {
   const safeProfile = profile === "secondary" || profile === "secondary" ? "secondary" : "primary";
   if (todayCache.payload && todayCache.profile === safeProfile && Date.now() - todayCache.at < TODAY_CACHE_TTL_MS) {
@@ -1821,7 +1835,7 @@ function buildTodayPayload(profile = "primary") {
     actions,
     workout,
     workoutProfile: safeProfile,
-    timezone: calendarLoaded?.timezone || "Europe/Paris",
+    timezone: calendarLoaded?.timezone || userTimezone(),
     system: {
       status: health.status,
       attentionCount: health.attentionCount,
@@ -1838,6 +1852,8 @@ function buildTodayPayload(profile = "primary") {
   );
   model.recording = Boolean(getMeetingStatus()?.recording);
   if (model.nextMeeting) model.nextMeeting.recap = nextMeetingRecap(model.nextMeeting, openActions);
+
+  model.board = todoBoardForPhone(openActions);
 
   todayCache = { at: Date.now(), payload: model, profile: safeProfile };
   return model;
@@ -2273,7 +2289,7 @@ async function executeQuickAction(id, body = {}) {
     return {
       ok: true,
       action,
-      timezone: data.timezone || "Europe/Paris",
+      timezone: data.timezone || userTimezone(),
       meetings: (data.meetings || []).slice(0, Number(body.limit || 12)),
     };
   }
@@ -3330,6 +3346,21 @@ function createServer(options = {}) {
       return sendJson(res, 201, result);
     }
 
+    if (req.method === "GET" && url.pathname === "/v1/suggestions") {
+      return sendJson(res, 200, { ok: true, ...actionSuggestions.board() });
+    }
+    const suggestionRoute = url.pathname.match(/^\/v1\/suggestions\/([^/]+)\/(accept|ignore|done|undo)$/);
+    if (suggestionRoute && req.method === "POST") {
+      const id = decodeURIComponent(suggestionRoute[1]);
+      const raw = await readBody(req);
+      const body = raw.trim() ? JSON.parse(raw) : {};
+      const result = suggestionRoute[2] === "undo"
+        ? actionSuggestions.undo(id)
+        : actionSuggestions.decide(id, suggestionRoute[2], { title: body.title, date: body.date, priority: body.priority });
+      invalidateSnapshotContext();
+      return sendJson(res, result.ok ? 200 : 404, { ok: result.ok, error: result.error, suggestion: result.suggestion, action: result.action ? actionToApi(result.action) : null });
+    }
+
     const actionRoute = url.pathname.match(/^\/v1\/actions\/([^/]+)(?:\/(complete|reopen|sync))?$/);
     if (actionRoute && req.method === "PATCH" && !actionRoute[2]) {
       const id = decodeURIComponent(actionRoute[1]);
@@ -3404,11 +3435,11 @@ function createServer(options = {}) {
 
     if (req.method === "GET" && url.pathname === "/v1/calendar/events") {
       const loaded = loadDefaultMeetings();
-      const data = loaded || { meetings: [], timezone: "Europe/Paris" };
+      const data = loaded || { meetings: [], timezone: userTimezone() };
       const date = url.searchParams.get("date");
       let meetings = data.meetings || [];
 
-      const timezone = data.timezone || "Europe/Paris";
+      const timezone = data.timezone || userTimezone();
       const now = new Date();
       const formatter = new Intl.DateTimeFormat("en-CA", {
         timeZone: timezone,
@@ -3449,7 +3480,7 @@ function createServer(options = {}) {
         });
       }
       return sendJson(res, 200, {
-        timezone: data.timezone || "Europe/Paris",
+        timezone: data.timezone || userTimezone(),
         meetings,
         status: loaded ? "ok" : "not_configured",
         source: loaded ? "calendar_cache" : "none",
@@ -3563,7 +3594,7 @@ function createServer(options = {}) {
 
       const plan = workoutManager.loadPlan(planFile);
       const session = workoutManager.loadSession(sessionFile) || {};
-      const timezone = plan.timezone || "Europe/Paris";
+      const timezone = plan.timezone || userTimezone();
       
       const today = new Date();
       const pad = (n) => String(n).padStart(2, '0');
@@ -8116,10 +8147,9 @@ function slugify(value) {
     .slice(0, 60);
 }
 
-// Wall-clock timezone for anything a human reads. The vault is kept by someone
-// in Europe/Paris; ISO/UTC belongs in machine fields (started_at, exported_at),
-// never in a filename someone has to recognise at a glance.
-const MEETING_TIMEZONE = process.env.G2_MEETING_TIMEZONE || "Europe/Paris";
+// Wall-clock timezone (the user's own) for anything a human reads. ISO/UTC
+// belongs in machine fields (started_at, exported_at), never in a filename
+// someone has to recognise at a glance.
 
 /**
  * `YYYY-MM-DD-HH-mm` on the wall clock, not in UTC.
@@ -8129,7 +8159,7 @@ const MEETING_TIMEZONE = process.env.G2_MEETING_TIMEZONE || "Europe/Paris";
  * summer. The frontmatter keeps the exact UTC instant; the name people read
  * should say when the meeting actually happened.
  */
-function localMeetingStamp(date, timeZone = MEETING_TIMEZONE) {
+function localMeetingStamp(date, timeZone = userTimezone()) {
   const when = date instanceof Date && Number.isFinite(date.getTime()) ? date : new Date();
   try {
     const parts = new Intl.DateTimeFormat("en-CA", {
@@ -11751,6 +11781,8 @@ if (require.main === module) {
     startCaptureSupervisor();
     setInterval(meetingWatchdogTick, 3000);
     if (process.env.G2_PROVIDER_BACKGROUND_JOBS !== "0") {
+      // So the first screen opened does not wait for every conversation note.
+      captureSummary?.warmCaptureNotes?.().catch(() => {});
       // Keep the Google Calendar cache fresh without depending on Brain Sync.
       refreshCalendarCache("startup").catch(() => {});
       const calendarTimer = setInterval(() => refreshCalendarCache("timer").catch(() => {}), CALENDAR_REFRESH_INTERVAL_MS);

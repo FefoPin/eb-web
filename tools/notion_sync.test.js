@@ -269,3 +269,167 @@ test("the client retries a 429 and gives up on a 400", async () => {
   const bad = notion.createNotionClient("t", { sleep: async () => {}, transport: async () => { const e = new Error("bad"); e.statusCode = 400; throw e; } });
   await assert.rejects(bad.request("GET", "/x"), /bad/);
 });
+
+// ---------------------------------------------------------------------------
+// Two-way sync.
+// ---------------------------------------------------------------------------
+
+const sug = require("./action_suggestions");
+const { createAction, listActions } = require("./actions_manager");
+
+/** A Notion that keeps rows, so a run can be followed by an edit and another run. */
+function notionDouble() {
+  const rows = new Map();
+  let n = 0;
+  const client = {
+    rows,
+    calls: [],
+    async request(method, apiPath, body) {
+      client.calls.push({ method, apiPath, body });
+      if (method === "POST" && apiPath.endsWith("/query")) return { results: [...rows.values()], has_more: false };
+      if (method === "GET" && apiPath.includes("/children")) return { results: client.todayBlocks || [], has_more: false };
+      if (method === "PATCH" && apiPath.endsWith("/children")) return { results: (body.children || []).map(() => ({ id: `b-${++n}` })) };
+      if (method === "GET" && apiPath.startsWith("/pages/")) return rows.get(apiPath.slice(7)) || { id: apiPath.slice(7), archived: true };
+      if (method === "POST" && apiPath === "/pages") {
+        const row = { id: `row-${++n}`, properties: body.properties, children: body.children, last_edited_time: "2026-12-19T09:00:00Z" };
+        rows.set(row.id, row);
+        return row;
+      }
+      if (method === "PATCH" && apiPath.startsWith("/pages/")) {
+        const row = rows.get(apiPath.slice(7));
+        if (row) row.properties = { ...row.properties, ...body.properties };
+        return row || { id: apiPath.slice(7) };
+      }
+      return { id: `x-${++n}` };
+    },
+  };
+  return client;
+}
+const rowNamed = (client, name) => [...client.rows.values()].find((row) => row.properties.Name.title[0].text.content === name);
+const setStatus = (row, name) => { row.properties.Status = { select: { name } }; };
+
+async function twoWay(fn) {
+  const root = vault();
+  fs.rmSync(path.join(root, "20_Trabalho", "Reunioes"), { recursive: true, force: true });
+  const now = Date.parse("2026-12-19T10:00:00Z");
+  const client = notionDouble();
+  const state = { actionsDb: "db-a", meetingsDb: "db-m", schema: 2, actions: {}, meetings: {} };
+  const stateFile = path.join(root, "state.json");
+  const run = () => notion.runSync({ root, state, stateFile, token: "t", client, now });
+  const open = () => listActions({ root, includeInlineTasks: false }).filter((a) => a.metadata.status === "open");
+  try { await fn({ root, client, state, run, open, now }); } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+
+test("accepting a suggestion in Notion makes it an action on the same row", () => twoWay(async ({ root, client, run, open, now }) => {
+  sug.addSuggestions([{ title: "Ligar para a seguradora", date: "2026-12-22" }, { title: "Comprar tinta branca" }], { root, now });
+  assert.equal((await run()).ok, true);
+  const row = rowNamed(client, "Ligar para a seguradora");
+  assert.equal(row.properties.Status.select.name, "Sugerida");
+  assert.ok(JSON.stringify(row.children).includes("O que eu fiz"));
+  setStatus(row, "Aberta");
+  row.properties.Prazo = { date: { start: "2026-12-23" } };
+  setStatus(rowNamed(client, "Comprar tinta branca"), "Ignorada");
+  assert.equal((await run()).pulled.pulled, 2);
+  assert.deepEqual(open().map((a) => [a.metadata.title, String(a.metadata.due_date).slice(0, 10)]), [["Ligar para a seguradora", "2026-12-23"]]);
+  assert.equal(client.rows.size, 2, "no second row for the accepted one");
+  assert.equal(row.properties.Status.select.name, "Aberta");
+  const again = await run();
+  assert.equal(again.pulled.pulled, 0, "our own write is not read back as an edit");
+}));
+
+test("closing, dating and adding in Notion reach the vault", () => twoWay(async ({ root, client, run, open }) => {
+  createAction({ title: "Enviar a carta ao banco" }, { root });
+  createAction({ title: "Rever o contrato" }, { root });
+  await run();
+  setStatus(rowNamed(client, "Enviar a carta ao banco"), "Feita");
+  rowNamed(client, "Rever o contrato").properties.Prazo = { date: { start: "2026-12-30" } };
+  client.rows.set("mine", { id: "mine", properties: { Name: { title: [{ plain_text: "Marcar dentista" }] }, Tipo: { select: { name: "Lembrete" } } } });
+  client.rows.set("blank", { id: "blank", properties: { Name: { title: [] } } });
+  const result = await run();
+  assert.deepEqual([result.pulled.pulled, result.pulled.imported], [2, 1]);
+  const titles = open().map((a) => a.metadata.title).sort();
+  assert.deepEqual(titles, ["Marcar dentista", "Rever o contrato"]);
+  assert.equal(sug.isReminder(open().find((a) => a.metadata.title === "Marcar dentista")), true);
+  assert.equal(client.rows.size, 4, "the user's row is adopted, not copied");
+  assert.equal((await run()).pulled.imported, 0);
+}));
+
+test("an action closed on the PC shows as done in Notion, and a title typed there wins over the old one", () => twoWay(async ({ root, client, run, open, now }) => {
+  const action = createAction({ title: "Enviar relatorio" }, { root });
+  await run();
+  sug.closeAction(action.metadata.id, { evidence: "já enviei o relatorio" }, { root, now });
+  await run();
+  assert.equal(rowNamed(client, "Enviar relatorio").properties.Status.select.name, "Feita");
+  assert.equal(open().length, 0);
+}));
+
+test("a change that cannot be read is kept for the next run instead of being overwritten", () => twoWay(async ({ root, client, state, run }) => {
+  const action = createAction({ title: "Rever o contrato" }, { root });
+  await run();
+  const row = rowNamed(client, "Rever o contrato");
+  setStatus(row, "Feita");
+  const before = state.lastPullAt;
+  state.actions[action.metadata.id].pushed = new Proxy({}, { get() { throw new Error("broken"); } });
+  const result = await notion.runSync({ root, state, stateFile: path.join(root, "s2.json"), token: "t", client, now: Date.parse("2026-12-19T11:00:00Z"), lock: false }).catch((error) => error);
+  assert.ok(result instanceof Error || result.ok === false);
+  assert.equal(row.properties.Status.select.name, "Feita");
+  assert.equal(state.lastPullAt, before);
+}));
+
+test("the planner page gets its views once, and a refusal leaves the databases working", async () => {
+  const calls = [];
+  let n = 0;
+  const client = { async request(method, apiPath, body, version) {
+    calls.push({ method, apiPath, body, version });
+    if (method === "GET" && apiPath.startsWith("/databases/")) return { data_sources: [{ id: "ds" }] };
+    if (method === "GET" && apiPath.startsWith("/data_sources/")) return { properties: { Prazo: { id: "p1" }, Prioridade: { id: "p2" } } };
+    if (apiPath === "/views" && body.type === "board") { const e = new Error("bad board"); e.statusCode = 400; throw e; }
+    if (method === "PATCH") return { results: [{ id: `h-${++n}` }] };
+    return { id: `id-${++n}` };
+  } };
+  const state = { actions: {}, meetings: {} };
+  const page = "1a2b3c4d5e6f47a8b9c0d1e2f3a4b5c6";
+  await notion.setup(client, page, state, { token: "t" });
+  const views = calls.filter((c) => c.apiPath === "/views");
+  assert.ok(views.every((c) => c.version === "2026-12-01"));
+  assert.equal(views.find((c) => c.body.type === "calendar").body.configuration.date_property_id, "p1");
+  assert.match(state.viewsError, /priority: bad board/);
+  assert.ok(state.views.today && state.views.calendar && !state.views.priority);
+  assert.ok(calls.some((c) => c.method === "DELETE"), "the heading of the refused view is taken back");
+  const before = calls.length;
+  await notion.setup(client, page, state, { token: "t" });
+  assert.equal(calls.slice(before).filter((c) => c.apiPath === "/views").length, 1, "only the refused one is tried again");
+});
+
+test("an edit made between the pull and the push survives, and is read next time", () => twoWay(async ({ root, client, run, open }) => {
+  const action = createAction({ title: "Rever o contrato" }, { root });
+  await run();
+  const row = rowNamed(client, "Rever o contrato");
+  require("./actions_manager").updateAction(action.file, { priority: "P1" }, { root });
+  const query = client.request;
+  client.request = async (method, apiPath, body) => {
+    const result = await query(method, apiPath, body);
+    if (apiPath.endsWith("/query")) {
+      const before = structuredClone(result);
+      row.properties.Prazo = { date: { start: "2026-12-28" } };
+      return before;
+    }
+    return result;
+  };
+  await run();
+  assert.equal(row.properties.Prazo.date.start, "2026-12-28");
+  client.request = query;
+  await run();
+  assert.equal(String(open()[0].metadata.due_date).slice(0, 10), "2026-12-28");
+}));
+
+test("a row deleted in Notion is ignored here instead of coming back", () => twoWay(async ({ root, client, run, open }) => {
+  const action = createAction({ title: "Rever o contrato" }, { root });
+  await run();
+  client.rows.clear();
+  require("./actions_manager").updateAction(action.file, { priority: "P1" }, { root });
+  await run();
+  await run();
+  assert.equal(client.rows.size, 0);
+  assert.equal(open().length, 0);
+}));

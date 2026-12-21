@@ -26,8 +26,10 @@ function pad(n) {
   return String(n).padStart(2, "0");
 }
 
+const { userTimezone } = require("./user_timezone");
+
 /** YYYY-MM-DD for a Date in a given IANA timezone (not the host timezone). */
-function dateKeyInZone(date, timeZone = "Europe/Paris") {
+function dateKeyInZone(date, timeZone = userTimezone()) {
   try {
     const parts = new Intl.DateTimeFormat("en-CA", {
       timeZone,
@@ -44,7 +46,7 @@ function dateKeyInZone(date, timeZone = "Europe/Paris") {
 
 const WEEKDAY_KEYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 
-function weekdayKeyInZone(date, timeZone = "Europe/Paris") {
+function weekdayKeyInZone(date, timeZone = userTimezone()) {
   try {
     const name = new Intl.DateTimeFormat("en-US", { timeZone, weekday: "long" }).format(date);
     return String(name || "").toLowerCase();
@@ -84,7 +86,7 @@ function ageMinutes(iso, now = new Date()) {
 }
 
 /** Absolute epoch ms for a calendar meeting {date, start_time} in a timezone. */
-function meetingStartMs(meeting, timeZone = "Europe/Paris") {
+function meetingStartMs(meeting, timeZone = userTimezone()) {
   const date = String(meeting?.date || "").trim();
   if (!date) return Number.POSITIVE_INFINITY;
   const time = String(meeting?.start_time || "00:00").trim();
@@ -115,7 +117,7 @@ const ACTIONS_VISIBLE = 5;
 const NOTES_VISIBLE = 1;
 
 function normalizeMeeting(meeting, options = {}) {
-  const { timezone = "Europe/Paris", now = new Date() } = options;
+  const { timezone = userTimezone(), now = new Date() } = options;
   const startMs = meetingStartMs(meeting, timezone);
   const attendees = asArray(meeting.attendees);
   const minutesUntil = Number.isFinite(startMs) ? Math.round((startMs - now.getTime()) / 60000) : null;
@@ -198,7 +200,7 @@ function pickImportantNotes(notes, options = {}) {
 }
 
 function normalizeWorkoutPreview(workout, options = {}) {
-  const { now = new Date(), timezone = "Europe/Paris", profile = "primary" } = options;
+  const { now = new Date(), timezone = userTimezone(), profile = "primary" } = options;
   const snapshot = asObject(workout);
   const today = asObject(snapshot.todayWorkout);
   const session = asObject(snapshot.session);
@@ -225,7 +227,7 @@ function normalizeWorkoutPreview(workout, options = {}) {
  */
 function buildTodayModel(input = {}, options = {}) {
   const now = options.now instanceof Date ? options.now : new Date();
-  const timezone = options.timezone || input.timezone || "Europe/Paris";
+  const timezone = options.timezone || input.timezone || userTimezone();
   const language = options.language || "en";
   const todayKey = dateKeyInZone(now, timezone);
 

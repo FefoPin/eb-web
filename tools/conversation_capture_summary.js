@@ -28,12 +28,14 @@ const fs = require("fs");
 const path = require("path");
 
 const writer = require("./conversation_capture_writer");
+const { createNoteCache } = require("./note_cache");
 const digester = require("./conversation_digest");
 const VAULT_ROOT = writer.VAULT_ROOT;
 const SUMMARY_DIR = path.join(VAULT_ROOT, "60_Diario", "Resumos_IA");
 const HISTORY_DIR = path.join(SUMMARY_DIR, "history");
 const HISTORY_INDEX = path.join(HISTORY_DIR, "index.json");
-const TIMEZONE = "Europe/Paris";
+// The user's own zone. "Paris" in the names below is historical.
+const TIMEZONE = require("./user_timezone").userTimezone();
 
 // "Everything from the last 36 hours" — the daily window the user asked for. It
 // deliberately overlaps the previous day so a late sweep is never missed.
@@ -126,11 +128,15 @@ function scopeNoteToWindow(note, startMs, endMs) {
   };
 }
 
+// Built once: creating one of these for every note cost more than using it.
+const PARIS_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: TIMEZONE, year: "numeric", month: "2-digit", day: "2-digit" });
+const PARIS_TIME = new Intl.DateTimeFormat("en-GB", { timeZone: TIMEZONE, hour: "2-digit", minute: "2-digit", hour12: false });
+
 // Convert an ISO timestamp to the YYYY-MM-DD calendar day in Europe/Paris.
 function parisDay(iso) {
   const ms = Date.parse(iso);
   if (Number.isNaN(ms)) return null;
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: TIMEZONE, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(ms));
+  const parts = PARIS_DAY.formatToParts(new Date(ms));
   const y = parts.find((p) => p.type === "year").value;
   const mo = parts.find((p) => p.type === "month").value;
   const d = parts.find((p) => p.type === "day").value;
@@ -141,7 +147,7 @@ function parisDay(iso) {
 function parisTime(iso) {
   const ms = Date.parse(iso);
   if (Number.isNaN(ms)) return "";
-  return new Intl.DateTimeFormat("en-GB", { timeZone: TIMEZONE, hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(ms));
+  return PARIS_TIME.format(new Date(ms));
 }
 
 // Minutes Europe/Paris is ahead of UTC at a given instant (+120 in summer).
@@ -185,8 +191,34 @@ function isValidDate(value) {
   return /^\d{4}-\d{2}-\d{2}$/.test(String(value || ""));
 }
 
-function loadCaptureNotes() {
-  const notes = [];
+const parsedNotes = createNoteCache({
+  parse: (body, { provider, entry }) => {
+    const fm = parseFrontmatter(body);
+    return {
+      provider,
+      conversation_id: entry.conversation_id || fm.conversation_id,
+      title: fm.title || entry.title || "(sem título)",
+      topic_project: fm.topic_project || entry.topic_project || "Sem projeto",
+      updated_at: fm.updated_at || "",
+      captured_at: fm.captured_at || "",
+      source_url: fm.source_url || "",
+      output_file: entry.output_file,
+      note_base: path.basename(entry.output_file, ".md"),
+      message_count: Number(fm.message_count || entry.message_count || 0),
+      content_hash: fm.content_hash || entry.content_hash || "",
+      language: fm.language || "pt",
+      firstQuestion: firstUserQuestion(body),
+      actions: sectionBullets(body, "Acoes candidatas"),
+      decisions: sectionBullets(body, "Decisoes candidatas"),
+      day: parisDay(fm.updated_at),
+      time: parisTime(fm.updated_at),
+    };
+  },
+});
+
+/** Every captured conversation: where its note is, and what makes it a different note. */
+function captureEntries() {
+  const items = [];
   for (const [provider, cfg] of Object.entries(writer.PROVIDERS)) {
     let state;
     try {
@@ -195,38 +227,38 @@ function loadCaptureNotes() {
       continue;
     }
     for (const entry of Object.values(state.conversations || {})) {
-      const abs = path.join(VAULT_ROOT, entry.output_file || "");
-      if (!entry.output_file || !fs.existsSync(abs)) continue;
-      let body;
-      try {
-        body = fs.readFileSync(abs, "utf8");
-      } catch {
-        continue;
-      }
-      const fm = parseFrontmatter(body);
-      const activityIso = fm.updated_at || entry.last_synced_at || fm.captured_at || "";
-      notes.push({
-        provider,
-        conversation_id: entry.conversation_id || fm.conversation_id,
-        title: fm.title || entry.title || "(sem título)",
-        topic_project: fm.topic_project || entry.topic_project || "Sem projeto",
-        updated_at: activityIso,
-        day: parisDay(activityIso),
-        time: parisTime(activityIso),
-        source_url: fm.source_url || "",
-        output_file: entry.output_file,
-        note_base: path.basename(entry.output_file, ".md"),
-        message_count: Number(fm.message_count || entry.message_count || 0),
-        content_hash: fm.content_hash || entry.content_hash || "",
-        language: fm.language || "pt",
-        firstQuestion: firstUserQuestion(body),
-        actions: sectionBullets(body, "Acoes candidatas"),
-        decisions: sectionBullets(body, "Decisoes candidatas"),
-      });
+      if (!entry.output_file) continue;
+      const tag = [entry.content_hash, entry.title, entry.topic_project, entry.message_count, Object.keys(entry.message_times || {}).length].join("|");
+      items.push({ file: path.join(VAULT_ROOT, entry.output_file), tag, context: { provider, entry } });
     }
+  }
+  return items;
+}
+
+function loadCaptureNotes() {
+  const notes = [];
+  for (const { file, tag, context } of captureEntries()) {
+    let parsed;
+    try {
+      parsed = parsedNotes.get(file, tag, context);
+    } catch {
+      continue;
+    }
+    const { captured_at: capturedAt, ...note } = parsed;
+    note.actions = [...note.actions];
+    note.decisions = [...note.decisions];
+    if (!note.updated_at) {
+      note.updated_at = context.entry.last_synced_at || capturedAt || "";
+      note.day = parisDay(note.updated_at);
+      note.time = parisTime(note.updated_at);
+    }
+    notes.push(note);
   }
   return notes;
 }
+
+/** Read every note ahead of the first summary, without holding the thread. */
+const warmCaptureNotes = () => parsedNotes.warm(captureEntries());
 
 // ---------------------------------------------------------------------------
 // Aggregation.
@@ -867,6 +899,7 @@ module.exports = {
   SUMMARY_SCHEDULE,
   nextScheduledRun,
   loadCaptureNotes,
+  warmCaptureNotes,
   summarizeDay,
   summarizeWeek,
   attachDigests,

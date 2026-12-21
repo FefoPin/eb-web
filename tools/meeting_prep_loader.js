@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const { currentDateStr } = require("./calendar_manager");
+const { rezoneMeeting, userTimezone } = require("./user_timezone");
 
 /**
  * Meeting Prep Loader — loads contextual notes for the current meeting.
@@ -17,7 +18,8 @@ function loadMeetings() {
   if (!fs.existsSync(meetingsFile)) return [];
   try {
     const data = JSON.parse(fs.readFileSync(meetingsFile, "utf8"));
-    return Array.isArray(data) ? data : (data.meetings || []);
+    const zone = userTimezone();
+    return (Array.isArray(data) ? data : (data.meetings || [])).map((meeting) => rezoneMeeting(meeting, data.timezone || zone, zone));
   } catch (e) {
     return [];
   }
@@ -81,7 +83,7 @@ function getMeetingContext(meetingTitle) {
   
   // 1. Load today's calendar events for temporal context
   const meetings = loadMeetings();
-  const today = currentDateStr(null, "Europe/Paris");
+  const today = currentDateStr(null);
   const todayMeetings = meetings.filter(m => m.date === today);
 
   if (todayMeetings.length > 0) {

@@ -4,6 +4,7 @@ const path = require("path");
 const https = require("https");
 const querystring = require("querystring");
 const { getDefaultConfigService } = require("./config/config_service");
+const { userTimezone } = require("./user_timezone");
 
 const GOOGLE_API = "www.googleapis.com";
 const OAUTH_HOST = "oauth2.googleapis.com";
@@ -210,7 +211,7 @@ function dateWindow(options = {}) {
 
 function formatInTimezone(date, timezone) {
   const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: timezone || "Europe/Paris",
+    timeZone: timezone || userTimezone(),
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -235,10 +236,9 @@ function stripHtml(value) {
 
 function eventDate(value, timezone, fallbackEnd = false) {
   if (value?.dateTime) return formatInTimezone(new Date(value.dateTime), timezone);
-  if (value?.date) {
-    const d = new Date(`${value.date}T${fallbackEnd ? "23:59" : "00:00"}:00Z`);
-    return formatInTimezone(d, timezone);
-  }
+  // An all-day event is a day, not an instant: converting it from UTC put it on
+  // the day before for everyone west of Greenwich.
+  if (value?.date) return { date: value.date, time: fallbackEnd ? "23:59" : "00:00" };
   return { date: "", time: "" };
 }
 
@@ -249,7 +249,7 @@ function conferenceLink(event) {
   return video?.uri || "";
 }
 
-function normalizeGoogleEvent(event, calendarId, timezone = "Europe/Paris") {
+function normalizeGoogleEvent(event, calendarId, timezone = userTimezone()) {
   const start = eventDate(event.start, timezone);
   const end = eventDate(event.end, timezone, true);
   return {
@@ -263,6 +263,7 @@ function normalizeGoogleEvent(event, calendarId, timezone = "Europe/Paris") {
     date: start.date,
     start_time: start.time,
     end_time: end.time,
+    ...(event.start?.date ? { all_day: true } : {}),
     title: event.summary || "(Sem titulo)",
     summary: stripHtml(event.description).slice(0, 300),
     attendees: (event.attendees || []).map((attendee) => attendee.email || attendee.displayName).filter(Boolean),
@@ -274,7 +275,7 @@ function normalizeGoogleEvent(event, calendarId, timezone = "Europe/Paris") {
 }
 
 async function listEvents(calendarId, accessToken, options = {}) {
-  const timezone = options.timezone || "Europe/Paris";
+  const timezone = options.timezone || userTimezone();
   const window = dateWindow(options);
   const params = new URLSearchParams({
     singleEvents: "true",
@@ -328,7 +329,7 @@ function writeGoogleCalendarCache(events, options = {}) {
   const payload = {
     source: "google-calendar",
     generated_at: new Date().toISOString(),
-    timezone: options.timezone || "Europe/Paris",
+    timezone: options.timezone || userTimezone(),
     calendar_ids: options.calendarIds || configuredCalendarIds(options),
     meetings: events.sort((a, b) => a.date.localeCompare(b.date) || a.start_time.localeCompare(b.start_time)),
   };

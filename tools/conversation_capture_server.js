@@ -136,6 +136,9 @@ const DEFAULT_SETTINGS = Object.freeze({
   // Use the LLM to write the per-conversation digest (asked / answered /
   // considerations). Off => deterministic extraction only.
   llm_digests: true,
+  // Read new conversations with the LLM to suggest actions/reminders and to
+  // close the ones the user says are done (tools/suggestion_engine.js).
+  suggestions: true,
 });
 
 function loadSettings() {
@@ -509,6 +512,33 @@ function autoApprovePending(reason) {
     log("warn", "auto_approve_failed", { reason, failed: errors.length, first_error: errors[0] });
   }
   return done;
+}
+
+// Suggestions run in their own process: reading every note and waiting for the
+// LLM must not hold up captures. The engine remembers how far it read each
+// chat, so a run with nothing new costs one pass over the notes and no LLM call.
+const SUGGESTION_INTERVAL_MS = 2 * 60 * 60000;
+let suggestionRun = null;
+function runSuggestionEngine() {
+  if (suggestionRun || loadSettings().suggestions === false) return;
+  let output = "";
+  suggestionRun = require("child_process").spawn(process.execPath, [path.join(__dirname, "suggestion_engine.js"), "run"], {
+    windowsHide: true, env: process.env, stdio: ["ignore", "pipe", "pipe"],
+  });
+  const child = suggestionRun;
+  const limit = setTimeout(() => child.kill(), 15 * 60000);
+  child.stdout.on("data", (chunk) => { output = (output + chunk).slice(-2000); });
+  let errors = "";
+  child.stderr.on("data", (chunk) => { errors = (errors + chunk).slice(-500); });
+  child.on("error", (error) => { clearTimeout(limit); suggestionRun = null; log("error", "suggestions_failed", { error: error.message }); });
+  child.on("close", (code) => {
+    clearTimeout(limit);
+    suggestionRun = null;
+    let stats = null;
+    try { stats = JSON.parse(output); } catch { /* it never finished */ }
+    if (!stats || code) log("error", "suggestions_failed", { code, ...(stats || {}), error: errors.trim() || undefined });
+    else if (stats.conversations) log("info", "suggestions_run", stats);
+  });
 }
 
 // Review compilation. Off unless config.conversation_ingestion.compiler enables
@@ -1158,6 +1188,11 @@ function start() {
   // Safety net: periodically drain in case a payload was enqueued during a crash.
   const sweep = setInterval(drainQueue, 15000);
   if (sweep.unref) sweep.unref();
+
+  const firstSuggestions = setTimeout(runSuggestionEngine, 2 * 60000);
+  if (firstSuggestions.unref) firstSuggestions.unref();
+  const suggestionTimer = setInterval(runSuggestionEngine, SUGGESTION_INTERVAL_MS);
+  if (suggestionTimer.unref) suggestionTimer.unref();
 
   // Antigravity local sync: on unless conversation_ingestion.antigravity.enabled
   // is false; idles quietly when Antigravity is not installed.

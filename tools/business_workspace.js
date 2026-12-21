@@ -3,6 +3,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { getDefaultConfigService } = require("./config/config_service");
 const { loadDefaultMeetings } = require("./calendar_manager");
+const { userTimezone, wallClockToMs } = require("./user_timezone");
 const { actionToApi, listActions, parseFrontmatter, summarizeActions, vaultPath } = require("./actions_manager");
 const { extractDecisions, extractExplicitActions, section } = require("./meeting_postprocess");
 const { readTodoistCache, todoistHealth } = require("./todoist_manager");
@@ -138,14 +139,14 @@ function relatedDocuments(queryParts, options = {}) {
 }
 
 function loadCalendarEvents() {
-  const data = loadDefaultMeetings() || { timezone: "Europe/Paris", meetings: [] };
+  const data = loadDefaultMeetings() || { timezone: userTimezone(), meetings: [] };
   return data.meetings || [];
 }
 
 function eventStartMs(event) {
   const date = event.date || event.start_date || "";
   const time = String(event.start_time || "00:00").slice(0, 5);
-  const value = new Date(`${date}T${time}:00`).getTime();
+  const value = wallClockToMs(date, time);
   return Number.isFinite(value) ? value : 0;
 }
 

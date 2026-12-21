@@ -342,3 +342,21 @@ test("the first Todoist reconcile does not date old closures as today; later one
   assert.equal(reconcileCompletedFromTodoist({ root, cache: later }).firstPass, false);
   assert.match(fs.readFileSync(path.join(root, "80_Acoes", "new.md"), "utf8"), /completed_at: "?2026-10-22T11:00:00Z/);
 });
+
+test("what others took on is read from the meeting note, and older linked lines are left to their action files", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "eb-brief-waiting-"));
+  try {
+    const dir = path.join(root, "20_Trabalho", "Reunioes");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "2026-12-18-10-00-sync.md"), [
+      "---", "title: Sync", "---", "", "### Acoes Extraidas", "", "**Minhas:**", "- Enviar o resumo (amanha).", "",
+      "**Aguardando outros:**", "- Verificar os logs (Florian, sexta). [ABC-1](https://jira.example.test/browse/ABC-1)",
+      "- [[80_Acoes/2026-12-01-antiga]] - Antiga (Ana).", "", "### Riscos", "", "- Nenhum.", "",
+    ].join("\n"), "utf8");
+    const notes = brief.listMeetingNotes(root, { calendar: new Map() });
+    const waiting = brief.waitingFromNotes(notes);
+    assert.deepEqual(waiting.map((a) => [a.metadata.title, a.metadata.owner]), [["Verificar os logs", "Florian"]]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

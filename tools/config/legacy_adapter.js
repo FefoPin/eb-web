@@ -152,8 +152,9 @@ class LegacyAdapter {
     else if (pointedVault) mark(path.basename(vaultPointer));
     else if (looksLikeCurrentVault) mark("project-root-vault");
 
+    // Not google-calendar-events.json: older versions wrote "Europe/Paris" in it
+    // for everyone, wherever they were.
     const meetingFiles = [
-      path.join(this.projectRoot, "99_Config", "google-calendar-events.json"),
       path.join(this.projectRoot, "99_Config", "meetings.json"),
       path.join(this.projectRoot, "PersonalCommandCenter", "99_Config", "meetings.json"),
     ];

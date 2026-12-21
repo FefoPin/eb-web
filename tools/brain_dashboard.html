@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <title>Even Brain</title>
   <script src="/v1/instance-badge.js" defer></script>
+  <script src="/v1/configuration/secret-guides.js" defer></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,300;0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600;1,700&family=IBM+Plex+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600;1,700&display=swap" rel="stylesheet">
@@ -209,8 +210,9 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
         <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px">
           <sc-for list="{{ tourFields }}" as="f" hint-placeholder-count="2">
             <label style="display:flex;flex-direction:column;gap:3px">
-              <span style="display:flex;gap:6px;align-items:baseline;flex-wrap:wrap;font-size:12px;color:#b9c6bf">{{ f.label }}<span style="color:#27e08a;font-size:11px">{{ f.status }}</span><sc-if value="{{ f.hasLink }}" hint-placeholder-val="{{ false }}"><a href="{{ f.link }}" target="_blank" rel="noopener" style="color:#7befb6;font-size:11px">{{ f.linkLabel }}</a></sc-if></span>
+              <span style="display:flex;gap:6px;align-items:baseline;flex-wrap:wrap;font-size:12px;color:#b9c6bf">{{ f.label }}<span style="color:#27e08a;font-size:11px">{{ f.status }}</span><sc-if value="{{ f.canTest }}" hint-placeholder-val="{{ false }}"><button type="button" onclick="{{ f.test }}" disabled="{{ tourBusy }}" style="background:transparent;border:1px solid rgba(39,224,138,.45);color:#7befb6;border-radius:6px;padding:1px 8px;font-size:11px;cursor:pointer">{{ f.testLabel }}</button></sc-if><sc-if value="{{ f.hasLink }}" hint-placeholder-val="{{ false }}"><a href="{{ f.link }}" target="_blank" rel="noopener" style="color:#7befb6;font-size:11px">{{ f.linkLabel }}</a></sc-if></span>
               <input type="{{ f.type }}" value="{{ f.value }}" oninput="{{ f.oninput }}" placeholder="{{ f.placeholder }}" autocomplete="off" spellcheck="false" style="background:#101614;border:1px solid rgba(255,255,255,.14);color:#e6ece8;border-radius:7px;padding:7px 9px;font-size:12.5px;outline:none" style-focus="border-color:rgba(39,224,138,.5)">
+              <span role="status" style="{{ f.resultStyle }}">{{ f.result }}</span>
             </label>
           </sc-for>
           <button onclick="{{ tourSave }}" disabled="{{ tourBusy }}" style="align-self:flex-start;background:#27e08a;border:0;color:#04130c;border-radius:8px;padding:7px 14px;font:600 12.5px 'IBM Plex Sans',sans-serif;cursor:pointer">{{ tourSaveLabel }}</button>
@@ -586,9 +588,54 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
 </div>
 </sc-if>
 
+<sc-if value="{{ showTimezoneNotice }}" hint-placeholder-val="{{ false }}">
+<div role="status" style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:14px 20px 0;padding:10px 14px;background:rgba(224,168,39,.08);border:1px solid rgba(224,168,39,.3);border-radius:10px;font-size:12.5px;color:#e8d6a8">
+  <span style="flex:1;min-width:240px">🕒 {{ timezoneText }}</span>
+  <button onclick="{{ timezoneUse }}" disabled="{{ timezoneBusy }}" style="background:#27e08a;color:#04130c;border:0;border-radius:7px;padding:6px 14px;font:600 12px 'IBM Plex Sans',sans-serif;cursor:pointer">{{ timezoneUseLabel }}</button>
+  <button onclick="{{ timezoneKeep }}" style="background:transparent;border:1px solid rgba(255,255,255,.14);color:#a8b3ad;border-radius:7px;padding:6px 12px;font:500 12px 'IBM Plex Sans',sans-serif;cursor:pointer">{{ timezoneKeepLabel }}</button>
+</div>
+</sc-if>
+
 <!-- ══════════ COCKPIT ══════════ -->
 <sc-if value="{{ showCockpit }}" hint-placeholder-val="{{ false }}">
 <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:16px 20px 90px;align-items:start">
+  <sc-if value="{{ hasDueItems }}" hint-placeholder-val="{{ false }}">
+    <div style="grid-column:1 / -1;background:#0d1210;border:1px solid rgba(255,255,255,.07);border-radius:12px;padding:14px 16px">
+      <div style="font-weight:600;font-size:14px;margin-bottom:6px">Para fazer ou rever hoje</div>
+      <sc-for list="{{ dueItems }}" as="d" hint-placeholder-count="2">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:9px 0;border-top:1px solid rgba(255,255,255,.06)">
+          <div style="flex:1;min-width:240px"><div style="font-weight:500;font-size:13px">{{ d.title }}</div><div style="font-size:11.5px;color:#7d8a83;margin-top:2px">{{ d.sub }}</div></div>
+          <button style="background:transparent;border:1px solid rgba(255,255,255,.14);color:#a8b3ad;border-radius:7px;padding:6px 12px;font:500 12px 'IBM Plex Sans',sans-serif;cursor:pointer" onclick="{{ d.move }}">{{ d.moveLabel }}</button>
+          <button style="background:#27e08a;color:#04130c;border:0;border-radius:7px;padding:6px 14px;font:600 12px 'IBM Plex Sans',sans-serif;cursor:pointer" onclick="{{ d.complete }}">Feita</button>
+        </div>
+      </sc-for>
+    </div>
+  </sc-if>
+  <sc-if value="{{ hasSuggestions }}" hint-placeholder-val="{{ false }}">
+    <div style="grid-column:1 / -1;background:#0d1210;border:1px solid rgba(39,224,138,.22);border-radius:12px;padding:14px 16px">
+      <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:4px">
+        <div style="font-weight:600;font-size:14px">Sugestões para você</div>
+        <span style="font:500 11px 'IBM Plex Mono',monospace;color:#27e08a">{{ suggestionCount }}</span>
+      </div>
+      <div style="font-size:12px;color:#7d8a83;margin-bottom:8px">Vieram das suas conversas e reuniões. Nada vira tarefa sem você aceitar.</div>
+      <sc-if value="{{ noSuggestions }}" hint-placeholder-val="{{ false }}"><div style="font-size:12.5px;color:#7d8a83;padding:6px 0">Nenhuma sugestão por agora.</div></sc-if>
+      <sc-for list="{{ suggestionItems }}" as="s" hint-placeholder-count="2">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 0;border-top:1px solid rgba(255,255,255,.06)">
+          <div style="flex:1;min-width:240px">
+            <div style="font-weight:500;font-size:13px;color:#e6ece8">{{ s.title }}</div>
+            <div style="font-size:11.5px;color:#7d8a83;margin-top:2px" title="{{ s.evidence }}">{{ s.sub }}</div>
+          </div>
+          <span style="font-size:11px;color:#7d8a83">{{ s.dateHint }}</span>
+          <input type="date" aria-label="Data prevista" value="{{ s.date }}" onchange="{{ s.setDate }}" style="background:#101614;border:1px solid rgba(255,255,255,.1);border-radius:7px;color:#e6ece8;padding:5px 8px;font-size:12px;color-scheme:dark">
+          <div style="display:flex;gap:6px">
+            <button style="background:#27e08a;color:#04130c;border:0;border-radius:7px;padding:6px 14px;font:600 12px 'IBM Plex Sans',sans-serif;cursor:pointer" onclick="{{ s.accept }}">Aceitar</button>
+            <button style="background:transparent;border:1px solid rgba(255,255,255,.14);color:#a8b3ad;border-radius:7px;padding:6px 12px;font:500 12px 'IBM Plex Sans',sans-serif;cursor:pointer" onclick="{{ s.done }}">Já fiz</button>
+            <button style="background:transparent;border:1px solid rgba(255,255,255,.14);color:#a8b3ad;border-radius:7px;padding:6px 12px;font:500 12px 'IBM Plex Sans',sans-serif;cursor:pointer" onclick="{{ s.ignore }}">Ignorar</button>
+          </div>
+        </div>
+      </sc-for>
+    </div>
+  </sc-if>
   <div style="display:flex;flex-direction:column;gap:16px">
     <div style="background:#0d1210;border:1px solid rgba(255,255,255,.07);border-radius:12px">
       <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid rgba(255,255,255,.06)">
@@ -764,6 +811,9 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
 
 <!-- ══════════ CONVERSAS (ChatGPT/Claude capture) ══════════ -->
 <sc-if value="{{ showConversas }}" hint-placeholder-val="{{ false }}">
+  <sc-if value="{{ hasSuggestions }}" hint-placeholder-val="{{ false }}">
+    <button style="margin:10px 20px 0;background:rgba(39,224,138,.1);border:1px solid rgba(39,224,138,.28);color:#27e08a;border-radius:8px;padding:8px 14px;font:500 12.5px 'IBM Plex Sans',sans-serif;cursor:pointer" onclick="{{ openSuggestions }}">💡 {{ suggestionBanner }}</button>
+  </sc-if>
   <div class="eb-fullpanel"><iframe id="conversasFrame" title="Captura de conversas ChatGPT/Claude" src="{{ captureDashboardSrc }}"></iframe></div>
 </sc-if>
 
@@ -874,6 +924,41 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
 <!-- ══════════ AÇÕES ══════════ -->
 <sc-if value="{{ showAcoes }}" hint-placeholder-val="{{ false }}">
 <div style="padding:16px 20px 90px;max-width:1000px;margin:0 auto">
+  <div style="margin-bottom:16px;background:#0d1210;border:1px solid rgba(39,224,138,.22);border-radius:12px;padding:14px 16px">
+      <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:4px">
+        <div style="font-weight:600;font-size:14px">Sugestões para você</div>
+        <span style="font:500 11px 'IBM Plex Mono',monospace;color:#27e08a">{{ suggestionCount }}</span>
+      </div>
+      <div style="font-size:12px;color:#7d8a83;margin-bottom:8px">Vieram das suas conversas e reuniões. Nada vira tarefa sem você aceitar.</div>
+      <sc-if value="{{ noSuggestions }}" hint-placeholder-val="{{ false }}"><div style="font-size:12.5px;color:#7d8a83;padding:6px 0">Nenhuma sugestão por agora.</div></sc-if>
+      <sc-for list="{{ suggestionItems }}" as="s" hint-placeholder-count="2">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 0;border-top:1px solid rgba(255,255,255,.06)">
+          <div style="flex:1;min-width:240px">
+            <div style="font-weight:500;font-size:13px;color:#e6ece8">{{ s.title }}</div>
+            <div style="font-size:11.5px;color:#7d8a83;margin-top:2px" title="{{ s.evidence }}">{{ s.sub }}</div>
+          </div>
+          <span style="font-size:11px;color:#7d8a83">{{ s.dateHint }}</span>
+          <input type="date" aria-label="Data prevista" value="{{ s.date }}" onchange="{{ s.setDate }}" style="background:#101614;border:1px solid rgba(255,255,255,.1);border-radius:7px;color:#e6ece8;padding:5px 8px;font-size:12px;color-scheme:dark">
+          <div style="display:flex;gap:6px">
+            <button style="background:#27e08a;color:#04130c;border:0;border-radius:7px;padding:6px 14px;font:600 12px 'IBM Plex Sans',sans-serif;cursor:pointer" onclick="{{ s.accept }}">Aceitar</button>
+            <button style="background:transparent;border:1px solid rgba(255,255,255,.14);color:#a8b3ad;border-radius:7px;padding:6px 12px;font:500 12px 'IBM Plex Sans',sans-serif;cursor:pointer" onclick="{{ s.done }}">Já fiz</button>
+            <button style="background:transparent;border:1px solid rgba(255,255,255,.14);color:#a8b3ad;border-radius:7px;padding:6px 12px;font:500 12px 'IBM Plex Sans',sans-serif;cursor:pointer" onclick="{{ s.ignore }}">Ignorar</button>
+          </div>
+        </div>
+      </sc-for>
+    </div>
+  <sc-if value="{{ hasAutoClosed }}" hint-placeholder-val="{{ false }}">
+    <div style="background:#0d1210;border:1px solid rgba(255,255,255,.07);border-radius:12px;padding:14px 16px;margin-bottom:16px">
+      <div style="font-weight:600;font-size:14px;margin-bottom:2px">Fechadas sozinhas nos últimos 7 dias</div>
+      <div style="font-size:12px;color:#7d8a83;margin-bottom:6px">Porque você disse numa conversa que já fez.</div>
+      <sc-for list="{{ autoClosedItems }}" as="c" hint-placeholder-count="1">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:9px 0;border-top:1px solid rgba(255,255,255,.06)">
+          <div style="flex:1;min-width:240px"><div style="font-weight:500;font-size:13px">✓ {{ c.title }}</div><div style="font-size:11.5px;color:#7d8a83;margin-top:2px">{{ c.sub }}</div></div>
+          <button style="background:transparent;border:1px solid rgba(255,255,255,.14);color:#a8b3ad;border-radius:7px;padding:6px 12px;font:500 12px 'IBM Plex Sans',sans-serif;cursor:pointer" onclick="{{ c.undo }}">Desfazer</button>
+        </div>
+      </sc-for>
+    </div>
+  </sc-if>
   <div style="display:grid;grid-template-columns:1fr 2fr;gap:16px;align-items:start">
     <!-- Nova Ação Card -->
     <div style="background:#0d1210;border:1px solid rgba(255,255,255,.07);border-radius:12px;padding:16px">
@@ -903,6 +988,14 @@ a{color:#27e08a;text-decoration:none}a:hover{color:#5fefac}
             <option value="high">Alta</option>
             <option value="low">Baixa</option>
           </select>
+        </div>
+        <div>
+          <label style="font-size:11.5px;color:#5f6b65;display:block;margin-bottom:4px">Tipo</label>
+          <select id="actionKind" value="{{ newActionKind }}" style="width:100%;box-sizing:border-box;background:#101614;border:1px solid rgba(255,255,255,.1);border-radius:8px;color:#e6ece8;padding:10px 12px;font-size:13px;outline:none" onchange="{{ updateNewActionKind }}"><option value="action">Para fazer</option><option value="reminder">Lembrete para rever</option></select>
+        </div>
+        <div>
+          <label style="font-size:11.5px;color:#5f6b65;display:block;margin-bottom:4px">{{ newActionDateLabel }}</label>
+          <input id="actionDue" type="date" style="width:100%;box-sizing:border-box;background:#101614;border:1px solid rgba(255,255,255,.1);border-radius:8px;color:#e6ece8;padding:10px 12px;font-size:13px;outline:none;color-scheme:dark" value="{{ newActionDueDate }}" onchange="{{ updateNewActionDueDate }}">
         </div>
         <button style="background:#27e08a;color:#04130c;border:0;border-radius:8px;padding:10px;font:600 13px 'IBM Plex Sans',sans-serif;cursor:pointer" onclick="{{ submitNewAction }}">Criar Ação</button>
       </div>
@@ -1147,7 +1240,16 @@ const EVEN_BRAIN_I18N = [
   ["Criar Nota Rápida", "Create Quick Note", "Créer une note rapide"], ["Salvar", "Save", "Enregistrer"],
   ["Agenda Diária", "Daily Calendar", "Agenda quotidien"], ["Nova Ação", "New Action", "Nouvelle action"],
   ["Título da Ação", "Action Title", "Titre de l’action"], ["Projeto", "Project", "Projet"], ["Prioridade", "Priority", "Priorité"],
-  ["Criar Ação", "Create Action", "Créer l’action"], ["Lista de Ações Recentes", "Recent Actions", "Actions récentes"],
+  ["Criar Ação", "Create Action", "Créer l’action"],
+  ["Sugestões para você", "Suggested for you", "Suggestions pour vous"],
+  ["Vieram das suas conversas e reuniões. Nada vira tarefa sem você aceitar.", "They come from your chats and meetings. Nothing becomes a task unless you accept.", "Elles viennent de vos conversations et réunions. Rien ne devient une tâche sans votre accord."],
+  ["Nenhuma sugestão por agora.", "No suggestions right now.", "Aucune suggestion pour l’instant."],
+  ["Data sugerida", "Suggested date", "Date suggérée"], ["Data prevista (sugerida)", "Date (suggested)", "Date prévue (suggérée)"], ["Sem data", "No date", "Sans date"],
+  ["Aceitar", "Accept", "Accepter"], ["Já fiz", "Already done", "Déjà fait"], ["Ignorar", "Ignore", "Ignorer"], ["Desfazer", "Undo", "Annuler"],
+  ["Para fazer ou rever hoje", "To do or review today", "À faire ou à revoir aujourd’hui"], ["Amanhã", "Tomorrow", "Demain"], ["Feita", "Done", "Fait"],
+  ["Fechadas sozinhas nos últimos 7 dias", "Closed by themselves in the last 7 days", "Fermées d’elles-mêmes ces 7 derniers jours"],
+  ["Porque você disse numa conversa que já fez.", "Because you said in a chat that you did it.", "Parce que vous avez dit dans une conversation que c’était fait."],
+  ["Tipo", "Type", "Type"], ["Data prevista", "Date", "Date prévue"], ["Para fazer", "To do", "À faire"], ["Lembrete para rever", "Reminder to review", "Rappel à revoir"], ["Lista de Ações Recentes", "Recent Actions", "Actions récentes"],
   ["Média", "Medium", "Moyenne"], ["Alta", "High", "Haute"], ["Baixa", "Low", "Basse"],
   ["Concluir", "Complete", "Terminer"], ["Cancelar", "Cancel", "Annuler"], ["Fonte", "Source", "Source"],
   ["Escala", "Scale", "Échelle"], ["Página / subestado", "Page / substate", "Page / sous-état"],
@@ -1189,7 +1291,7 @@ const PAGE_INTROS = {
     configure: ["Chaves de transcrição (Soniox/Deepgram) em Sistema → Segredos. Idioma e modo (conversa/entrevista) na própria tela. No Teams, use o microfone do computador ou da câmera para o fone Bluetooth não mudar de modo. Se algo falhar, abra 🧭 Pipeline.", "Transcription keys (Soniox/Deepgram) in System → Secrets. Language and mode (conversation/interview) on this screen. In Teams, use the computer or camera microphone so a Bluetooth headset does not switch mode. If something fails, open 🧭 Pipeline.", "Clés de transcription (Soniox/Deepgram) dans Système → Secrets. Langue et mode (conversation/entretien) sur cet écran. Dans Teams, utilisez le micro de l’ordinateur ou de la caméra pour que le casque Bluetooth ne change pas de mode. En cas de problème, ouvrez 🧭 Pipeline."],
   },
   'Ações': {
-    purpose: ["Suas tarefas: criadas à mão ou a partir das reuniões, com prioridade P1–P4 e sincronização com o Todoist.", "Your tasks: created by hand or from meetings, with P1–P4 priority and Todoist sync.", "Vos tâches : créées à la main ou depuis les réunions, priorité P1–P4 et synchronisation Todoist."],
+    purpose: ["Suas tarefas. As conversas e as reuniões só sugerem: você aceita, ignora ou marca como feita. Se disser numa conversa que já fez, ela fecha sozinha.", "Your tasks. Chats and meetings only suggest: you accept, ignore or mark as done. Say in a chat that you did it and it closes by itself.", "Vos tâches. Les conversations et réunions ne font que suggérer : vous acceptez, ignorez ou marquez comme fait. Dites dans une conversation que c’est fait et elle se ferme seule."],
     configure: ["Chave do Todoist em Sistema → Segredos. A lista de projetos fica no vault, em 99_Config/actions.yaml.", "Todoist key in System → Secrets. The project list lives in the vault, in 99_Config/actions.yaml.", "Clé Todoist dans Système → Secrets. La liste des projets est dans le vault, 99_Config/actions.yaml."],
   },
   'Agenda': {
@@ -1329,8 +1431,8 @@ const TOUR_MISSIONS = [
   {
     id: 'actions', tab: 'Ações', icon: '✅',
     title: ['Domine suas ações', 'Own your actions', 'Maîtrisez vos actions'],
-    why: ['Toda ação dita numa reunião cai aqui. As suas ficam com você; as dos outros ficam como “aguardando”, para você cobrar.', 'Every action said in a meeting lands here. Yours stay with you; other people\'s stay as “waiting”, so you can chase them.', 'Chaque action dite en réunion arrive ici. Les vôtres restent à vous ; celles des autres restent « en attente », pour les relancer.'],
-    todo: [['Marque uma ação como feita, ou ignore uma que não faz sentido.', 'Mark an action done, or ignore one that makes no sense.', 'Marquez une action comme faite, ou ignorez-en une qui n’a pas de sens.']],
+    why: ['O que você ficou de fazer numa conversa ou reunião aparece aqui como sugestão. Só vira tarefa se você aceitar; o que os outros ficaram de fazer fica na nota da reunião.', 'What you took on in a chat or meeting shows up here as a suggestion. It becomes a task only if you accept; what others took on stays in the meeting note.', 'Ce que vous avez pris en charge apparaît ici comme suggestion. Cela ne devient une tâche que si vous acceptez ; ce que les autres ont pris reste dans la note de réunion.'],
+    todo: [['Aceite uma sugestão, ou crie um lembrete com data.', 'Accept a suggestion, or create a reminder with a date.', 'Acceptez une suggestion, ou créez un rappel daté.']],
     later: ['Ações', 'Actions', 'Actions'],
     check: (ctx) => ctx.actions > 0,
   },
@@ -1497,6 +1599,7 @@ class Component extends DCLogic {
     tourOpen: !readTour().dismissed,
     tourDraft: {},
     tourNotice: null,
+    tourKeyResults: {},
     tourBusy: false,
     pageIntroHidden: readHiddenIntros(),
     selectedCalendarEventId: "",
@@ -1525,6 +1628,8 @@ class Component extends DCLogic {
     todayLabel: "",
     upcoming: [],
     agendaDays: [],
+    calendarTimezone: "",
+    timezoneBusy: false,
     diagItems: [],
     transcriptText: "Aguardando gravação...",
     translationText: "Tradução desativada. Ative no botão acima.",
@@ -1543,7 +1648,10 @@ class Component extends DCLogic {
     newActionTitle: "",
     newActionProject: "Pessoal",
     newActionPriority: "P3",
-    newActionDueDate: "",
+    newActionDueDate: null,
+    newActionKind: "action",
+    suggestionBoard: null,
+    suggestionDates: {},
     actionFilter: "open",
     actionProjectFilter: "",
     actionProjects: [],
@@ -1847,7 +1955,85 @@ class Component extends DCLogic {
     return (this.state.meetingAgendaOptions || []).find((item) => item.id === this.state.selectedCalendarEventId)?.event || null;
   }
 
+  async loadSuggestions() {
+    try {
+      const board = await fetch("/v1/suggestions", { cache: 'no-store' }).then(r => r.json());
+      if (board.ok) this.setState({ suggestionBoard: board });
+    } catch { /* the list already shown stays */ }
+  }
+
+  async decideSuggestion(id, decision, message) {
+    // Always the date on screen, proposed or picked.
+    const date = this.state.suggestionDates[id] ?? this.state.suggestionBoard?.suggestions.find(s => s.id === id)?.date;
+    try {
+      const res = await fetch(`/v1/suggestions/${encodeURIComponent(id)}/${decision}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(decision === 'accept' && date !== undefined ? { date } : {}),
+      });
+      const data = await res.json();
+      if (!res.ok || data.ok === false) throw new Error(this.apiError(data));
+      this.showToast(message);
+      await this.loadSuggestions();
+      this.refreshAll();
+    } catch (error) { this.showToast(`Não foi possível guardar: ${error.message}`); }
+  }
+
+  // The agenda is on the clock of the zone in the settings. When this computer is
+  // on another one (a trip, or a fresh install somewhere else), say so and offer
+  // the change instead of letting every hour look wrong.
+  timezoneNotice() {
+    const agenda = this.state.calendarTimezone;
+    const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (!agenda || !here || agenda === here) return null;
+    const now = new Date();
+    const clock = (timeZone) => now.toLocaleString("en-GB", { timeZone });
+    if (clock(agenda) === clock(here)) return null;
+    const pair = `${agenda}>${here}`;
+    if (this.state.timezoneDismissed === pair) return null;
+    try { if (localStorage.getItem("even-brain:timezone-ok") === pair) return null; } catch { /* private window */ }
+    const city = (zone) => zone.split("/").pop().replaceAll("_", " ");
+    const i = PAGE_INTRO_LANG[this.state.uiLanguage] ?? 1;
+    return {
+      text: [
+        `Os horários da agenda estão no fuso de ${city(agenda)}. Este computador está no de ${city(here)}.`,
+        `Calendar times are in the ${city(agenda)} time zone. This computer is on ${city(here)} time.`,
+        `Les horaires de l’agenda sont au fuseau de ${city(agenda)}. Cet ordinateur est à celui de ${city(here)}.`,
+      ][i],
+      useLabel: [`Usar o de ${city(here)}`, `Use ${city(here)}`, `Utiliser ${city(here)}`][i],
+      keepLabel: [`Manter ${city(agenda)}`, `Keep ${city(agenda)}`, `Garder ${city(agenda)}`][i],
+      use: async () => {
+        this.setState({ timezoneBusy: true });
+        try {
+          const response = await fetch("/v1/config/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ patch: { profile: { timezone: here } } }) });
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok || data.ok === false) throw new Error(data.error || `HTTP ${response.status}`);
+          await this.refreshAll();
+        } catch (error) { this.showToast(error.message); }
+        this.setState({ timezoneBusy: false });
+      },
+      keep: () => {
+        try { localStorage.setItem("even-brain:timezone-ok", pair); } catch { /* private window */ }
+        this.setState({ timezoneDismissed: pair });
+      },
+    };
+  }
+
+  async postponeAction(id, from) {
+    return this.setActionDate(id, new Date(Date.parse(`${from}T12:00:00Z`) + 86400000).toISOString().slice(0, 10));
+  }
+
+  async setActionDate(id, next) {
+    try {
+      const res = await fetch(`/v1/actions/${encodeURIComponent(id)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dueDate: next }) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      this.showToast("Passou para amanhã");
+      await this.loadSuggestions();
+    } catch (error) { this.showToast(`Não foi possível guardar: ${error.message}`); }
+  }
+
   async refreshAll() {
+    this.loadSuggestions();
     try {
       const [brainRes, actionRes, calendarRes, meetingRes, quickRes, notebookRes, sessionsRes, uiSettingsRes, modesRes, businessRes, qaCurrentRes, qaRecentRes, qaStatusRes, todoistCacheRes, systemConfigRes, systemDoctorRes, captureAlertsRes] = await Promise.all([
         fetch("/v1/brain/status", { cache: 'no-store' }).then(r => r.json()).catch(() => ({})),
@@ -1914,7 +2100,7 @@ class Component extends DCLogic {
 
       // format calendar list
       const pad = (n) => String(n).padStart(2, '0');
-      const calendarTimezone = calendarData.timezone || "Europe/Paris";
+      const calendarTimezone = calendarData.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
       const dateParts = (date, timeZone = calendarTimezone) => {
         const parts = new Intl.DateTimeFormat("en-CA", {
           timeZone,
@@ -2086,6 +2272,7 @@ class Component extends DCLogic {
         todayLabel,
         upcoming: upcomingMeetings,
         agendaDays,
+        calendarTimezone,
         recording: meetingStatus.recording,
         meetingStartedAt: meetingStatus.startedAt || null,
         meetingTitle: meetingStatus.meetingTitle || this.state.meetingTitle,
@@ -2830,7 +3017,7 @@ class Component extends DCLogic {
   }
 
   async submitNewAction() {
-    const { newActionTitle, newActionProject, newActionPriority, newActionDueDate } = this.state;
+    const { newActionTitle, newActionProject, newActionPriority, newActionKind } = this.state;
     if (!newActionTitle.trim()) return;
     try {
       this.showToast("Criando ação...");
@@ -2841,12 +3028,14 @@ class Component extends DCLogic {
           title: newActionTitle,
           project: newActionProject,
           priority: newActionPriority,
-          dueDate: newActionDueDate,
+          // The form's own field: it shows the proposed date until one is picked.
+          dueDate: this.state.newActionDueDate ?? (document.getElementById("actionDue")?.value || ""),
+          tags: newActionKind === 'reminder' ? ['lembrete'] : [],
         })
       });
       const data = await res.json();
       if (data.action || data.ok) {
-        this.setState({ newActionTitle: "", newActionDueDate: "" });
+        this.setState({ newActionTitle: "", newActionDueDate: null });
         this.refreshAll();
       } else {
         alert("Erro ao criar ação: " + (data.error || "erro"));
@@ -3257,6 +3446,19 @@ class Component extends DCLogic {
     this.setState({ tourNotice: { text, ok }, tourBusy: false });
   }
 
+  // Asks the service itself whether the key works; the answer stays under the field.
+  async tourTestKey(id, value = '', saved = false) {
+    const guides = window.EBSecretGuides;
+    const lang = this.state.uiLanguage;
+    const show = (result) => this.setState({ tourKeyResults: { ...this.state.tourKeyResults, [id]: result } });
+    if (!guides) return;
+    show({ kind: 'busy', text: `${saved ? `${guides.keyText('saved', lang)} ` : ''}${guides.keyText('testing', lang)}` });
+    const tested = await fetch(`/v1/config/test/${encodeURIComponent(id)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ online: true, ...(value ? { value } : {}) }),
+    }).then(r => r.json()).catch(() => ({ state: 'unknown' }));
+    show(guides.keyResult({ id, ...tested }, lang, { saved }));
+  }
+
   // Saves a mission's fields: settings in one patch, each pasted key in the
   // SecretStore (plus the patch that turns its integration on), then the Notion
   // page. Typed values leave the browser's memory once saved.
@@ -3299,6 +3501,7 @@ class Component extends DCLogic {
       this.setState({ tourDraft: cleared });
       this.tourNotice(`${TOUR_LABELS.saved[i]}${extra}`);
       this.refreshAll();
+      for (const secret of secrets) await this.tourTestKey(secret.id, '', true);
     } catch (error) {
       this.tourNotice(error.message, false);
     }
@@ -3401,6 +3604,11 @@ class Component extends DCLogic {
       return {
         label: field.label[i],
         status: field.secretId && ctx.secretSet(field.secretId) ? L('configured') : '',
+        canTest: !!field.secretId && (ctx.secretSet(field.secretId) || !!String(draft[key] || '').trim()),
+        testLabel: window.EBSecretGuides?.keyText('test', this.state.uiLanguage) || 'Test',
+        test: (event) => { event.preventDefault(); this.tourTestKey(field.secretId, String(draft[key] || '').trim()); },
+        result: this.state.tourKeyResults[field.secretId]?.text || '',
+        resultStyle: `font-size:11.5px;color:${{ ok: '#27e08a', bad: '#e05a4e', warn: '#e0a827' }[this.state.tourKeyResults[field.secretId]?.kind] || '#a3b2aa'};overflow-wrap:anywhere`,
         link: field.link || '',
         hasLink: !!field.link,
         linkLabel: L('getKey'),
@@ -3526,9 +3734,43 @@ class Component extends DCLogic {
     const tabNames = meetingsOnly
       ? ['Reuniões', 'Sistema']
       : ['Cockpit',...(businessEnabled ? ['Business'] : []),'Reuniões','Ações','Agenda','Pesquisa',...(captureEnabled ? ['Conversas'] : []),...(workoutEnabled ? ['Treino'] : []),...(healthEnabled ? ['Saúde'] : []),...(glassesEnabled ? ['G2 Simulator'] : []),'Sistema'];
+    const timezoneNotice = ['Resumo', 'Agenda', 'Cockpit'].includes(tab) ? this.timezoneNotice() : null;
+    const board = this.state.suggestionBoard || { suggestions: [], actions: [], autoClosed: [], date: '' };
+    const shortDay = (day) => day ? day.split('-').reverse().slice(0, 2).join('/') : '';
+    const suggestionItems = board.suggestions.map(s => ({
+      title: s.title,
+      sub: [s.kind === 'reminder' ? 'Lembrete' : '', s.description, s.sourceTitle ? `${s.source === 'meeting' ? 'Reunião' : 'Conversa'}: ${s.sourceTitle}` : ''].filter(Boolean).join(' · '),
+      evidence: s.evidence ? `“${s.evidence}”` : '',
+      date: this.state.suggestionDates[s.id] ?? s.date,
+      dateHint: s.dateProposed && this.state.suggestionDates[s.id] === undefined ? 'Data sugerida' : '',
+      setDate: (e) => this.setState({ suggestionDates: { ...this.state.suggestionDates, [s.id]: e.target.value } }),
+      accept: () => this.decideSuggestion(s.id, 'accept', 'Aceita: está na sua lista'),
+      done: () => this.decideSuggestion(s.id, 'done', 'Marcada como feita'),
+      ignore: () => this.decideSuggestion(s.id, 'ignore', 'Ignorada: não volta a aparecer'),
+    }));
+    // Undated ones sit here too, with a date to accept in one click: without one
+    // they would never come back to remind anybody.
+    const dueItems = [
+      ...board.actions.filter(a => a.when === 'overdue' || a.when === 'today').slice(0, 8),
+      ...board.actions.filter(a => a.proposedDate).slice(0, 5),
+    ].map(a => ({
+      title: a.title,
+      sub: [a.proposedDate ? 'Sem data' : a.when === 'overdue' ? `Atrasada desde ${shortDay(a.date)}` : 'Hoje', a.kind === 'reminder' ? 'Lembrete' : a.priority, a.project].filter(Boolean).join(' · '),
+      complete: async () => { await this.completeAction(a); this.loadSuggestions(); },
+      moveLabel: a.proposedDate ? `Marcar ${shortDay(a.proposedDate)}` : 'Amanhã',
+      move: () => a.proposedDate ? this.setActionDate(a.id, a.proposedDate) : this.postponeAction(a.id, board.date),
+    }));
+    const formPriority = { high: 'P1', medium: 'P3', low: 'P4' }[this.state.newActionPriority] || this.state.newActionPriority;
+    // null = not touched yet: show the proposed date. "" = the user cleared it.
+    const newActionDate = this.state.newActionDueDate ?? board.proposedDates?.[formPriority] ?? '';
+    const autoClosedItems = board.autoClosed.slice(0, 10).map(c => ({
+      title: c.title,
+      sub: `${shortDay(String(c.at).slice(0, 10))} · “${c.evidence}”`,
+      undo: () => this.decideSuggestion(c.id, 'undo', 'Voltou para a lista'),
+    }));
     const tabs = tabNames.map(name => ({
       // 'Cockpit' stays the internal id; people see "Resumo" (translated below).
-      label: name === 'Cockpit' ? 'Resumo' : (name === 'Conversas' && this.state.captureAlertCount ? `Conversas ⚠ ${this.state.captureAlertCount}` : name),
+      label: name === 'Ações' && suggestionItems.length ? `Ações 💡 ${suggestionItems.length}` : name === 'Cockpit' ? 'Resumo' : (name === 'Conversas' && this.state.captureAlertCount ? `Conversas ⚠ ${this.state.captureAlertCount}` : name),
       // Treino opens the dedicated workout app with the user's own profiles
       // in its own tab — it is a standalone module, not a cockpit template.
       go: () => this.setState({ tab: name }),
@@ -3616,6 +3858,13 @@ class Component extends DCLogic {
       showReunioes: tab === 'Reuniões',
       showAcoes: tab === 'Ações',
       showAgenda: tab === 'Agenda',
+      showTimezoneNotice: !!timezoneNotice,
+      timezoneText: timezoneNotice?.text || '',
+      timezoneUse: timezoneNotice?.use,
+      timezoneUseLabel: timezoneNotice?.useLabel || '',
+      timezoneKeep: timezoneNotice?.keep,
+      timezoneKeepLabel: timezoneNotice?.keepLabel || '',
+      timezoneBusy: this.state.timezoneBusy,
       showPesquisa: tab === 'Pesquisa',
       showConversas: captureEnabled && tab === 'Conversas',
       showTreino: workoutEnabled && tab === 'Treino',
@@ -3868,6 +4117,18 @@ class Component extends DCLogic {
       todoistActions,
       todoistLiveTasks,
       todoistLiveUpdatedAt,
+      suggestionItems,
+      suggestionCount: String(suggestionItems.length),
+      hasSuggestions: suggestionItems.length > 0,
+      noSuggestions: suggestionItems.length === 0,
+      suggestionBanner: suggestionItems.length === 1 ? '1 sugestão saiu das suas conversas. Ver' : `${suggestionItems.length} sugestões saíram das suas conversas. Ver`,
+      openSuggestions: () => this.setState({ tab: 'Ações' }),
+      dueItems,
+      hasDueItems: dueItems.length > 0,
+      autoClosedItems,
+      hasAutoClosed: autoClosedItems.length > 0,
+      newActionKind: this.state.newActionKind,
+      updateNewActionKind: (e) => this.setState({ newActionKind: e.target.value }),
       actionFilter,
       actionProjectFilter,
       actionProjects,
@@ -3875,7 +4136,8 @@ class Component extends DCLogic {
       // Bind forms and list events as proper functions (no strings for react)
       newActionTitle,
       newActionProject,
-      newActionDueDate,
+      newActionDueDate: newActionDate,
+      newActionDateLabel: this.state.newActionDueDate === null && newActionDate ? "Data prevista (sugerida)" : "Data prevista",
       newActionPriority: this.state.newActionPriority,
       updateNewActionTitle: (e) => this.setState({ newActionTitle: e.target.value }),
       updateNewActionProject: (e) => this.setState({ newActionProject: e.target.value }),

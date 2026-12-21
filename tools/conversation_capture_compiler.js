@@ -112,8 +112,12 @@ function compileCapture({ payload, topic, sourceNoteRel, config, now }) {
   for (const m of userMessages) {
     for (const s of sentences(m.text)) {
       if (HEDGE_RE.test(s)) continue;
-      if (ACTION_RE.test(s)) push("create_action", s, { confidence: 0.6, reason: "user action phrasing" });
-      else if (DECISION_RE.test(s)) push("create_decision", s, { confidence: 0.6, reason: "user decision phrasing" });
+      // Off by default since 2026-12-19: a keyword match ("preciso", "resolver")
+      // filled the action list with sentences nobody meant as tasks. What to do
+      // next is now proposed by suggestion_engine.js and decided by the user.
+      if (ACTION_RE.test(s)) {
+        if (compilerCfg.extract_actions === true) push("create_action", s, { confidence: 0.6, reason: "user action phrasing" });
+      } else if (DECISION_RE.test(s)) push("create_decision", s, { confidence: 0.6, reason: "user decision phrasing" });
     }
   }
 

@@ -1,7 +1,9 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { createNoteCache } = require("./note_cache");
 const crypto = require("crypto");
+const { wallClock } = require("./user_timezone");
 
 // Generic on purpose. These seed `99_Config/actions.yaml` on the first run of a
 // NEW vault only; an existing vault keeps the list it already wrote. They used
@@ -298,11 +300,11 @@ function normalizeDueDate(value) {
   const raw = String(value || "").trim();
   if (!raw) return "";
   const lower = raw.toLowerCase();
-  const today = new Date();
-  if (lower === "today" || lower === "hoje") return today.toISOString().slice(0, 10);
+  // The user's day, not UTC's: in Brazil "hoje" at 21:30 is already tomorrow in UTC.
+  const today = wallClock(Date.now()).date;
+  if (lower === "today" || lower === "hoje") return today;
   if (lower === "tomorrow" || lower === "amanha" || lower === "amanhã") {
-    const d = new Date(today.getTime() + 86400000);
-    return d.toISOString().slice(0, 10);
+    return new Date(Date.parse(`${today}T12:00:00Z`) + 86400000).toISOString().slice(0, 10);
   }
   const dateOnly = raw.match(/^(\d{4}-\d{2}-\d{2})$/);
   if (dateOnly) return dateOnly[1];
@@ -629,10 +631,31 @@ function summarizeActions(actions, now = new Date()) {
   };
 }
 
+// A closed note reopened by hand shows up within minutes; open ones, and any
+// change made by this process, at once.
+const parsedActions = createNoteCache({
+  parse: (text, config) => {
+    const { metadata, body } = parseFrontmatter(text);
+    return { metadata: normalizeActionMetadata(metadata, config), body };
+  },
+  alwaysCheck: (action) => !["done", "ignored"].includes(action.metadata.status),
+});
+
 function listActions(options = {}) {
   const root = options.root || vaultPath();
-  const fileActions = walkActions(root)
-    .map((file) => readActionFile(file, { root }))
+  const files = walkActions(root);
+  const config = readActionConfig({ root });
+  // The day is part of the key because "due: tomorrow" is read relative to it.
+  const configKey = `${new Date().toDateString()}|${JSON.stringify(config)}`;
+  const present = new Set(files);
+  const folder = actionsDir(root) + path.sep;
+  for (const file of parsedActions.files()) if (file.startsWith(folder) && !present.has(file)) parsedActions.forget(file);
+  const fileActions = files
+    .map((file) => {
+      const { metadata, body } = parsedActions.get(file, configKey, config);
+      // A copy, so a caller changing what it got cannot change the next answer.
+      return { file, metadata: structuredClone(metadata), body };
+    })
     .filter((action) => (action.metadata.type === "action" || action.file.includes(`${path.sep}80_Acoes${path.sep}`))
       && path.basename(action.file).toLowerCase() !== "readme.md"
       && String(action.metadata.title || "").trim());
@@ -674,6 +697,7 @@ function updateAction(file, patch, options = {}) {
     ? String(patch.description || "").trim()
     : current.body;
   fs.writeFileSync(absolute, serializeAction(metadata, body), "utf8");
+  parsedActions.forget(path.normalize(absolute));
   return { file: absolute, relativePath: path.relative(root, absolute).replace(/\\/g, "/"), metadata, body };
 }
 

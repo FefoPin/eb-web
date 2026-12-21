@@ -41,7 +41,7 @@ const DEFAULT_MOBILE_MEETING_WS_URL =
   'wss://even-brain-mobile-meetings.example.workers.dev/v1/mobile-meeting/stream'
 const DEFAULT_VM_RELAY_HTTP_URL =
   ((import.meta as any).env?.VITE_VM_RELAY_HTTP_URL || 'https://YOUR-VM-RELAY.example.workers.dev/api').replace(/\/$/, '')
-const APP_VERSION = '0.12.25'
+const APP_VERSION = '0.12.26'
 const SEARCH_SOURCE_ORDER = [
   '1. Dados diretos: pessoas, treinos e calendario',
   '2. Reuniao atual ou recente',
@@ -874,6 +874,7 @@ let g2WorkoutCode = ''
 let g2ExerciseId = ''
 let g2ServiceId = ''
 let g2ReaderItemId = ''
+let g2TodoId = ''
 let g2ReaderKind: ReaderKind = 'document'
 // Reader: documents and PC conversations for the G2. Declared before anything
 // can render, because localG2Context() reads it on the very first frame.
@@ -1565,6 +1566,18 @@ function healthAlertMarkup() {
     + `</button>`
 }
 
+function todoMarkup() {
+  const board = mobileToday?.board
+  if (!board) return ''
+  const day = (item: any) => !item.date ? '' : item.date < board.date ? 'Late' : item.date === board.date ? 'Today' : String(item.date).split('-').reverse().slice(0, 2).join('/')
+  const row = (item: any, buttons: string[][]) => `<div class="product-row" style="display:block"><span class="product-row-title">${escapeHtml(item.title)}</span><span class="product-row-sub">${escapeHtml([day(item), item.kind === 'reminder' ? 'Reminder' : '', item.description].filter(Boolean).join(' · ').slice(0, 180))}</span><div class="product-actions" style="margin-top:8px">${buttons.map(([decision, label]) => `<button data-todo="${escapeHtml(item.id)}" data-todo-decision="${decision}" type="button">${label}</button>`).join('')}</div></div>`
+  const due = (board.actions || []).filter((item: any) => ['overdue', 'today'].includes(item.when)).slice(0, 6)
+  const suggestions = (board.suggestions || []).slice(0, 6)
+  if (!due.length && !suggestions.length) return ''
+  return (due.length ? `<div class="product-section"><div class="product-section-label">To do today</div>${due.map((item: any) => row(item, [['complete', 'Done'], ['tomorrow', 'Tomorrow']])).join('')}</div>` : '')
+    + (suggestions.length ? `<div class="product-section"><div class="product-section-label">Suggested from your conversations</div>${suggestions.map((item: any) => row(item, [['accept', 'Accept'], ['done', 'Already done'], ['ignore', 'Ignore']])).join('')}</div>` : '')
+}
+
 function renderMobileCockpit() {
   const host = document.getElementById('mobileCockpit')
   if (!host) return
@@ -1598,7 +1611,7 @@ function renderMobileCockpit() {
     const topic = topics[mobileSummaryTopicIndex] || {}
     host.innerHTML = `${mobileHeader(project.project || project.name || 'Summary', topic.title || topic.name || 'Topic')}${summaryTopicMarkup(topic)}<div class="product-actions"><button data-mobile-summary-project-back type="button">Back to topics</button></div>`
   } else {
-    host.innerHTML = `${mobileHeader('Even Brain', 'Overview', mobileFreshness('today'))}${rec}${alertBanner}<div class="hero-block"><div class="product-section-label">Next meeting · ${escapeHtml(next ? mobileMeetingDayLabel(next) : 'Upcoming')}</div>${next ? `<div class="hero-time">${escapeHtml(meetingStartLabel(next))}</div><div class="hero-title">${escapeHtml(next.title || 'Untitled meeting')}</div><div class="hero-meta">${escapeHtml([meetingRelativeLabel(next), next.durationLabel || next.duration_label, meetingParticipantCount(next)].filter(Boolean).join(' · '))}</div><button class="product-link" data-mobile-cockpit="meetings" type="button">View ${escapeHtml(mobileMeetingDayLabel(next).toLowerCase())}’s meetings →</button>` : '<div class="hero-title">No upcoming meetings</div>'}</div><div class="product-section"><div class="product-section-label">Today</div>${summaryStatusMarkup()}<button class="product-row" data-mobile-cockpit="daily" type="button"><span class="product-row-main"><span class="product-row-title">Daily summary</span><span class="product-row-sub">${Number(day?.total || 0)} conversations</span><span class="summary-chips">${summaryChips(day)}</span></span><span class="product-row-value">›</span></button></div><div class="product-section"><div class="product-section-label">This week</div>${summaryStatusMarkup()}<button class="product-row" data-mobile-cockpit="weekly" type="button"><span class="product-row-main"><span class="product-row-title">Weekly summary</span><span class="product-row-sub">${Number(week?.total || 0)} conversations</span><span class="summary-chips">${summaryChips(week)}</span></span><span class="product-row-value">›</span></button></div><div class="product-actions"><button data-goto="mobile-meetings" type="button">Open Mobile Meetings</button></div>`
+    host.innerHTML = `${mobileHeader('Even Brain', 'Overview', mobileFreshness('today'))}${rec}${alertBanner}<div class="hero-block"><div class="product-section-label">Next meeting · ${escapeHtml(next ? mobileMeetingDayLabel(next) : 'Upcoming')}</div>${next ? `<div class="hero-time">${escapeHtml(meetingStartLabel(next))}</div><div class="hero-title">${escapeHtml(next.title || 'Untitled meeting')}</div><div class="hero-meta">${escapeHtml([meetingRelativeLabel(next), next.durationLabel || next.duration_label, meetingParticipantCount(next)].filter(Boolean).join(' · '))}</div><button class="product-link" data-mobile-cockpit="meetings" type="button">View ${escapeHtml(mobileMeetingDayLabel(next).toLowerCase())}’s meetings →</button>` : '<div class="hero-title">No upcoming meetings</div>'}</div>${todoMarkup()}<div class="product-section"><div class="product-section-label">Today</div>${summaryStatusMarkup()}<button class="product-row" data-mobile-cockpit="daily" type="button"><span class="product-row-main"><span class="product-row-title">Daily summary</span><span class="product-row-sub">${Number(day?.total || 0)} conversations</span><span class="summary-chips">${summaryChips(day)}</span></span><span class="product-row-value">›</span></button></div><div class="product-section"><div class="product-section-label">This week</div>${summaryStatusMarkup()}<button class="product-row" data-mobile-cockpit="weekly" type="button"><span class="product-row-main"><span class="product-row-title">Weekly summary</span><span class="product-row-sub">${Number(week?.total || 0)} conversations</span><span class="summary-chips">${summaryChips(week)}</span></span><span class="product-row-value">›</span></button></div><div class="product-actions"><button data-goto="mobile-meetings" type="button">Open Mobile Meetings</button></div>`
   }
 }
 
@@ -2708,8 +2721,12 @@ document.getElementById('mobileMeetings')?.addEventListener('input', (event) => 
 })
 
 document.getElementById('mobileCockpit')?.addEventListener('click', (event) => {
-  const target = (event.target as HTMLElement).closest<HTMLElement>('[data-mobile-cockpit],[data-mobile-cockpit-back],[data-mobile-summary-project],[data-mobile-summary-topic],[data-mobile-summary-parent],[data-mobile-summary-project-back],[data-mobile-meeting],[data-mobile-meeting-action],#mobileCockpitAdvanced')
+  const target = (event.target as HTMLElement).closest<HTMLElement>('[data-mobile-cockpit],[data-mobile-cockpit-back],[data-mobile-summary-project],[data-mobile-summary-topic],[data-mobile-summary-parent],[data-mobile-summary-project-back],[data-mobile-meeting],[data-mobile-meeting-action],[data-todo],#mobileCockpitAdvanced')
   if (!target) return
+  if (target.dataset.todo) {
+    void decideTodo(target.dataset.todo, String(target.dataset.todoDecision || ''), 'phone')
+    return
+  }
   if (target.id === 'mobileCockpitAdvanced') {
     document.querySelector<HTMLElement>('[data-view="meeting"]')?.classList.toggle('show-legacy')
   } else if (target.dataset.mobileMeetingAction) {
@@ -3418,6 +3435,50 @@ async function executeWorkoutAction(action: string, workoutCode?: string) {
   }
 }
 
+async function refreshTodoBoard() {
+  try {
+    mobileToday = await api(`/v1/today?profile=${phoneProfileSelected}`)
+    writeCacheDomain(localStorage, phoneProfileSelected, mobileLanguage(), 'today', mobileToday)
+    renderMobileCockpit()
+    if (!mobileMeetingState?.active) renderOptimisticG2Page()
+  } catch { /* the board already on screen stays */ }
+}
+
+const TODO_DECISIONS: Record<string, string> = {
+  accept: 'Accepted', done: 'Marked as done', ignore: 'Ignored', complete: 'Done', tomorrow: 'Moved to tomorrow',
+}
+
+/** The one place that answers a suggestion or finishes an action, for the phone and the glasses. */
+async function decideTodo(id: string, decision: string, source: 'g2' | 'phone') {
+  if (!id || !TODO_DECISIONS[decision]) return
+  const board = mobileToday?.board
+  const post = (path: string, method = 'POST', body: any = {}) => api(path, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  const item = encodeURIComponent(id)
+  // It leaves the screen at once. If the PC cannot be reached, the refresh
+  // below (or the next one) brings it back, and the message says so.
+  if (board) {
+    const leaves = (entry: any) => entry?.id !== id
+    const suggestions = (board.suggestions || []).filter(leaves)
+    const actions = (board.actions || []).filter(leaves)
+    mobileToday = { ...mobileToday, board: { ...board, suggestions, actions, counts: { ...board.counts, suggestions: suggestions.length, due: actions.filter((entry: any) => ['overdue', 'today'].includes(entry.when)).length } } }
+  }
+  renderMobileCockpit()
+  if (source === 'g2') renderOptimisticG2Page()
+  try {
+    if (decision === 'complete') await post(`/v1/actions/${item}/complete`)
+    else if (decision === 'tomorrow') {
+      const base = String(board?.date || new Date().toISOString().slice(0, 10))
+      await post(`/v1/actions/${item}`, 'PATCH', { dueDate: new Date(Date.parse(`${base}T12:00:00Z`) + 86400000).toISOString().slice(0, 10) })
+    } else await post(`/v1/suggestions/${item}/${decision}`)
+    transientStatus.push(TODO_DECISIONS[decision], 'confirmation', 2500)
+  } catch {
+    transientStatus.push('Not saved · PC unreachable', 'confirmation', 4000)
+    setText('phoneStatus', 'Could not save that: the Even Brain PC did not answer.')
+    if (board) mobileToday = { ...mobileToday, board }
+  }
+  await refreshTodoBoard()
+}
+
 async function completeActionRemote(fileOrId: string, id = '') {
   setText('phoneStatus', `Concluindo tarefa...`)
   await api('/v1/actions/complete', {
@@ -3998,6 +4059,7 @@ function applySharedSimulatorFrame(simulator: any, reason = 'shared_core') {
   g2ExerciseId = String(page.exerciseId ?? g2ExerciseId)
   g2ServiceId = String(page.serviceId ?? g2ServiceId)
   g2ReaderItemId = String(page.readerItemId ?? g2ReaderItemId)
+  g2TodoId = String(page.todoId ?? g2TodoId)
   g2ReaderKind = page.readerKind === 'conversation' ? 'conversation' : (page.readerKind === 'document' ? 'document' : g2ReaderKind)
   g2Revision = Number(page.revision ?? g2Revision)
   workoutSubMenu = page.workoutSubMenu || workoutSubMenu
@@ -4035,6 +4097,7 @@ function localG2State() {
     exerciseId: g2ExerciseId,
     serviceId: g2ServiceId,
     readerItemId: g2ReaderItemId,
+    todoId: g2TodoId,
     readerKind: g2ReaderKind,
     revision: g2Revision,
     workoutProfileSelected,
@@ -5732,6 +5795,12 @@ async function applyG2Effect(effect: any): Promise<boolean> {
     if (readerAutoScroll) transientStatus.push(`Auto-scroll on · ${readerWpm} wpm`, 'confirmation', 2500)
     renderOptimisticG2Page()
     if (currentView === 'reader') renderMobileReader()
+  } else if (effect?.type === 'todo_refresh') {
+    effectHandled = true
+    void refreshTodoBoard()
+  } else if (effect?.type === 'todo_decide') {
+    effectHandled = true
+    void decideTodo(String(effect.id || ''), String(effect.decision || ''), 'g2')
   } else if (effect?.type === 'health_refresh') {
     effectHandled = true
     void healthStore.refresh()
