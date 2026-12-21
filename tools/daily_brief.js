@@ -31,7 +31,8 @@ const healthBrief = require("./health_brief");
 const MEETINGS_DIR = path.join("20_Trabalho", "Reunioes");
 const OUT_DIR = path.join("20_Trabalho", "Briefings");
 const PERSONAL_DIR = path.join("10_Pessoal", "Resumos_Semanais");
-const TIMEZONE = "Europe/Paris";
+// The user's own zone. "Paris" in the names below is historical.
+const TIMEZONE = require("./user_timezone").userTimezone();
 const WEEKDAYS = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
 const TICKET_RE = /\b([A-Z][A-Z0-9]{1,9})-(\d{1,6})\b/g;
 
@@ -127,6 +128,31 @@ function bulletsOf(lines) {
     .filter((text) => !/^nenhum(a)?\b/i.test(text));
 }
 
+/**
+ * What other people took on in a meeting: "- Title (Owner, due). TICKET" under
+ * "Aguardando outros". Since 2026-12-19 these live only in the note. Older
+ * notes link an action file there ("- [[80_Acoes/...") and are left to it.
+ */
+function waitingBullets(lines) {
+  const start = lines.findIndex((line) => /^\*\*Aguardando outros:\*\*/.test(line.trim()));
+  if (start < 0) return [];
+  return lines.slice(start + 1)
+    .map((line) => line.match(/^\s*-\s+(?!\[\[)(.+?)(?:\s+\(([^()]+)\))?\.(?:\s.*)?$/))
+    .filter((match) => match && !/^ninguem mais/i.test(match[1]))
+    .map((match) => ({ title: match[1].trim(), owner: String(match[2] || "").split(",")[0].trim() }));
+}
+
+/** The same items in the shape the builders use for an action that waits on someone. */
+function waitingFromNotes(notes) {
+  return (notes || []).flatMap((note) => (note.waiting || []).map((item) => ({
+    file: note.file,
+    metadata: {
+      id: "", title: item.title, owner: item.owner, status: "open", tags: ["meeting", "aguardando"],
+      source: "meeting", source_meeting: note.rel, created_at: `${note.date}T12:00:00Z`,
+    },
+  })));
+}
+
 function firstSentences(text, max = 2) {
   const clean = String(text || "").replace(/\s+/g, " ").trim();
   const sentences = clean.match(/[^.!?]+[.!?]+(?=\s|$)/g) || (clean ? [clean] : []);
@@ -163,6 +189,7 @@ function readMeetingNote(file, root, calendar = new Map()) {
     decisions: bulletsOf(subsection(body, "Decisoes")),
     risks: bulletsOf(subsection(body, "Riscos")),
     nextSteps: bulletsOf(subsection(body, "Next Steps")),
+    waiting: waitingBullets(subsection(body, "Acoes Extraidas")),
     processed: metadata.even_brain_processed === true || metadata.even_brain_processed === "true",
   };
 }
@@ -515,7 +542,7 @@ function recapForEvent(event, options = {}) {
     ...(options.calendarEvents ? { calendar: calendarIndex(options.calendarEvents) } : {}),
   });
   const actions = options.actions || listActions({ root, includeInlineTasks: false });
-  return meetingRecap({ event, date, notes, actions });
+  return meetingRecap({ event, date, notes, actions: [...actions, ...waitingFromNotes(notes)] });
 }
 
 function buildMorningBrief({ date, agenda = [], notes = [], actions = [], conversations = [], root, health = [] }) {
@@ -588,7 +615,7 @@ function buildStandupDraft({ date, notes = [], actions = [], conversations = [],
   const dayNotes = notes.filter((note) => note.date === date);
   const done = actions.filter((a) => String(a.metadata.status) === "done" && actionDate(a, "completed_at") === date && !isWaiting(a));
   const mine = actions.filter((a) => isOpen(a) && !isWaiting(a));
-  const createdToday = mine.filter((a) => actionDate(a, "created_at") === date && String(a.metadata.source) === "meeting");
+  const createdToday = mine.filter((a) => actionDate(a, "created_at") === date && ["meeting", "suggestion", "notion"].includes(String(a.metadata.source)));
   const dueNext = mine.filter((a) => dueDate(a) && dueDate(a) <= target && !createdToday.includes(a));
   const waitingToday = actions.filter((a) => isOpen(a) && isWaiting(a) && actionDate(a, "created_at") === date);
   const risks = dayNotes.flatMap((note) => note.risks.map((risk) => `${risk} _(${note.title})_`));
@@ -652,7 +679,7 @@ function buildWeeklyStatus({ date, notes = [], actions = [], conversations = [],
   const weekNotes = notes.filter((note) => note.date >= monday && note.date <= friday);
   const inWeek = (value) => value && value >= monday && value <= friday;
   const done = actions.filter((a) => String(a.metadata.status) === "done" && inWeek(actionDate(a, "completed_at")) && !isWaiting(a));
-  const openMine = actions.filter((a) => isOpen(a) && !isWaiting(a) && inWeek(actionDate(a, "created_at")) && String(a.metadata.source) === "meeting");
+  const openMine = actions.filter((a) => isOpen(a) && !isWaiting(a) && inWeek(actionDate(a, "created_at")) && ["meeting", "suggestion", "notion"].includes(String(a.metadata.source)));
   const waiting = actions.filter((a) => isOpen(a) && isWaiting(a) && inWeek(actionDate(a, "created_at")));
   const tickets = [...new Set(weekNotes.flatMap((note) => ticketsIn(`${note.summary} ${note.decisions.join(" ")}`)))];
 
@@ -886,10 +913,11 @@ function generate(kind, options = {}) {
   const date = options.date || defaultDate(kind, options.now || Date.now());
   const events = options.calendar || loadCalendar();
   const calendar = calendarIndex(events);
-  const actions = options.actions || listActions({ root, includeInlineTasks: false });
+  const ownActions = options.actions || listActions({ root, includeInlineTasks: false });
   const file = outputFile(root, kind, date);
   if (options.ifMissing && fs.existsSync(file)) return { kind, date, file, markdown: "", skipped: "exists" };
   const notes = options.notes || (kind === "personal" ? [] : listMeetingNotes(root, { from: addDays(date, kind === "morning" ? -120 : -10), to: date, calendar }));
+  const actions = [...ownActions, ...waitingFromNotes(notes)];
   // The conversations of the period each brief is about: since the last
   // workday (weekend included) for the morning, the day itself for the
   // standup, Monday to Friday for the weekly, the whole week for personal.
@@ -948,6 +976,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  waitingFromNotes,
   buildMorningBrief,
   buildPersonalWeekly,
   buildStandupDraft,

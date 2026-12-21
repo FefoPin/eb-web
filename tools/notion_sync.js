@@ -1,17 +1,22 @@
 "use strict";
 
 /**
- * Mirror the vault into the user's own Notion, so meetings and actions can be
- * followed from the phone.
+ * The user's own Notion as the place to plan the day (2026-12-19).
  *
- * The vault stays the source of truth (workflows/agente_analise_sistemas.md
- * §2.2): this is a one-way copy. Edits made in Notion are not read back; the
- * next run overwrites the properties it owns.
+ * Activities go BOTH ways: status, title, due date and priority changed in
+ * Notion are read back first, then the vault is written out. A row with status
+ * "Sugerida" is a suggestion: moving it to "Aberta" accepts it, "Ignorada"
+ * dismisses it. A row the user adds becomes an action. What the user writes in
+ * "O que fiz", in "Link" and inside an activity's page is theirs: it is never
+ * overwritten. Meetings stay a one-way copy of the vault.
  *
  * Layout under the page the user shares with the integration:
- *   Hoje      — a page rewritten on every run: today's agenda, urgent actions,
- *               the latest meetings. This is the page the phone shortcut opens.
- *   Ações     — database, one row per action file in 80_Acoes.
+ *   the page itself — live views: to do today, suggestions, by priority,
+ *               reminders, notes and ideas, calendar.
+ *   Hoje      — a page rewritten on every run: today's agenda with each
+ *               meeting's prep, the daily draft, what is due.
+ *   Atividades — database, one row per action or suggestion.
+ *   Notas e Ideias — database, the user's alone; nothing here reads or writes it.
  *   Reuniões  — database, one page per meeting note: summary, decisions and
  *               actions on top, the full transcript in a collapsed toggle.
  *
@@ -30,10 +35,12 @@ const os = require("os");
 const path = require("path");
 const https = require("https");
 const crypto = require("crypto");
-const { listActions, parseFrontmatter } = require("./actions_manager");
+const { createAction, listActions, parseFrontmatter, updateAction } = require("./actions_manager");
+const suggestions = require("./action_suggestions");
 
 const API_HOST = "api.notion.com";
 const NOTION_VERSION = "2022-06-28";
+const VIEWS_VERSION = "2026-12-01"; // views exist only in newer API versions
 const MIN_REQUEST_GAP_MS = 350; // Notion allows ~3 requests/s per integration
 const TEXT_LIMIT = 1900; // Notion's hard limit is 2000 characters per text object
 const APPEND_BATCH = 100; // and 100 blocks per append
@@ -44,7 +51,10 @@ const POSTPROCESS_END = "<!-- even-brain:postprocess:end -->";
 // Sections of a meeting note that are capture telemetry, not meeting content.
 const SKIPPED_SECTIONS = new Set(["diagnostico da captura"]);
 
-const STATUS_LABELS = { open: "Aberta", done: "Feita", ignored: "Ignorada" };
+const SCHEMA = 2;
+const STATUS_LABELS = { open: "Aberta", in_progress: "Em andamento", blocked: "Bloqueada", done: "Feita", ignored: "Ignorada" };
+const SUGGESTED = "Sugerida";
+const STATUS_IDS = Object.fromEntries(Object.entries(STATUS_LABELS).map(([id, label]) => [label, id]));
 
 function defaultStateFile() {
   return path.join(os.homedir(), ".openclaw", "notion-sync-state.json");
@@ -128,7 +138,7 @@ function createNotionClient(token, options = {}) {
   const sleep = options.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   let lastRequestAt = 0;
 
-  function rawRequest(method, apiPath, body) {
+  function rawRequest(method, apiPath, body, version) {
     return new Promise((resolve, reject) => {
       const payload = body ? JSON.stringify(body) : null;
       const req = https.request({
@@ -138,7 +148,7 @@ function createNotionClient(token, options = {}) {
         timeout: 30000,
         headers: {
           Authorization: `Bearer ${token}`,
-          "Notion-Version": NOTION_VERSION,
+          "Notion-Version": version || NOTION_VERSION,
           "Content-Type": "application/json",
           ...(payload ? { "Content-Length": Buffer.byteLength(payload) } : {}),
         },
@@ -164,13 +174,13 @@ function createNotionClient(token, options = {}) {
     });
   }
 
-  async function request(method, apiPath, body) {
+  async function request(method, apiPath, body, version) {
     for (let attempt = 1; ; attempt += 1) {
       const wait = lastRequestAt + MIN_REQUEST_GAP_MS - Date.now();
       if (wait > 0) await sleep(wait);
       lastRequestAt = Date.now();
       try {
-        return await (options.transport || rawRequest)(method, apiPath, body);
+        return await (options.transport || rawRequest)(method, apiPath, body, version);
       } catch (error) {
         const retryable = error.statusCode === 429 || error.statusCode >= 500 || !error.statusCode;
         if (!retryable || attempt >= 4) throw error;
@@ -363,23 +373,72 @@ function isWaiting(action) {
   return tags.some((tag) => String(tag).trim().toLowerCase() === "aguardando");
 }
 
-function actionProperties(action, meetingPageId) {
+/** Which day bucket a due date falls in. Kept by each run, so a view can filter on it. */
+function whenLabel(date, today = parisNow().date) {
+  if (!date) return "Sem data";
+  return date < today ? "Atrasada" : date === today ? "Hoje" : "Próxima";
+}
+
+function actionProperties(action, meetingPageId, today) {
   const m = action.metadata;
+  const due = dateValue(m.due_date || m.due);
   const props = {
     Name: { title: [{ type: "text", text: { content: String(m.title || "").slice(0, TEXT_LIMIT) } }] },
     Status: { select: { name: STATUS_LABELS[m.status] || STATUS_LABELS.open } },
     Prioridade: { select: selectName(m.priority) },
     Projeto: { select: selectName(m.project) },
     "Responsável": plainRich(/^(vazio|""|responsável não mencionado)$/i.test(String(m.owner || "").trim()) ? "" : m.owner),
-    Prazo: { date: dateValue(m.due_date || m.due) },
+    Prazo: { date: due },
+    Quando: { select: { name: whenLabel(String(due?.start || "").slice(0, 10), today) } },
     Origem: { select: selectName(m.source) },
-    Tipo: { select: { name: isWaiting(action) ? "Aguardando" : "Minha" } },
+    Tipo: { select: { name: isWaiting(action) ? "Aguardando" : suggestions.isReminder(action) ? "Lembrete" : "Ação" } },
+    "Porquê": plainRich(String(m.completed_evidence ? `Fechada porque disseste: "${m.completed_evidence}"` : m.description || "").slice(0, TEXT_LIMIT)),
     Ticket: plainRich(m.jira_key || ""),
     Criada: { date: dateValue(m.created_at) },
     ID: plainRich(m.id || path.basename(action.file || "", ".md")),
   };
   props["Reunião"] = { relation: meetingPageId ? [{ id: meetingPageId }] : [] };
   return props;
+}
+
+function suggestionProperties(item, meetingPageId, today) {
+  const label = item.status === "done" ? STATUS_LABELS.done : item.status === "suggested" ? SUGGESTED : STATUS_LABELS.ignored;
+  const why = [item.description, item.evidence ? `"${item.evidence}"` : "", item.source_title ? `(${item.source_title})` : "",
+    item.status === "done" && item.resolution ? `Fechada porque disseste: "${item.resolution}"` : ""].filter(Boolean).join(" ");
+  return {
+    Name: { title: [{ type: "text", text: { content: item.title.slice(0, TEXT_LIMIT) } }] },
+    Status: { select: { name: label } },
+    Prioridade: { select: selectName(item.priority) },
+    Projeto: { select: selectName(item.project) },
+    Prazo: { date: dateValue(item.date) },
+    Quando: { select: { name: whenLabel(item.date, today) } },
+    Origem: { select: selectName(item.source) },
+    Tipo: { select: { name: item.kind === "reminder" ? "Lembrete" : "Ação" } },
+    "Porquê": plainRich(why.slice(0, TEXT_LIMIT)),
+    Criada: { date: dateValue(item.created_at) },
+    ID: plainRich(item.id),
+    "Reunião": { relation: meetingPageId ? [{ id: meetingPageId }] : [] },
+  };
+}
+
+/** A new activity's page: its context, then room for the user. Written once. */
+function activityBody(description, link) {
+  return [
+    ...(description ? markdownToBlocks(description) : []),
+    textBlock("heading_3", "O que eu fiz"), textBlock("bulleted_list_item", ""),
+    textBlock("heading_3", "Links e notas"), textBlock("bulleted_list_item", link || ""),
+  ];
+}
+
+/** The fields the user may edit in Notion, as read from a row. */
+function editableFields(properties = {}) {
+  const text = (list) => (list || []).map((part) => part.plain_text ?? part.text?.content ?? "").join("").trim();
+  return {
+    title: text(properties.Name?.title),
+    status: properties.Status?.select?.name || "",
+    due: String(properties.Prazo?.date?.start || "").slice(0, 10),
+    priority: properties.Prioridade?.select?.name || "",
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -424,13 +483,11 @@ async function setup(client, parentInput, state, options = {}) {
   if (!state.actionsDb) {
     const db = await client.request("POST", "/databases", {
       parent,
-      title: [{ type: "text", text: { content: "Ações" } }],
+      title: [{ type: "text", text: { content: "Atividades" } }],
       icon: { type: "emoji", emoji: "✅" },
       properties: {
         Name: { title: {} },
-        Status: { select: { options: [
-          { name: "Aberta", color: "blue" }, { name: "Feita", color: "green" }, { name: "Ignorada", color: "gray" },
-        ] } },
+        Status: { select: { options: STATUS_OPTIONS } },
         Prioridade: { select: { options: [
           { name: "P1", color: "red" }, { name: "P2", color: "orange" }, { name: "P3", color: "default" }, { name: "P4", color: "gray" },
         ] } },
@@ -438,7 +495,8 @@ async function setup(client, parentInput, state, options = {}) {
         "Responsável": { rich_text: {} },
         Prazo: { date: {} },
         Origem: { select: {} },
-        Tipo: { select: { options: [{ name: "Minha", color: "purple" }, { name: "Aguardando", color: "yellow" }] } },
+        Tipo: { select: { options: [{ name: "Ação", color: "blue" }, { name: "Lembrete", color: "purple" }, { name: "Aguardando", color: "yellow" }] } },
+        ...NEW_PROPERTIES,
         Ticket: { rich_text: {} },
         Criada: { date: {} },
         ID: { rich_text: {} },
@@ -446,8 +504,10 @@ async function setup(client, parentInput, state, options = {}) {
       },
     });
     state.actionsDb = db.id;
+    state.schema = SCHEMA;
     save(state);
   }
+  await upgradeSchema(client, state, save);
   if (!state.todayPage) {
     const page = await client.request("POST", "/pages", {
       parent,
@@ -457,7 +517,233 @@ async function setup(client, parentInput, state, options = {}) {
     state.todayPage = page.id;
     save(state);
   }
+  await createHomeViews(client, state, save);
   return state;
+}
+
+const STATUS_OPTIONS = [
+  { name: SUGGESTED, color: "yellow" }, { name: "Aberta", color: "blue" }, { name: "Em andamento", color: "purple" },
+  { name: "Bloqueada", color: "red" }, { name: "Feita", color: "green" }, { name: "Ignorada", color: "gray" },
+];
+const NEW_PROPERTIES = {
+  Quando: { select: { options: [
+    { name: "Atrasada", color: "red" }, { name: "Hoje", color: "orange" }, { name: "Próxima", color: "blue" }, { name: "Sem data", color: "gray" },
+  ] } },
+  "Porquê": { rich_text: {} },
+  "O que fiz": { rich_text: {} },
+  Link: { url: {} },
+};
+
+/** Databases made before the two-way sync get the new columns; nothing is removed. */
+async function upgradeSchema(client, state, save = () => {}) {
+  if (state.schema !== SCHEMA) {
+    await client.request("PATCH", `/databases/${state.actionsDb}`, {
+      title: [{ type: "text", text: { content: "Atividades" } }], properties: NEW_PROPERTIES,
+    });
+    state.schema = SCHEMA;
+    save(state);
+  }
+  if (!state.notesDb && state.parentPage) {
+    const db = await client.request("POST", "/databases", {
+      parent: { type: "page_id", page_id: state.parentPage },
+      title: [{ type: "text", text: { content: "Notas e Ideias" } }],
+      icon: { type: "emoji", emoji: "📝" },
+      properties: { Name: { title: {} }, Data: { created_time: {} }, Assunto: { multi_select: {} }, Link: { url: {} } },
+    });
+    state.notesDb = db.id;
+    save(state);
+  }
+}
+
+// The planner page: the views the user had in the old one, on live data. A row
+// is ticked, moved or dated right there, and the next run brings it back.
+const OPEN_FILTER = { or: ["Aberta", "Em andamento", "Bloqueada"].map((name) => ({ property: "Status", select: { equals: name } })) };
+const BY_DATE = [{ property: "Prazo", direction: "ascending" }, { property: "Prioridade", direction: "ascending" }];
+const HOME_VIEWS = [
+  { key: "today", heading: "📌 À fazer hoje", db: "actionsDb", type: "table", sorts: BY_DATE,
+    filter: { and: [OPEN_FILTER, { or: ["Hoje", "Atrasada"].map((name) => ({ property: "Quando", select: { equals: name } })) }] } },
+  { key: "suggested", heading: "💡 Atividades que surgiram (mude para Aberta ou Ignorada)", db: "actionsDb", type: "table", sorts: BY_DATE,
+    filter: { property: "Status", select: { equals: SUGGESTED } } },
+  { key: "priority", heading: "📋 Próximas, por prioridade", db: "actionsDb", type: "board", group: "Prioridade", sorts: BY_DATE, filter: OPEN_FILTER },
+  { key: "calendar", heading: "📅 Agenda de atividades", db: "actionsDb", type: "calendar", date: "Prazo", filter: { property: "Status", select: { does_not_equal: "Ignorada" } } },
+  { key: "reminders", heading: "⏰ Lembretes", db: "actionsDb", type: "table", sorts: BY_DATE,
+    filter: { and: [OPEN_FILTER, { property: "Tipo", select: { equals: "Lembrete" } }] } },
+  { key: "notes", heading: "📝 Notas e Ideias", db: "notesDb", type: "table" },
+  { key: "done", heading: "✅ O que já fiz", db: "actionsDb", type: "table", sorts: [{ property: "Prazo", direction: "descending" }],
+    filter: { property: "Status", select: { equals: "Feita" } } },
+];
+
+/**
+ * Each view is created once and then belongs to the user, who may restyle or
+ * delete it. Views need a newer API than the rest of this file; if Notion
+ * refuses one, the databases still work and the reason is kept for `status`.
+ */
+async function createHomeViews(client, state, save = () => {}) {
+  state.views = state.views || {};
+  const sources = {};
+  async function source(dbId) {
+    if (sources[dbId]) return sources[dbId];
+    const db = await client.request("GET", `/databases/${dbId}`, undefined, VIEWS_VERSION);
+    const id = db.data_sources?.[0]?.id;
+    if (!id) throw new Error("data source not found");
+    const schema = await client.request("GET", `/data_sources/${id}`, undefined, VIEWS_VERSION);
+    sources[dbId] = { id, properties: schema.properties || {} };
+    return sources[dbId];
+  }
+  delete state.viewsError;
+  for (const view of HOME_VIEWS) {
+    if (state.views[view.key] || !state[view.db]) continue;
+    let headingId = "";
+    try {
+      const { id: dataSourceId, properties } = await source(state[view.db]);
+      const heading = await client.request("PATCH", `/blocks/${state.parentPage}/children`, { children: [textBlock("heading_2", view.heading)] });
+      headingId = heading.results?.[0]?.id || "";
+      const configuration = view.type === "calendar"
+        ? { type: "calendar", date_property_id: properties[view.date]?.id }
+        : view.type === "board"
+          ? { type: "board", group_by: { type: "select", property_id: properties[view.group]?.id, group_by: "group", sort: { type: "manual" } } }
+          : null;
+      const created = await client.request("POST", "/views", {
+        create_database: {
+          parent: { type: "page_id", page_id: state.parentPage },
+          ...(headingId ? { position: { type: "after_block", block_id: headingId } } : {}),
+        },
+        data_source_id: dataSourceId,
+        name: view.heading,
+        type: view.type,
+        ...(view.filter ? { filter: view.filter } : {}),
+        ...(view.sorts ? { sorts: view.sorts } : {}),
+        ...(configuration ? { configuration } : {}),
+      }, VIEWS_VERSION);
+      state.views[view.key] = created.id || true;
+      save(state);
+    } catch (error) {
+      if (error.statusCode === 401) throw error;
+      state.viewsError = `${view.key}: ${error.message}`.slice(0, 300);
+      // A heading with nothing under it only confuses.
+      if (headingId) await client.request("DELETE", `/blocks/${headingId}`).catch(() => {});
+    }
+  }
+  save(state);
+}
+
+// ---------------------------------------------------------------------------
+// Pull: what the user changed in Notion since the last run.
+// ---------------------------------------------------------------------------
+
+async function closeInTodoist(taskId) {
+  if (!taskId || String(taskId).startsWith("tmp-")) return;
+  try { await require("./todoist_manager").closeTodoistTask(taskId); } catch (error) { console.error(`[notion] Todoist did not close: ${error.message}`); }
+}
+
+async function applyRow(row, state, root, context) {
+  const { byPage, actionsById, now, stats } = context;
+  const fields = editableFields(row.properties);
+  const id = byPage.get(row.id);
+  if (!id) {
+    // No ID and not ours: the user typed a new activity. One already marked
+    // done, ignored or still untitled is not imported.
+    const ownId = (row.properties?.ID?.rich_text || []).map((part) => part.plain_text ?? part.text?.content ?? "").join("").trim();
+    if (ownId || !fields.title || !["", "Aberta", "Em andamento", "Bloqueada"].includes(fields.status)) return;
+    const created = createAction({
+      title: fields.title, priority: fields.priority, due: fields.due, status: STATUS_IDS[fields.status] || "open",
+      project: row.properties?.Projeto?.select?.name || "", source: "notion", source_notion_id: row.id,
+      tags: ["notion", ...(row.properties?.Tipo?.select?.name === "Lembrete" ? [suggestions.REMINDER_TAG] : [])],
+      created_at: new Date(now).toISOString(),
+    }, { root });
+    state.actions[created.metadata.id] = { pageId: row.id, hash: "", pushed: fields };
+    stats.imported += 1;
+    return;
+  }
+  const before = state.actions[id].pushed;
+  if (!before) return; // written by an older version: this run's push records it
+  const changed = Object.keys(fields).filter((key) => fields[key] !== before[key] && !(key === "title" && !fields.title));
+  if (!changed.length) return;
+  const has = (key) => changed.includes(key);
+  // The row now shows the user's values; pushing must compare against those.
+  const entry = { ...state.actions[id], pushed: fields, hash: "" };
+
+  if (id.startsWith("sug-")) {
+    const choices = {
+      ...(has("title") ? { title: fields.title } : {}), ...(has("due") ? { date: fields.due } : {}), ...(has("priority") ? { priority: fields.priority } : {}),
+    };
+    const status = STATUS_IDS[fields.status];
+    if (!has("status") || !status) {
+      suggestions.edit(id, choices, { root, now });
+      state.actions[id] = entry;
+    } else {
+      const decision = status === "done" ? "done" : status === "ignored" ? "ignore" : "accept";
+      const result = suggestions.decide(id, decision, { ...choices, root, now, by: "notion" });
+      state.actions[id] = entry;
+      if (result.action) {
+        if (status !== "open") updateAction(result.action.file, { status }, { root });
+        state.actions[result.action.metadata.id] = entry;
+        delete state.actions[id];
+      }
+    }
+    stats.pulled += 1;
+    return;
+  }
+  const action = actionsById.get(id);
+  if (!action) return;
+  const change = {};
+  if (has("title")) change.title = fields.title;
+  if (has("due")) change.due = fields.due;
+  if (has("priority") && fields.priority) change.priority = fields.priority;
+  if (has("status")) {
+    change.status = fields.status === SUGGESTED ? "open" : STATUS_IDS[fields.status] || "open";
+    change.completed_at = change.status === "done" ? row.last_edited_time || new Date(now).toISOString() : "";
+  }
+  updateAction(action.file, change, { root });
+  state.actions[id] = entry;
+  stats.pulled += 1;
+  if (["done", "ignored"].includes(change.status)) await closeInTodoist(action.metadata.todoist_task_id);
+}
+
+async function pullChanges(client, state, root, options = {}) {
+  const now = options.now || Date.now();
+  const stats = { pulled: 0, imported: 0, failed: 0 };
+  const actions = listActions({ root, includeInlineTasks: false });
+  const actionsById = new Map(actions.map((action) => [String(action.metadata.id || ""), action]));
+  const byPage = new Map(Object.entries(state.actions).map(([id, entry]) => [entry.pageId, id]));
+  const context = { byPage, actionsById, now, stats };
+
+  // Ticks on the "Hoje" page, before it is rewritten.
+  if (state.todayPage) {
+    for (const block of await listBlocks(client, state.todayPage)) {
+      if (block.type !== "to_do" || block.to_do?.checked !== true) continue;
+      const pageId = (block.to_do.rich_text || []).map((part) => part.mention?.page?.id).find(Boolean);
+      const action = actionsById.get(byPage.get(pageId));
+      if (!action || ["done", "ignored"].includes(action.metadata.status)) continue;
+      updateAction(action.file, { status: "done", completed_at: new Date(now).toISOString() }, { root });
+      action.metadata.status = "done";
+      await closeInTodoist(action.metadata.todoist_task_id);
+      stats.pulled += 1;
+    }
+  }
+
+  const since = state.lastPullAt ? new Date(Date.parse(state.lastPullAt) - 2 * 60000).toISOString() : "";
+  let cursor = "";
+  do {
+    const page = await client.request("POST", `/databases/${state.actionsDb}/query`, {
+      page_size: 100,
+      ...(since ? { filter: { timestamp: "last_edited_time", last_edited_time: { on_or_after: since } } } : {}),
+      ...(cursor ? { start_cursor: cursor } : {}),
+    });
+    for (const row of page.results || []) {
+      try { await applyRow(row, state, root, context); } catch (error) {
+        stats.failed += 1;
+        stats.lastError = `${row.id}: ${error.message}`;
+        // Not read yet, so this run must not push over it either.
+        const id = byPage.get(row.id);
+        if (id) context.skip = (context.skip || new Set()).add(id);
+      }
+    }
+    cursor = page.has_more ? page.next_cursor : "";
+  } while (cursor);
+  // A row that failed must be read again, so the window only moves on success.
+  if (!stats.failed) state.lastPullAt = new Date(now).toISOString();
+  return { ...stats, skip: context.skip };
 }
 
 // ---------------------------------------------------------------------------
@@ -468,15 +754,19 @@ function hash(value) {
   return crypto.createHash("sha1").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex");
 }
 
-async function listChildren(client, blockId) {
-  const ids = [];
+async function listBlocks(client, blockId) {
+  const blocks = [];
   let cursor = "";
   do {
     const page = await client.request("GET", `/blocks/${blockId}/children?page_size=100${cursor ? `&start_cursor=${cursor}` : ""}`);
-    for (const block of page.results || []) ids.push(block.id);
+    blocks.push(...(page.results || []));
     cursor = page.has_more ? page.next_cursor : "";
   } while (cursor);
-  return ids;
+  return blocks;
+}
+
+async function listChildren(client, blockId) {
+  return (await listBlocks(client, blockId)).map((block) => block.id);
 }
 
 async function appendBlocks(client, blockId, blocks) {
@@ -552,29 +842,72 @@ async function syncMeetings(client, state, root, options = {}) {
   return stats;
 }
 
+/** Deleted in Notion means "I do not want this": ignored here, not created again. */
+function dropDeletedRow(id, action, root, options = {}) {
+  if (id.startsWith("sug-")) suggestions.decide(id, "ignore", { root, by: "notion", now: options.now });
+  else if (action && !["done", "ignored"].includes(action.metadata.status)) {
+    updateAction(action.file, { status: "ignored", archived_reason: "deleted_in_notion", archived_at: new Date(options.now || Date.now()).toISOString() }, { root });
+  }
+}
+
 async function syncActions(client, state, root, options = {}) {
   const stats = { created: 0, updated: 0, unchanged: 0, failed: 0 };
   const actions = (options.actions || listActions({ root, includeInlineTasks: false }))
     .filter((action) => action.file && String(action.metadata.source || "") !== "vault_task");
+  const today = parisNow(options.now).date;
+  const store = suggestions.readStore(root);
+  const rows = [];
+  for (const item of store.items) {
+    const known = state.actions[item.id];
+    if (item.status === "accepted") {
+      // Accepted on the dashboard or the glasses: the same row is now the action.
+      if (known && item.action_id && !state.actions[item.action_id]) state.actions[item.action_id] = { ...known, hash: "" };
+      delete state.actions[item.id];
+      continue;
+    }
+    if (item.status !== "suggested" && !known) continue;
+    const meetingPageId = state.meetings[item.source_note]?.pageId || "";
+    rows.push({ id: item.id, properties: suggestionProperties(item, meetingPageId, today), body: () => activityBody(item.description, item.source_url) });
+  }
   for (const action of actions) {
     const id = String(action.metadata.id || path.basename(action.file, ".md"));
     const known = state.actions[id];
     // Closed actions are only mirrored when Notion already has them, so their
     // status flips there; the closed backlog is not imported.
-    if (action.metadata.status !== "open" && !known) continue;
+    if (["done", "ignored"].includes(action.metadata.status) && !known) continue;
     const meetingRel = String(action.metadata.source_meeting || "").replace(/\\/g, "/");
     const meetingPageId = state.meetings[meetingRel]?.pageId || "";
-    const properties = actionProperties(action, meetingPageId);
+    rows.push({ id, properties: actionProperties(action, meetingPageId, today), body: () => activityBody(action.metadata.description, "") });
+  }
+  const actionsById = new Map(actions.map((action) => [String(action.metadata.id || ""), action]));
+  for (const { id, properties, body } of rows) {
+    if (options.skip?.has(id)) continue;
+    const known = state.actions[id];
+    const pushed = editableFields(properties);
     const propsHash = hash(properties);
     if (known && known.hash === propsHash) { stats.unchanged += 1; continue; }
     try {
       if (known?.pageId) {
+        // The user may have edited this row since the pull a moment ago (or
+        // since the last run, if only its "Quando" moved). Theirs is read by
+        // the next pull; writing now would erase it.
+        const live = known.pushed ? await client.request("GET", `/pages/${known.pageId}`) : null;
+        if (live?.archived || live?.in_trash) {
+          dropDeletedRow(id, actionsById.get(id), root, options);
+          delete state.actions[id];
+          stats.deleted = (stats.deleted || 0) + 1;
+          continue;
+        }
+        if (live?.properties && JSON.stringify(editableFields(live.properties)) !== JSON.stringify(known.pushed)) {
+          stats.unchanged += 1;
+          continue;
+        }
         await client.request("PATCH", `/pages/${known.pageId}`, { properties });
-        state.actions[id] = { pageId: known.pageId, hash: propsHash };
+        state.actions[id] = { pageId: known.pageId, hash: propsHash, pushed };
         stats.updated += 1;
       } else {
-        const page = await client.request("POST", "/pages", { parent: { database_id: state.actionsDb }, properties });
-        state.actions[id] = { pageId: page.id, hash: propsHash };
+        const page = await client.request("POST", "/pages", { parent: { database_id: state.actionsDb }, properties, children: body() });
+        state.actions[id] = { pageId: page.id, hash: propsHash, pushed };
         stats.created += 1;
       }
       if (options.saveState && (stats.created + stats.updated) % 25 === 0) options.saveState(state);
@@ -594,7 +927,7 @@ async function syncActions(client, state, root, options = {}) {
 
 function parisNow(now = Date.now()) {
   const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+    timeZone: require("./user_timezone").userTimezone(), year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
   }).formatToParts(new Date(now));
   const get = (type) => parts.find((p) => p.type === type)?.value;
   return { date: `${get("year")}-${get("month")}-${get("day")}`, time: `${get("hour")}:${get("minute")}` };
@@ -620,7 +953,7 @@ function loadDayContext(root, date, agenda, actions) {
   try {
     const brief = require("./daily_brief");
     const notes = brief.listMeetingNotes(root, { to: date });
-    const { items } = brief.prepareAgenda({ date, agenda, notes, actions });
+    const { items } = brief.prepareAgenda({ date, agenda, notes, actions: [...actions, ...brief.waitingFromNotes(notes)] });
     const dir = path.join(root, "20_Trabalho", "Briefings");
     // The draft written last evening is dated today; after 18:00 a newer one,
     // dated the next workday, replaces it.
@@ -651,7 +984,7 @@ function buildTodayBlocks({ now = Date.now(), agenda = [], actions = [], state, 
   const blocks = [];
   blocks.push({
     object: "block", type: "callout",
-    callout: { icon: { type: "emoji", emoji: "🧠" }, rich_text: richText(`Atualizado ${date} às ${time} (Paris). Cópia do Even Brain; edite no vault.`) },
+    callout: { icon: { type: "emoji", emoji: "🧠" }, rich_text: richText(`Atualizado ${date} às ${time} (Paris). Marque uma caixa e a atividade fecha também no Even Brain.`) },
   });
 
   if (standupText) {
@@ -686,7 +1019,7 @@ function buildTodayBlocks({ now = Date.now(), agenda = [], actions = [], state, 
   });
   const recent = open
     .filter((a) => now - Date.parse(a.metadata.created_at || 0) < 2 * 86400000)
-    .filter((a) => String(a.metadata.source) === "meeting");
+    .filter((a) => a.metadata.source_meeting);
   const recentWaiting = waiting.filter((a) => now - Date.parse(a.metadata.created_at || 0) < 7 * 86400000);
   const actionLine = (a) => {
     const id = String(a.metadata.id || path.basename(a.file || "", ".md"));
@@ -727,7 +1060,7 @@ function buildTodayBlocks({ now = Date.now(), agenda = [], actions = [], state, 
   for (const [rel, meeting] of latest) {
     blocks.push({ object: "block", type: "bulleted_list_item", bulleted_list_item: { rich_text: [pageMention(meeting.pageId, meeting.title || rel)] } });
   }
-  blocks.push(textBlock("paragraph", `${open.length} ações suas abertas e ${waiting.length} aguardando outros — veja a base Ações.`));
+  blocks.push(textBlock("paragraph", `${open.length} ações suas abertas e ${waiting.length} aguardando outros — veja a base Atividades.`));
   return blocks;
 }
 
@@ -762,17 +1095,21 @@ async function runSync(options = {}) {
   try {
     const client = options.client || createNotionClient(token);
     const saveState = (value) => writeState(value, stateFile);
+    await upgradeSchema(client, state, saveState);
+    const { skip, ...pulled } = await pullChanges(client, state, root, options);
+    saveState(state);
+    // Read again: the pull may have closed, dated or created actions.
     const actions = listActions({ root, includeInlineTasks: false });
     const meetings = await syncMeetings(client, state, root, { ...options, saveState });
     saveState(state);
-    const actionStats = await syncActions(client, state, root, { ...options, actions, saveState });
+    const actionStats = await syncActions(client, state, root, { ...options, actions, saveState, skip });
     saveState(state);
     const today = await syncTodayPage(client, state, root, { ...options, actions });
     state.lastRunAt = new Date().toISOString();
-    state.lastResult = { meetings, actions: actionStats, today };
+    state.lastResult = { pulled, meetings, actions: actionStats, today };
     saveState(state);
-    const failed = meetings.failed + actionStats.failed;
-    return { ok: failed === 0, meetings, actions: actionStats, today };
+    const failed = pulled.failed + meetings.failed + actionStats.failed;
+    return { ok: failed === 0, pulled, meetings, actions: actionStats, today };
   } finally {
     release();
   }
@@ -791,6 +1128,8 @@ if (require.main === module) {
         today_page: state.todayPage ? `https://www.notion.so/${state.todayPage.replace(/-/g, "")}` : null,
         meetings: Object.keys(state.meetings || {}).length,
         actions: Object.keys(state.actions || {}).length,
+        views: Object.keys(state.views || {}).length,
+        views_error: state.viewsError || null,
         last_run_at: state.lastRunAt || null,
         last_result: state.lastResult || null,
       }, null, 2));
@@ -827,6 +1166,7 @@ module.exports = {
   meetingNoteToNotion,
   meetingProperties,
   parseNotionId,
+  pullChanges,
   richText,
   runSync,
   setup,

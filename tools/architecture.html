@@ -175,14 +175,14 @@ const NODES = {
     hint: "Passo 7 — aceita os candidatos do sync sem você clicar (padrão: ligada).",
     does: [
       "Assim que o compilador gera candidatos, eles são aprovados na hora; o que ficou pendente enquanto o serviço estava parado é drenado no start.",
-      "Só existem duas operações, ambas sem entrada sua: <b>criar ação candidata</b> e <b>criar decisão candidata</b>. Nada canônico é alterado — é sempre uma nota <i>nova</i>, que você pode apagar."
+      "Só existe uma operação sem entrada sua: <b>criar decisão candidata</b>. Tarefas não passam por aqui: viram <b>sugestões</b> que você aceita ou ignora. Nada canônico é alterado — é sempre uma nota <i>nova</i>, que você pode apagar."
     ],
     saves: [
-      "Ação: <code>80_Acoes/&lt;data&gt;-cap-&lt;texto&gt;.md</code> (status <code>open</code>, <code>reviewed:false</code>)",
+      "Sugestões de tarefa: <code>99_Config/action-suggestions.json</code>; só ao aceitar nasce uma nota em <code>80_Acoes</code>",
       "Decisão: <code>00_Inbox/&lt;data&gt;-decisao-candidata-&lt;texto&gt;.md</code>",
       "A preferência fica em <code>99_Config/capture-review/settings.json</code> (<code>auto_approve</code>)."
     ],
-    reads: "As ações aparecem na aba Ações e no HUD dos óculos como qualquer outra ação do <code>80_Acoes</code>. Cada uma linka de volta para a conversa de origem.",
+    reads: "As sugestões aparecem no Resumo, na aba Ações e nos óculos (TO DO). Cada uma linka de volta para a conversa de origem.",
     fails: "Desligue no interruptor “Aprovar sync automaticamente” do painel e a fila de Revisão volta a ser manual."
   },
   "digest por conversa": {

@@ -246,7 +246,7 @@
       case "mobile_meeting_display_mode": displayMode = e.mode === "wide" ? "wide" : "focus"; break;
       case "mobile_meeting_transcript_display": transcriptVisible = e.visible === true; break;
       case "mobile_meeting_command": meetingCommand(e); break;
-      case "open_phone_answer": case "open_phone_service": toast(T("notSimulated")); break;
+      case "open_phone_answer": case "open_phone_service": case "todo_decide": toast(T("notSimulated")); break;
       case "exit_app": state = core.defaultState(); toast(T("exit")); break;
       default: break;
     }

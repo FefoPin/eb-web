@@ -1,8 +1,9 @@
 const fs = require("fs");
 const path = require("path");
-const { createAction, parseFrontmatter, serializeAction, updateAction } = require("./actions_manager");
-const { syncActionFileToTodoist } = require("./todoist_manager");
+const { addSuggestions } = require("./action_suggestions");
+const { parseFrontmatter, serializeAction, updateAction } = require("./actions_manager");
 const { loadDefaultMeetings } = require("./calendar_manager");
+const { userTimezone, wallClock } = require("./user_timezone");
 const { generateText, getApiKey } = require("./knowledge_vault");
 const transcriptHygiene = require("./transcript_hygiene");
 const userPersona = require("./user_persona");
@@ -87,7 +88,7 @@ async function generateAiSummary(sourceText, context = {}) {
     '"topics":[{"title":"<assunto curto>","ticket":"<id do ticket normalizado ou vazio>","summary":"<1 a 2 frases: estado atual e o que ficou combinado>"}],' +
     '"people_updates":[{"person":"<nome>","update":"<o que a pessoa reportou: feito, fazendo, bloqueio>"}],' +
     '"decisions":["<cada decisão concreta tomada; [] se não houver>"],' +
-    '"action_items":[{"title":"<ação começando por verbo, compreensível fora da reunião>","owner":"<responsável ou vazio>","due":"<prazo mencionado ou vazio>","mine":<true|false>,"ticket":"<id do ticket ou vazio>"}],' +
+    '"action_items":[{"title":"<ação começando por verbo, compreensível fora da reunião>","owner":"<responsável ou vazio>","due":"<prazo mencionado ou vazio>","date":"<YYYY-MM-DD>","date_said":<true|false>,"mine":<true|false>,"ticket":"<id do ticket ou vazio>"}],' +
     '"risks":["<riscos, blockers ou dependências mencionados; [] se não houver>"],' +
     '"open_questions":["<perguntas que ficaram sem resposta; [] se não houver>"],' +
     '"business_requirements":["<requisitos de negócio mencionados; [] se não houver>"],' +
@@ -95,6 +96,7 @@ async function generateAiSummary(sourceText, context = {}) {
     '"next_steps":["<próximos passos combinados; [] se não houver>"],' +
     '"scope_changes":["<mudanças de escopo ou impacto em processos/stakeholders; [] se não houver>"],' +
     '"followup_email":"<curto rascunho de follow-up em inglês corporativo claro (saudação, bullets de decisões/ações, fechamento); vazio se a reunião não render follow-up>"}. ' +
+    `A reunião foi em ${context.meetingDay || wallClock(Date.now()).date}. Em cada action_item, date nunca fica vazio: calcule-a a partir do prazo dito (date_said=true) ou proponha uma realista, em dia útil (date_said=false). ` +
     "people_updates só para daily/status; [] nos outros tipos. topics: um item por assunto distinto, na ordem em que apareceram. " +
     "Não invente nada que não esteja na transcrição. Se a transcrição for muito curta ou " +
     "vazia de conteúdo, resuma o que houver honestamente e use listas vazias.";
@@ -139,6 +141,8 @@ async function generateAiSummary(sourceText, context = {}) {
             title: String(item?.title || "").trim(),
             owner: String(item?.owner || "").trim(),
             due: String(item?.due || "").trim(),
+            date: String(item?.date || "").trim(),
+            dateSaid: item?.date_said !== false,
             // Absent (older prompt, or a model that ignored it) stays undefined,
             // so the caller can tell "not mine" from "not said".
             mine: typeof item?.mine === "boolean" ? item.mine : undefined,
@@ -602,7 +606,7 @@ function timeToMinutes(value) {
   return Number(match[1]) * 60 + Number(match[2]);
 }
 
-function meetingDateTime(metadata, timezone = "Europe/Paris") {
+function meetingDateTime(metadata, timezone = userTimezone()) {
   const raw = metadata.started_at || metadata.exported_at || "";
   if (!raw) return null;
   const date = new Date(raw);
@@ -682,7 +686,19 @@ function isPlaceholderEventTitle(title) {
   return PLACEHOLDER_EVENT_TITLES.has(normalizedTitle(title)) ? 1 : 0;
 }
 
-const WAITING_TAG = "aguardando";
+/**
+ * The store may be held for a moment by another process. The note is written
+ * once, so giving up here would lose these for good: keep trying past the
+ * age at which an abandoned lock is broken (30 s).
+ */
+async function addSuggestionsPatiently(inputs, options, { tries = 14, waitMs = 3000 } = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try { return addSuggestions(inputs, options); } catch (error) {
+      if (attempt >= tries || error.message !== "suggestions_busy") throw error;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+}
 
 /**
  * Whether an extracted action belongs to the user. Without known names (a
@@ -884,7 +900,7 @@ async function processMeetingFile(file, options = {}) {
   const persona = options.persona || userPersona.readProfile();
   const ai = options.aiResult !== undefined
     ? options.aiResult
-    : (options.skipAi ? null : await generateAiSummary(sourceText, { persona, calendarEvent }));
+    : (options.skipAi ? null : await generateAiSummary(sourceText, { persona, calendarEvent, meetingDay: meetingDateTime(metadata)?.date }));
   const generatedTitle = normalizeGeneratedMeetingTitle(ai?.title);
 
   // Name the file after the meeting, before anything records its path.
@@ -923,49 +939,36 @@ async function processMeetingFile(file, options = {}) {
   }
   const googleCalendarEventId = metadata.google_calendar_event_id || calendarEvent?.google_calendar_event_id || "";
   const meetingRel = path.relative(root, absolute).replace(/\\/g, "/");
-  const createdActions = [];
-
-  for (const candidate of actionCandidates) {
-    const mine = actionIsMine(candidate, persona.names || []);
-    const action = createAction({
+  // A meeting never creates a task by itself. What the user took on becomes a
+  // suggestion they accept or ignore; what others took on stays written in the
+  // note, which is where the next meeting's recap looks for it.
+  const classified = actionCandidates.map((candidate) => ({ ...candidate, mine: actionIsMine(candidate, persona.names || []) }));
+  const myActions = classified.filter((candidate) => candidate.mine);
+  const othersActions = classified.filter((candidate) => !candidate.mine);
+  let suggested = [];
+  try {
+    suggested = await addSuggestionsPatiently(myActions.map((candidate) => ({
       title: candidate.title,
-      owner: candidate.owner,
-      due: candidate.due || "",
+      description: candidate.owner ? `Responsável: ${candidate.owner}` : "",
+      date: candidate.date || candidate.due || "",
+      date_proposed: Boolean(candidate.date) && candidate.dateSaid === false,
       project: metadata.project || "",
       source: "meeting",
-      source_meeting: meetingRel,
-      google_calendar_event_id: googleCalendarEventId,
-      jira_key: candidate.ticket || "",
-      // Someone else's commitment is tracked ("aguardando") but never becomes
-      // a task in the user's own Todoist.
-      tags: mine ? ["meeting", "todoist"] : ["meeting", WAITING_TAG],
-      notes: [
-        `Origem: [[${path.basename(absolute, ".md")}]]`,
-        candidate.owner ? `Responsavel inferido: ${candidate.owner}` : "",
-        mine ? "" : "Aguardando outra pessoa: nao vai para o Todoist.",
-        "",
-        candidate.title,
-      ].filter(Boolean).join("\n"),
-    }, { root });
-    const todoist = mine
-      ? await syncActionFileToTodoist(action.file, { ...options, root }).catch((error) => ({
-        synced: false,
-        reason: error.code || "error",
-        error: error.message,
-      }))
-      : { synced: false, reason: "waiting_on_others" };
-    createdActions.push({ ...action, mine, todoist });
+      source_note: meetingRel,
+      source_title: generatedTitle || metadata.title || "",
+      calendar_event_id: googleCalendarEventId,
+      ticket: candidate.ticket || "",
+    })), { root });
+  } catch (error) {
+    // The note still lists them; losing the summary over this would be worse.
+    console.error("[postprocess] could not save suggestions:", error.message);
   }
   const jiraBase = jiraBaseUrl(options);
-  const actionLine = (action) => {
-    const rel = action.relativePath || path.relative(root, action.file).replace(/\\/g, "/");
-    const todoist = !action.mine ? "" : action.todoist?.synced ? ` Todoist: ${action.todoist.task?.id || action.metadata.todoist_task_id}.` : " Todoist: pendente.";
-    const ownerDue = [action.metadata.owner, action.metadata.due].filter(Boolean).join(", ");
-    const ticket = action.metadata.jira_key ? ` ${ticketLink(action.metadata.jira_key, jiraBase)}` : "";
-    return `- [[${rel.replace(/\.md$/, "")}]] - ${action.metadata.title}${ownerDue ? ` (${ownerDue})` : ""}.${ticket}${todoist}`;
+  const actionLine = (item) => {
+    const ownerDue = [item.owner, item.due].filter(Boolean).join(", ");
+    const ticket = item.ticket ? ` ${ticketLink(item.ticket, jiraBase)}` : "";
+    return `- ${item.title}${ownerDue ? ` (${ownerDue})` : ""}.${ticket}`;
   };
-  const myActions = createdActions.filter((action) => action.mine);
-  const othersActions = createdActions.filter((action) => !action.mine);
 
   const block = [
     "## Even Brain",
@@ -993,7 +996,7 @@ async function processMeetingFile(file, options = {}) {
     // "acoes", so both lists stay under this one heading.
     "### Acoes Extraidas",
     "",
-    createdActions.length
+    classified.length
       ? [
         "**Minhas:**",
         myActions.length ? myActions.map(actionLine).join("\n") : "- Nenhuma acao sua nesta reuniao.",
@@ -1068,7 +1071,7 @@ async function processMeetingFile(file, options = {}) {
     even_brain_processed: true,
     even_brain_processing: false,
     even_brain_processed_at: new Date().toISOString(),
-    even_brain_action_count: createdActions.length,
+    even_brain_action_count: classified.length,
     even_brain_summary_engine: ai && ai.summary ? "ai" : "fallback",
     even_brain_title_engine: generatedTitle ? "ai" : "fallback",
     // One line saying what the meeting was about. The file name is deliberately
@@ -1112,7 +1115,8 @@ async function processMeetingFile(file, options = {}) {
     quality,
     source: source.source,
     calendarEvent,
-    actions: createdActions,
+    actions: classified,
+    suggestions: suggested,
   };
   } catch (error) {
     // If we failed AFTER writing the "processing" placeholder, the note would be

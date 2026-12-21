@@ -569,7 +569,7 @@ function renderNote({ provider, payload, topic, language, model, contentHash, ex
 function ingestCapture(rawPayload, options = {}) {
   const config = options.config || {};
   const ingestionCfg = config.conversation_ingestion || {};
-  const timezone = ingestionCfg.timezone || "Europe/Paris";
+  const timezone = ingestionCfg.timezone || require("./user_timezone").userTimezone();
   const cutoffIso = ingestionCfg.initial_backfill_from || "2026-05-23T00:00:00+02:00";
   const cutoffMs = Date.parse(cutoffIso);
   const nowMs = options.now || Date.now();

@@ -345,7 +345,13 @@ class ConfigService {
     }
     const paths = changedPaths(this.config, validation.value).filter((entry) => entry !== "revision");
     atomicWriteJson(this.settingsFile, validation.value, { mode: 0o600 });
+    const previousTimezone = this.config.profile.timezone;
     this.config = validation.value;
+    // The variable was projected from this setting at start. Left stale, every
+    // reader (and the next load) would keep the old zone until a restart.
+    if (this.projectedTimezone && this.projectedTimezone.G2_MEETING_TIMEZONE === previousTimezone) {
+      this.projectedTimezone.G2_MEETING_TIMEZONE = this.config.profile.timezone;
+    }
     this.layers.user = true;
     return { config: deepClone(this.config), validation, change: changeRequirement(paths), changedPaths: paths };
   }
@@ -479,6 +485,7 @@ class ConfigService {
     const ai = this.getEffectiveAiConfig();
     const set = (name, value) => { if ((target[name] === undefined || target[name] === "") && value !== undefined && value !== null && value !== "") target[name] = String(value); };
     set("G2_KNOWLEDGE_VAULT", this.config.storage.vaultPath);
+    if (!target.G2_MEETING_TIMEZONE) this.projectedTimezone = target;
     set("G2_MEETING_TIMEZONE", this.config.profile.timezone);
     set("G2_STATIC_HOST", this.config.server.host);
     set("G2_STATIC_PORT", this.config.server.port);

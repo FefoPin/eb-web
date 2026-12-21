@@ -440,15 +440,20 @@ async function main() {
   // Week chart: the fourth Explore row opens a chart screen — a narrow text
   // column plus an image container — and the 288×144 greyscale PNG must be
   // accepted by the simulator's image pipeline (the same call the glasses get).
-  let explore = cockpitMenu;
-  for (let n = 0; n < 6 && !/> Week chart/.test(explore); n += 1) explore = await step("down", /route=cockpit_menu/, 8_000);
-  assert.match(explore, /> Week chart/, `Week chart row not reached: ${explore}`);
+  // Each swipe waits for its own row: the same frame can be painted twice, and
+  // matching the repeat would send one swipe too many.
+  for (const row of ["Daily summary", "Weekly summary", "Week chart"]) await step("down", new RegExp(`frame route=cockpit_menu[^]*> ${row}`), 8_000);
   const weekChart = await step("click", /route=cockpit_chart[^]*layout=chart@0,56,284x190/, 10_000);
   assert.match(weekChart, /header="COCKPIT · WEEK"/);
   const chartSent = await waitForFrame(/\[EvenBrainG2\] chart kind=week bytes=\d+ result=/, 15_000);
   assert.match(chartSent, /result=success/, `the simulator rejected the chart image: ${chartSent}`);
   await screenshot("11b-cockpit-week-chart");
   await step("double_click", /route=cockpit_menu[^]*layout=wide@/, 10_000);
+  // To do: the row after the chart opens the list of what is due and suggested.
+  await step("down", /frame route=cockpit_menu[^]*> To do · /, 8_000);
+  await step("click", /frame route=todo_list[^]*header="TO DO · /, 8_000);
+  await screenshot("11c-todo-list");
+  await step("double_click", /frame route=cockpit_menu/, 8_000);
   await input("double_click");
   await waitForFrame(/route=cockpit[^]*page=1\/7/);
 

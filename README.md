@@ -201,6 +201,11 @@ A agenda serve de ponto de partida para a reunião:
 
 ![Agenda com compromissos fictícios](docs/screenshots/agenda.png)
 
+As horas aparecem no fuso horário de **System → Configuration → Timezone**, que
+numa instalação nova é o do computador. Se o computador estiver noutro fuso (uma
+viagem, por exemplo), um aviso no topo do **Cockpit** e da **Agenda** diz qual é
+cada um e troca com um clique.
+
 O EB-Web consulta os calendários configurados. Para criar eventos ou enviar
 convites, utiliza a tua aplicação de calendário.
 
@@ -211,6 +216,13 @@ O botão **🧭 Como funciona**, no topo, mostra para cada menu de onde vem cada
 informação e o caminho até ao ecrã — agenda, ações, pesquisa, conversas,
 treino, sistema — e marca a vermelho a fonte que está a falhar (por exemplo,
 um login do Google expirado), com o que fazer para resolver.
+
+### Sugestões de atividades
+
+Nada vira tarefa sozinho. O que surge nas reuniões e nas conversas capturadas
+aparece em **Sugestões para você**, no Cockpit e em **Ações**, para aceitares ou
+ignorares. Cada sugestão traz uma data: a que foi dita ou, quando ninguém disse
+nenhuma, uma proposta marcada como **Data sugerida**, que podes mudar antes de aceitar.
 
 ### Cockpit, pesquisa e organização
 
@@ -256,7 +268,10 @@ serviço de transcrição (áudio → texto) e um de IA (respostas, tradução e
 A mesma chave OpenAI pode cobrir ambas as funções, com faturação própria.
 
 1. Cria uma conta no serviço escolhido e gera uma chave no painel indicado abaixo.
-2. No EB-Web, abre **System → Secrets**, escolhe o serviço e guarda a chave.
+2. No EB-Web, abre **System → Secrets**, escolhe o serviço e guarda a chave. O
+   EB-Web pergunta logo ao serviço se a chave funciona e escreve o resultado ao
+   lado dela: a funcionar, recusada, ou guardada mas sem conseguir confirmar agora.
+   O botão **Testar** repete a verificação quando quiseres; é gratuita.
 3. Configura o provedor/modelo em **System** e reinicia quando solicitado.
 4. Faz uma conversa curta de teste e confirma a transcrição, a tradução e o Copilot.
 

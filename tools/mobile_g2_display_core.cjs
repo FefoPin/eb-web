@@ -378,6 +378,7 @@ function historyEntry(state) {
     exerciseId: state.exerciseId,
     serviceId: state.serviceId,
     readerItemId: state.readerItemId,
+    todoId: state.todoId,
     readerKind: state.readerKind,
   };
 }
@@ -401,6 +402,7 @@ function normalizeHistory(value) {
       exerciseId: clean(entry.exerciseId),
       serviceId: clean(entry.serviceId),
       readerItemId: clean(entry.readerItemId),
+      todoId: clean(entry.todoId),
       readerKind: readerKindOf(entry.readerKind),
     };
   });
@@ -444,7 +446,7 @@ function normalizeState(input = {}) {
   if (route === "root") route = rootRouteForPage(source.activePage);
   if (route === "workouts") route = "workout_list";
   if (route === "meetings") route = "meeting_agenda";
-  const validRoutes = new Set(["cockpit", "cockpit_menu", "meeting_agenda", "meeting_detail", "summary_projects", "summary_topics", "summary_detail", "search", "search_detail", "workout", "workout_list", "exercises", "exercise_detail", "system", "system_list", "service_detail", "mobile_meetings", "mobile_meeting_actions", "mobile_meeting_detail", "mobile_meeting_menu", "mobile_meeting_transcript", "mobile_meeting_copilot", "mobile_meeting_prep", "mobile_meeting_info", "mobile_meeting_controls", "mobile_meeting_mode", "mobile_meeting_finish_confirm", "mobile_meeting_history", "mobile_meeting_answer", "meeting_reminder", ...READER_ROUTES, "health", "health_pages", "health_chart", "cockpit_chart"]);
+  const validRoutes = new Set(["cockpit", "cockpit_menu", "meeting_agenda", "meeting_detail", "summary_projects", "summary_topics", "summary_detail", "search", "search_detail", "workout", "workout_list", "exercises", "exercise_detail", "system", "system_list", "service_detail", "mobile_meetings", "mobile_meeting_actions", "mobile_meeting_detail", "mobile_meeting_menu", "mobile_meeting_transcript", "mobile_meeting_copilot", "mobile_meeting_prep", "mobile_meeting_info", "mobile_meeting_controls", "mobile_meeting_mode", "mobile_meeting_finish_confirm", "mobile_meeting_history", "mobile_meeting_answer", "meeting_reminder", ...READER_ROUTES, "health", "health_pages", "health_chart", "cockpit_chart", "todo_list", "todo_detail", "todo_options"]);
   if (!validRoutes.has(route)) route = rootRouteForPage(source.activePage);
   const state = {
     route,
@@ -459,6 +461,7 @@ function normalizeState(input = {}) {
     exerciseId: clean(source.exerciseId),
     serviceId: clean(source.serviceId),
     readerItemId: clean(source.readerItemId),
+    todoId: clean(source.todoId),
     readerKind: readerKindOf(source.readerKind),
     searchStatus: clean(source.searchStatus) || (source.voiceSearchListening ? "listening" : "idle"),
     searchRequestId: Math.max(0, Number(source.searchRequestId || 0)),
@@ -519,6 +522,52 @@ function nextMeeting(context) {
   const direct = safeObject(safeObject(context.today).nextMeeting);
   if (direct.title) return direct;
   return meetings(context)[0] || null;
+}
+
+// --- To-do list -------------------------------------------------------------
+// The provider's board (/v1/today `board`): what is due, what a conversation or
+// a meeting suggested, then the rest. The wearer accepts, ignores or finishes
+// an item here; nothing becomes a task without that. An item is always found
+// by id: the list is re-sorted by every refresh, and a press on "Accept" must
+// never land on the neighbour that slid into its place.
+function todoBoard(context) { return safeObject(safeObject(safeObject(context).today).board); }
+function todoItems(context) {
+  const board = todoBoard(context);
+  const actions = contextArray(board.actions).filter((item) => clean(safeObject(item).id));
+  const due = actions.filter((item) => ["overdue", "today"].includes(item.when));
+  return [...due, ...contextArray(board.suggestions).filter((item) => clean(safeObject(item).id)), ...actions.filter((item) => !due.includes(item))];
+}
+function todoItem(state, context) { return todoItems(context).find((item) => clean(item.id) === state.todoId) || null; }
+function todoDateLabel(item, context) {
+  const date = clean(item.date);
+  if (!date) return "";
+  const today = clean(todoBoard(context).date);
+  return today && date < today ? "LATE" : date === today ? "TODAY" : compactDateLabel(date);
+}
+function todoRow(item, context) {
+  const when = todoDateLabel(item, context);
+  return `${item.type === "suggestion" ? "NEW · " : ""}${trimLine(item.title, item.type === "suggestion" ? 34 : 40)}${when ? ` · ${when}` : ""}`;
+}
+function todoPages(item) {
+  const rows = wrapHudLine(item.title, WIDE_WIDTH_CHARS);
+  if (clean(item.description)) rows.push(...wrapHudLine(item.description, WIDE_WIDTH_CHARS));
+  const pages = [];
+  for (let index = 0; index < rows.length && pages.length < 6; index += 4) pages.push(rows.slice(index, index + 4));
+  return pages;
+}
+function todoOptions(item) {
+  if (!item) return [];
+  return item.type === "suggestion"
+    ? [{ decision: "accept", label: "Accept" }, { decision: "done", label: "Already done" }, { decision: "ignore", label: "Ignore" }]
+    : [{ decision: "complete", label: "Done" }, { decision: "tomorrow", label: "Move to tomorrow" }];
+}
+/** "TO DO 2 due · 3 new", or "" when there is nothing to say. */
+function todoLine(context) {
+  const counts = safeObject(todoBoard(context).counts);
+  const parts = [];
+  if (Number(counts.due)) parts.push(`${Number(counts.due)} due`);
+  if (Number(counts.suggestions)) parts.push(`${Number(counts.suggestions)} new`);
+  return parts.length ? `TO DO  ${parts.join(" · ")}` : "";
 }
 
 // --- Pre-meeting reminder ---------------------------------------------------
@@ -983,6 +1032,7 @@ const MENU_ACTIONS = Object.freeze({
   WORKOUT_UNDO_SET: 702,
   WORKOUT_SKIP_REST: 703,
   HEALTH_REFRESH: 801,
+  TODO_LIST: 901,
 });
 const GOTO_IDS = Object.freeze([501, 502, 503, 504, 505, 506, 507]);
 
@@ -1064,6 +1114,8 @@ function contextualMenu(inputState, inputContext = {}) {
   // actions (exercise, reader page, Search answer) does. "Refresh health" is
   // left out for the same reason: Press on Health already refreshes.
   PAGE_IDS.forEach((_, index) => add(GOTO_IDS[index], `Go to ${PAGE_TITLES[index]}`));
+  // With this one a product root holds exactly MENU_MAX_ITEMS.
+  add(MENU_ACTIONS.TODO_LIST, "To-do list");
   add(MENU_ACTIONS.SUMMARY_DAILY, "Daily summary");
   add(MENU_ACTIONS.SUMMARY_WEEKLY, "Weekly summary");
   return { items };
@@ -1131,6 +1183,10 @@ function reduceMenuSelection(inputState, itemId, inputContext = {}) {
       state = summaryProjects(base, context).length ? pushRoute(base, "summary_projects", { summaryPeriod }) : base;
       break;
     }
+    case MENU_ACTIONS.TODO_LIST:
+      state = pushRoute(normalizeState({ ...state, route: "cockpit", activePage: PAGE_INDEX.cockpit, history: [], selectedItemIndex: 0, semanticPageIndex: 0 }), "todo_list");
+      effect = { type: "todo_refresh" };
+      break;
     case MENU_ACTIONS.HOME:
       state = normalizeState({ ...state, route: "cockpit", activePage: PAGE_INDEX.cockpit, history: [], selectedItemIndex: 0, semanticPageIndex: 0 });
       break;
@@ -2217,9 +2273,13 @@ function renderState(inputState, inputContext = {}) {
       ? health
       : `TODAY  ${plural(Number(daily.total || 0), "conversation")}\nWEEK   ${Number(weekly.total || 0)} · ${plural(contextArray(weekly.projects).length, "group")}`;
     const bodyRow = cockpitBodyLine(context);
+    const todoRowLine = todoLine(context);
     body = meeting
       ? `NEXT · ${day}\n${meetingTime(meeting)}  ${trimLine(meetingTitle(meeting), 43)}\n${summaryRows}`
       : `NEXT · NOT AVAILABLE\n${summaryRows}`;
+    // What needs an answer today outranks the count of the week's chats; the
+    // screen keeps its five lines.
+    if (todoRowLine) body = !health && bodyRow && meeting ? body.replace(/\nWEEK .*$/, `\n${todoRowLine}`) : `${body}\n${todoRowLine}`;
     if (bodyRow) body = `${body}\n${bodyRow}`;
     footer = "Swipe apps · Press explore · Double exit";
   } else if (state.route === "cockpit_menu") {
@@ -2234,6 +2294,7 @@ function renderState(inputState, inputContext = {}) {
       { label: `Daily summary · ${Number(daily.total || 0)}${summarySuffix}` },
       { label: `Weekly summary · ${Number(weekly.total || 0)}${summarySuffix}` },
       { label: "Week chart · sleep, steps, training" },
+      { label: `To do · ${todoLine(context).replace(/^TO DO\s+/, "") || "nothing due"}` },
     ];
     state.selectedItemIndex = clamp(state.selectedItemIndex, 0, sections.length - 1);
     status = `${rec}COCKPIT · EXPLORE`;
@@ -2241,6 +2302,34 @@ function renderState(inputState, inputContext = {}) {
     footer = "Swipe choose · Press open · Double back";
   } else if (state.route === "cockpit_chart") {
     ({ status, body, footer, chart } = renderWeekChart(context, rec));
+  } else if (state.route === "todo_list") {
+    const items = todoItems(context);
+    const counts = safeObject(todoBoard(context).counts);
+    state.selectedItemIndex = clamp(state.selectedItemIndex, 0, Math.max(0, items.length - 1));
+    status = `${rec}TO DO · ${countLabel(state.selectedItemIndex, items.length)}${Number(counts.suggestions) ? ` · ${Number(counts.suggestions)} NEW` : ""}`;
+    body = items.length ? visibleRows(items, state.selectedItemIndex, (item) => todoRow(item, context)).join("\n") : "Nothing to do and nothing suggested";
+    footer = items.length ? "Swipe choose · Press open · Double back" : "Double back";
+  } else if (state.route === "todo_detail") {
+    const item = todoItem(state, context);
+    if (!item) {
+      status = `${rec}TO DO`;
+      body = "This item is no longer on the list";
+      footer = "Double back";
+    } else {
+      const pages = todoPages(item);
+      state.semanticPageIndex = clamp(state.semanticPageIndex, 0, pages.length - 1);
+      const when = todoDateLabel(item, context);
+      status = `${rec}${item.type === "suggestion" ? "SUGGESTED" : item.kind === "reminder" ? "REMINDER" : "TO DO"}${when ? ` · ${when}` : ""}${clean(item.priority) ? ` · ${clean(item.priority)}` : ""}${pages.length > 1 ? ` · ${state.semanticPageIndex + 1}/${pages.length}` : ""}`;
+      body = pages[state.semanticPageIndex].join("\n");
+      footer = pages.length > 1 ? "Press choose · Swipe pages · Double back" : "Press choose · Double back";
+    }
+  } else if (state.route === "todo_options") {
+    const item = todoItem(state, context);
+    const options = todoOptions(item);
+    state.selectedItemIndex = clamp(state.selectedItemIndex, 0, Math.max(0, options.length - 1));
+    status = `${rec}${item ? trimLine(item.title, 44) : "TO DO"}`;
+    body = options.length ? visibleRows(options, state.selectedItemIndex, (option) => option.label).join("\n") : "This item is no longer on the list";
+    footer = options.length ? "Swipe choose · Press confirm · Double back" : "Double back";
   } else if (state.route === "meeting_agenda") {
     const items = meetings(context);
     state.selectedItemIndex = clamp(state.selectedItemIndex, 0, Math.max(0, items.length - 1));
@@ -2677,6 +2766,7 @@ function renderG2Display(inputState, context = {}) {
       exerciseId: rendered.state.exerciseId,
       serviceId: rendered.state.serviceId,
       readerItemId: rendered.state.readerItemId,
+      todoId: rendered.state.todoId,
       readerKind: rendered.state.readerKind,
       history: rendered.state.history,
       menuOpen: rendered.state.menuOpen,
@@ -2757,9 +2847,13 @@ function reduceGesture(inputState, gestureInput, inputContext = {}) {
   } else if (state.route === "cockpit") {
     if (gesture === "tap") state = pushRoute(state, "cockpit_menu");
   } else if (state.route === "cockpit_menu") {
-    if (delta) moveIndex(state, 4, delta);
+    if (delta) moveIndex(state, 5, delta);
     else if (gesture === "tap") {
       if (state.selectedItemIndex === 0 && meetings(context).length) state = pushRoute(state, "meeting_agenda");
+      else if (state.selectedItemIndex >= 4) {
+        state = pushRoute(state, "todo_list");
+        effect = { type: "todo_refresh" };
+      }
       else if (state.selectedItemIndex === 3) {
         state = pushRoute(state, "cockpit_chart");
         effect = { type: "health_refresh" };
@@ -2770,6 +2864,24 @@ function reduceGesture(inputState, gestureInput, inputContext = {}) {
     }
   } else if (state.route === "cockpit_chart") {
     if (gesture === "tap") effect = { type: "health_refresh" };
+  } else if (state.route === "todo_list") {
+    const items = todoItems(context);
+    if (delta) moveIndex(state, items.length, delta);
+    else if (gesture === "tap" && items.length) state = pushRoute(state, "todo_detail", { todoId: clean(items[clamp(state.selectedItemIndex, 0, items.length - 1)].id) });
+  } else if (state.route === "todo_detail") {
+    const item = todoItem(state, context);
+    if (item && delta) movePage(state, todoPages(item).length, delta);
+    else if (item && gesture === "tap") state = pushRoute(state, "todo_options");
+  } else if (state.route === "todo_options") {
+    const item = todoItem(state, context);
+    const options = todoOptions(item);
+    if (delta) moveIndex(state, options.length, delta);
+    else if (gesture === "tap" && options.length) {
+      const option = options[clamp(state.selectedItemIndex, 0, options.length - 1)];
+      effect = { type: "todo_decide", id: clean(item.id), itemType: clean(item.type), decision: option.decision, title: clean(item.title) };
+      // Back to the list, past the detail of an item that is now settled.
+      while (state.route !== "todo_list" && state.history.length) state = goBack(state);
+    }
   } else if (state.route === "meeting_agenda") {
     if (delta) moveIndex(state, meetings(context).length, delta);
     else if (gesture === "tap" && meetings(context).length) state = pushRoute(state, "meeting_detail", { selectedItemIndex: state.selectedItemIndex });
@@ -3025,7 +3137,7 @@ module.exports = {
   focusBodyLayout, focusWrap, WIDE_BODY_LAYOUT, G2_GLYPH_WIDTH, G2_GLYPH_ADVANCE_AVG, G2_LINE_HEIGHT,
   TIMER_LAYOUT, answerTitle, answerHistory, answerDetailPages,
   paginateText, labelledPages, summaryTopicPages, answerPages, searchDetailPages,
-  MENU_ACTIONS, MENU_MAX_ITEMS, MENU_NAME_MAX_BYTES, contextualMenu, reduceMenuSelection,
+  todoItems, MENU_ACTIONS, MENU_MAX_ITEMS, MENU_NAME_MAX_BYTES, contextualMenu, reduceMenuSelection,
   meetingMenuItems, meetingMoreItems,
   focusHintPages, wideHintPages, hintPages,
   serviceStateLabel, servicesNeedingAttention,

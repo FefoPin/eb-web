@@ -3,6 +3,7 @@ const os = require("os");
 const path = require("path");
 const https = require("https");
 const { getDefaultConfigService } = require("./config/config_service");
+const { ianaTimezone, userTimezone, wallClockToMs, zoneByOffsets } = require("./user_timezone");
 
 const VAULT_DIR = require("./runtime_paths").vaultPath("PersonalCommandCenter", "99_Config");
 const TARGET_FILE = path.join(VAULT_DIR, "meetings.json");
@@ -120,7 +121,35 @@ function unescapeIcsText(text) {
     .replace(/\\(.)/g, "$1");
 }
 
-function parseIcsDate(propValue) {
+/**
+ * Zones the file defines itself ("Customized Time Zone"): minutes ahead of UTC,
+ * or, for one with summer time, a real zone that keeps the same hours.
+ */
+function ownZones(icsText) {
+  const zones = {};
+  for (const [, block] of icsText.matchAll(/BEGIN:VTIMEZONE([\s\S]*?)END:VTIMEZONE/g)) {
+    const name = (block.match(/^TZID:(.+?)\s*$/m) || [])[1];
+    if (!name || ianaTimezone(name)) continue;
+    // The last definition of each kind is the one in force.
+    const part = (kind) => {
+      const text = [...block.matchAll(new RegExp(`BEGIN:${kind}([\\s\\S]*?)END:${kind}`, "g"))].pop()?.[1] || "";
+      const [, sign, h, m] = text.match(/^TZOFFSETTO:([+-])(\d{2})(\d{2})/m) || [];
+      return sign ? { minutes: (sign === "-" ? -1 : 1) * (Number(h) * 60 + Number(m)), month: Number((text.match(/BYMONTH=(\d+)/) || text.match(/^DTSTART[^:]*:\d{4}(\d{2})/m) || [])[1]) } : null;
+    };
+    const standard = part("STANDARD");
+    const daylight = part("DAYLIGHT");
+    if (!standard || !daylight || standard.minutes === daylight.minutes) {
+      if (standard || daylight) zones[name] = (standard || daylight).minutes;
+      continue;
+    }
+    // South of the equator summer time starts late in the year.
+    const south = daylight.month > 6;
+    zones[name] = zoneByOffsets(south ? daylight.minutes : standard.minutes, south ? standard.minutes : daylight.minutes) || standard.minutes;
+  }
+  return zones;
+}
+
+function parseIcsDate(propValue, tzid = "", defaultTimezone = "", zones = {}) {
   // Format: 20260621T180000 or 20260621T180000Z
   const match = propValue.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z)?$/);
   if (!match) return null;
@@ -128,13 +157,16 @@ function parseIcsDate(propValue) {
   if (z) {
     return new Date(Date.UTC(y, m - 1, d, hh, mm, ss));
   }
-  // If no Z, parse as local time (will fall back to UTC for standard parsing)
-  return new Date(y, m - 1, d, hh, mm, ss);
+  // "DTSTART;TZID=Romance Standard Time": the hour belongs to THAT zone. Reading
+  // it in the computer's own moved every meeting when the laptop travelled.
+  const zone = ianaTimezone(tzid) || (typeof zones[tzid] === "string" ? zones[tzid] : "");
+  if (!zone && Number.isFinite(zones[tzid])) return new Date(Date.UTC(y, m - 1, d, hh, mm, ss) - zones[tzid] * 60000);
+  return new Date(wallClockToMs(`${y}-${m}-${d}`, `${hh}:${mm}`, zone || defaultTimezone || userTimezone()));
 }
 
 function formatInTimezone(date, timezone) {
   const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: timezone || "Europe/Paris",
+    timeZone: timezone || userTimezone(),
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -157,10 +189,11 @@ function formatInTimezone(date, timezone) {
   };
 }
 
-function parseIcs(icsText, timezone = "Europe/Paris", calendarLabel = null) {
+function parseIcs(icsText, timezone = userTimezone(), calendarLabel = null) {
   // Unfold lines: ICS wraps long lines by adding a space/tab at start of next line
   const unfolded = icsText.replace(/\r?\n[ \t]/g, "");
   const lines = unfolded.split(/\r?\n/);
+  const zones = ownZones(unfolded);
   
   const meetings = [];
   let currentEvent = null;
@@ -176,8 +209,8 @@ function parseIcs(icsText, timezone = "Europe/Paris", calendarLabel = null) {
     
     if (trimmed === "END:VEVENT") {
       if (currentEvent && currentEvent.dtstart && currentEvent.dtend && currentEvent.title) {
-        const start = parseIcsDate(currentEvent.dtstart);
-        const end = parseIcsDate(currentEvent.dtend);
+        const start = parseIcsDate(currentEvent.dtstart, currentEvent.dtstartZone, timezone, zones);
+        const end = parseIcsDate(currentEvent.dtend, currentEvent.dtendZone, timezone, zones);
         
         if (start && end && currentEvent.status !== "CANCELLED") {
           const startFormatted = formatInTimezone(start, timezone);
@@ -207,11 +240,14 @@ function parseIcs(icsText, timezone = "Europe/Paris", calendarLabel = null) {
       
       // Clean property key (e.g. DTSTART;TZID=Europe/Paris -> DTSTART)
       const cleanKey = propKeyPart.split(";")[0].toUpperCase();
+      const tzid = (propKeyPart.match(/;TZID="?([^";]+)"?/i) || [])[1] || "";
       
       if (cleanKey === "DTSTART") {
         currentEvent.dtstart = propVal;
+        currentEvent.dtstartZone = tzid;
       } else if (cleanKey === "DTEND") {
         currentEvent.dtend = propVal;
+        currentEvent.dtendZone = tzid;
       } else if (cleanKey === "SUMMARY") {
         currentEvent.title = unescapeIcsText(propVal);
       } else if (cleanKey === "DESCRIPTION") {
@@ -237,18 +273,7 @@ async function sync(options = {}) {
 
   const targetFile = options.targetFile || TARGET_FILE;
 
-  // Load existing meetings to preserve timezone if meetings.json exists
-  let timezone = options.timezone || "";
-  if (!timezone) {
-    try { timezone = getDefaultConfigService().get("profile.timezone", ""); } catch {}
-  }
-  if (fs.existsSync(targetFile)) {
-    try {
-      const existing = JSON.parse(fs.readFileSync(targetFile, "utf8"));
-      if (!timezone && existing.timezone) timezone = existing.timezone;
-    } catch (e) {}
-  }
-  timezone ||= "Europe/Paris";
+  const timezone = options.timezone || userTimezone();
 
   // Each account is fetched independently so one broken/expired link (e.g. a
   // revoked ICS subscription) doesn't wipe out the other working calendars.

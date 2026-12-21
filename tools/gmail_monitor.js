@@ -1,6 +1,6 @@
 const https = require("https");
 const { getDefaultConfigService } = require("./config/config_service");
-const { createAction, listActions } = require("./actions_manager");
+const { addSuggestions } = require("./action_suggestions");
 const { credentials, refreshAccessToken } = require("./google_calendar_sync");
 
 const GMAIL_HOST = "gmail.googleapis.com";
@@ -110,22 +110,15 @@ function isCloudflareLimitAlert(message) {
     && (text.includes("durable objects") || text.includes("daily operation limit") || text.includes("limit exceeded"));
 }
 
-function actionExistsForMessage(message, options = {}) {
-  return listActions(options).some((action) => action.metadata.source === "gmail" && action.metadata.source_id === message.id);
-}
-
-function createActionForCloudflareAlert(message, options = {}) {
-  if (actionExistsForMessage(message, options)) {
-    return { created: false, reason: "duplicate", message };
-  }
-  const action = createAction({
+// An alert is a suggestion, like everything else a machine finds. The same
+// alert sent every day repeats the title, and addSuggestions drops repeats.
+function suggestActionForCloudflareAlert(message, options = {}) {
+  const [suggestion] = addSuggestions([{
     title: `Investigar Cloudflare: ${message.subject || "alerta de limite"}`,
     source: "gmail",
-    source_id: message.id,
     project: "Even G2",
     priority: "high",
-    tags: ["gmail", "cloudflare", "infra"],
-    notes: [
+    description: [
       `Email Gmail: ${message.id}`,
       `Thread: ${message.threadId || ""}`,
       `From: ${message.from || ""}`,
@@ -135,8 +128,8 @@ function createActionForCloudflareAlert(message, options = {}) {
       "",
       "Hipotese atual: Durable Objects mantidos acordados por WebSocket sem hibernation ou long-polling persistente.",
     ].join("\n"),
-  }, options);
-  return { created: true, action, message };
+  }], options);
+  return suggestion ? { created: true, suggestion, message } : { created: false, reason: "duplicate", message };
 }
 
 async function syncGmailCloudflareAlerts(options = {}) {
@@ -172,7 +165,7 @@ async function syncGmailCloudflareAlerts(options = {}) {
     return { synced: false, reason: "error", query, messages: [], created: [], error: error.message };
   }
   const alerts = messages.filter(isCloudflareLimitAlert);
-  const created = alerts.map((message) => createActionForCloudflareAlert(message, options));
+  const created = alerts.map((message) => suggestActionForCloudflareAlert(message, options));
   return {
     synced: true,
     query,
@@ -198,7 +191,7 @@ if (require.main === module) runCli(process.argv).catch((error) => {
 });
 
 module.exports = {
-  createActionForCloudflareAlert,
+  suggestActionForCloudflareAlert,
   getGmailMessageMetadata,
   gmailAccessToken,
   isCloudflareLimitAlert,

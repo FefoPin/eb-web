@@ -83,7 +83,7 @@ function saveSession(session, file = SESSION_FILE) {
 function weekdayKey(dateArg, timezone) {
   const date = dateArg ? new Date(`${dateArg}T12:00:00Z`) : new Date();
   return new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone || "Europe/Paris",
+    timeZone: timezone || require("./user_timezone").userTimezone(),
     weekday: "long",
   }).format(date).toLowerCase();
 }

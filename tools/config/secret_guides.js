@@ -176,6 +176,49 @@
     return { purpose: pick(lang, LABELS.purpose), free: pick(lang, LABELS.free), how: pick(lang, LABELS.how), create: pick(lang, LABELS.create), recommended: pick(lang, LABELS.recommended) };
   }
 
+  // What happened to a key, in words. `saved` says whether this follows a save;
+  // `result` is POST /v1/config/test/<id> {online:true}, or null while testing.
+  const KEY_TEXT = {
+    saving: ["Salvando…", "Saving…", "Enregistrement…"],
+    testing: ["Testando com o serviço…", "Testing with the service…", "Test auprès du service…"],
+    saved: ["✓ Salva.", "✓ Saved.", "✓ Enregistrée."],
+    live: ["✓ Funcionando: o serviço aceitou a chave.", "✓ Working: the service accepted the key.", "✓ Fonctionne : le service a accepté la clé."],
+    credit: ["O teste não mostra o saldo da conta.", "The test does not show the account balance.", "Le test n’indique pas le solde du compte."],
+    limited: ["⚠ A chave existe, mas com permissões limitadas. Crie outra com acesso total (“All”).", "⚠ The key exists but has limited permissions. Create one with full access (“All”).", "⚠ La clé existe, mais avec des droits limités. Créez-en une avec accès complet (« All »)."],
+    rejected: ["✕ O serviço recusou a chave. Confira se copiou inteira ou crie outra.", "✕ The service refused the key. Check that you copied all of it, or create another.", "✕ Le service a refusé la clé. Vérifiez que vous l’avez copiée en entier, ou créez-en une autre."],
+    blocked: ["⚠ Esta rede bloqueia o serviço, então não deu para testar. Tente em outra rede.", "⚠ This network blocks the service, so it could not be tested. Try another network.", "⚠ Ce réseau bloque le service : test impossible. Essayez un autre réseau."],
+    unknown: ["⚠ Não deu para confirmar agora: sem internet, serviço fora do ar ou uma rede de empresa que o bloqueia. Teste de novo mais tarde ou em outra rede.", "⚠ Could not confirm right now: offline, service down, or a company network blocking it. Test again later or on another network.", "⚠ Impossible de confirmer : hors ligne, service indisponible ou réseau d’entreprise qui le bloque. Réessayez plus tard ou sur un autre réseau."],
+    missing: ["Nenhuma chave salva. Cole a chave e clique em Salvar.", "No key saved. Paste the key and click Save.", "Aucune clé enregistrée. Collez la clé et cliquez sur Enregistrer."],
+    untestable: ["Esta não tem teste automático.", "There is no automatic test for this one.", "Pas de test automatique pour celle-ci."],
+    typed: ["Falta clicar em Salvar.", "Now click Save.", "Il reste à cliquer sur Enregistrer."],
+    shadowed: ["⚠ Este computador tem a variável {name}, que tem prioridade: é ela que está em uso, não a chave salva aqui. Apague essa variável no sistema e reinicie o Even Brain.", "⚠ This computer has the variable {name}, which takes priority: it is in use, not the key saved here. Delete that variable in the system and restart Even Brain.", "⚠ Cet ordinateur a la variable {name}, qui est prioritaire : c’est elle qui est utilisée, pas la clé enregistrée ici. Supprimez-la du système et redémarrez Even Brain."],
+    empty: ["Cole a chave antes de salvar.", "Paste the key before saving.", "Collez la clé avant d’enregistrer."],
+    failed: ["✕ Não foi salva:", "✕ Not saved:", "✕ Non enregistrée :"],
+    test: ["Testar", "Test", "Tester"],
+    paste: ["Cole a chave aqui", "Paste the key here", "Collez la clé ici"],
+    save: ["Salvar", "Save", "Enregistrer"],
+    replace: ["Trocar", "Replace", "Remplacer"],
+    remove: ["Remover", "Remove", "Supprimer"],
+    removed: ["Chave removida.", "Key removed.", "Clé supprimée."],
+    badgeSaved: ["SALVA", "SAVED", "ENREGISTRÉE"],
+    badgeEmpty: ["SEM CHAVE", "NO KEY", "AUCUNE CLÉ"],
+    savedOn: ["salva em", "saved on", "enregistrée le"],
+  };
+  function keyText(name, lang = "en") { return pick(lang, KEY_TEXT[name]); }
+
+  /** { kind: "ok" | "warn" | "bad", text } for a finished test. */
+  function keyResult(result, lang = "en", { saved = false } = {}) {
+    const state = KEY_TEXT[result?.state] ? result.state : "unknown";
+    const kind = { live: "ok", untestable: saved ? "ok" : "warn", rejected: "bad", missing: "warn" }[state] || "warn";
+    const parts = [];
+    if (saved) parts.push(keyText("saved", lang));
+    parts.push(keyText(state, lang));
+    if (state === "live" && GUIDES[result.id] && ["paid", "credit"].includes(GUIDES[result.id].free)) parts.push(keyText("credit", lang));
+    if (result?.testedTyped && state === "live") parts.push(keyText("typed", lang));
+    if (result?.shadowedBy) return { kind: "warn", text: [...parts, keyText("shadowed", lang).replace("{name}", result.shadowedBy)].join(" ") };
+    return { kind, text: parts.join(" ") };
+  }
+
   // What the meeting assistant still lacks. Transcription runs on any live
   // engine (Soniox, Deepgram) or a chunked one (Groq, OpenAI Whisper); tips and
   // sumexamples run on any AI key, Groq included (it is generateText's last
@@ -192,5 +235,5 @@
     return result;
   }
 
-  return { GUIDES, FREE_CHECKED_ON, guideFor, startFree, labels, missingStarterKeys, STARTER_NEEDS };
+  return { GUIDES, FREE_CHECKED_ON, guideFor, startFree, labels, keyText, keyResult, missingStarterKeys, STARTER_NEEDS };
 }));

@@ -50,7 +50,7 @@ function appendLog(root, run) {
     `## ${run.finished_at} - ${run.status}`,
     "",
     `- Reunioes processadas: ${run.meetings.processed}`,
-    `- Acoes criadas de reunioes: ${run.meetings.actions_created}`,
+    `- Acoes sugeridas de reunioes: ${run.meetings.actions_created}`,
     `- Google Calendar: ${run.google_calendar.synced ? `${run.google_calendar.meetings} eventos` : run.google_calendar.reason}`,
     `- Gmail Cloudflare: ${run.gmail_cloudflare.synced ? `${run.gmail_cloudflare.alerts} alertas, ${run.gmail_cloudflare.actions_created} acoes novas` : run.gmail_cloudflare.reason}`,
     `- Acoes abertas no vault: ${run.actions.open}`,
@@ -149,7 +149,7 @@ async function runBrainSync(options = {}) {
     meetings: {
       processed: meetings.filter((item) => item.processed).length,
       skipped: meetings.filter((item) => !item.processed).length,
-      actions_created: meetings.reduce((sum, item) => sum + (item.actions?.length || 0), 0),
+      actions_created: meetings.reduce((sum, item) => sum + (item.suggestions?.length || 0), 0),
     },
     google_calendar: {
       synced: googleCalendar.synced === true,

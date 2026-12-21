@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { rezoneMeeting, userTimezone } = require("./user_timezone");
 
 const ROOT_DIR = require("./runtime_paths").vaultRoot();
 const LEGACY_VAULT_DIR = path.join(ROOT_DIR, "PersonalCommandCenter", "99_Config");
@@ -44,13 +45,17 @@ function meetingKey(meeting) {
   ].join("|");
 }
 
-function mergeMeetingSources(sources) {
+/**
+ * One list from the Google and Outlook caches, on the wall clock of `timezone`.
+ * Each cache says which zone its times are in, so changing the setting (or
+ * travelling) moves every meeting at once, without waiting for the next sync.
+ */
+function mergeMeetingSources(sources, timezone = userTimezone()) {
   const meetings = [];
   const seen = new Set();
-  let timezone = "Europe/Paris";
   for (const source of sources.filter(Boolean)) {
-    timezone = source.timezone || timezone;
-    for (const meeting of source.meetings || []) {
+    for (const cached of source.meetings || []) {
+      const meeting = rezoneMeeting(cached, source.timezone || timezone, timezone);
       const key = meetingKey(meeting);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -70,7 +75,7 @@ function loadDefaultMeetings(files = DEFAULT_DATA_FILES) {
 function currentDateStr(dateArg, timezone) {
   const date = dateArg ? new Date(`${dateArg}T12:00:00Z`) : new Date();
   const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: timezone || "Europe/Paris",
+    timeZone: timezone || userTimezone(),
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -91,13 +96,14 @@ function isCalendarQuery(question) {
 }
 
 function answerCalendarQuestion(question, options = {}) {
-  const data = options.file ? loadMeetings(options.file) : loadDefaultMeetings(options.files);
+  const cached = options.file ? loadMeetings(options.file) : null;
+  const data = options.file ? (cached && mergeMeetingSources([cached])) : loadDefaultMeetings(options.files);
   if (!data) {
     return "Agenda: sem reuniões hoje ou arquivo de agenda não configurado.";
   }
 
   const query = normalizeText(question);
-  const timezone = data.timezone || options.timezone || "Europe/Paris";
+  const timezone = data.timezone || options.timezone || userTimezone();
   const targetDate = currentDateStr(options.date, timezone);
 
   // Filter meetings for the target date

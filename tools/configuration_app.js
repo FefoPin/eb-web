@@ -19,6 +19,11 @@ let doctor = null;
 let dirty = false;
 let busy = false;
 let secretFilter = "";
+// Per key: what was typed and not saved, and what happened last. render() rebuilds
+// the page (Doctor alone does it seconds after opening), and used to erase both:
+// the pasted key vanished before Save, and "saved" vanished before anyone read it.
+const secretDrafts = {};
+const secretResults = {};
 let importPreview = null;
 let importPayload = null;
 let fieldErrors = {};
@@ -177,16 +182,29 @@ function secretPurpose(id) {
   if (id.startsWith("integrations.")) return "Optional integration";
   return "Optional capability";
 }
+const keyWord = (name) => window.EBSecretGuides ? window.EBSecretGuides.keyText(name, uiLang()) : name;
+function secretState(id) {
+  const result = secretResults[id];
+  return `<div class="secret-result ${esc(result?.kind || "")}" role="status">${esc(result?.text || "")}</div>`;
+}
+function secretCard(secret) {
+  const id = esc(secret.id);
+  const typed = Boolean(secretDrafts[secret.id]);
+  const saving = secretResults[secret.id]?.kind === "busy";
+  const when = secret.updatedAt && Number.isFinite(Date.parse(secret.updatedAt)) ? ` · ${keyWord("savedOn")} ${new Date(secret.updatedAt).toLocaleString(uiLang(), { dateStyle: "short", timeStyle: "short" })}` : "";
+  const badge = `<span class="key-badge ${secret.configured ? "saved" : ""}">${secret.configured ? "✓ " : ""}${esc(keyWord(secret.configured ? "badgeSaved" : "badgeEmpty"))}</span><span class="hint">${esc(when)}</span>`;
+  return `<div class="secret-card" id="secret-${esc(secret.id.replaceAll(".", "-"))}"><div class="secret-name"><b>${esc(secret.label)}</b><div class="key-line">${badge}</div>${secretGuide(secret.id)}</div><div class="secret-entry"><input class="input secret-input" aria-label="${esc(secret.label)}" type="password" autocomplete="new-password" placeholder="${secret.configured ? "••••••••••••" : esc(keyWord("paste"))}" data-secret="${id}">${secretState(secret.id)}</div><div class="actions"><button class="btn secret-online" data-secret="${id}" ${saving || !(secret.configured || typed) ? "disabled" : ""}>${esc(keyWord("test"))}</button><button class="btn primary secret-save" data-secret="${id}" ${saving || !typed ? "disabled" : ""}>${esc(keyWord(secret.configured ? "replace" : "save"))}</button>${secret.configured ? `<button class="btn danger secret-delete" data-secret="${id}">${esc(keyWord("remove"))}</button>` : ""}</div></div>`;
+}
 function secrets() {
   const groups = {};
   const filtered = payload.secrets.filter((secret) => !secretFilter || `${secret.label} ${secret.id} ${secret.group}`.toLowerCase().includes(secretFilter.toLowerCase()));
   filtered.forEach((secret) => (groups[secret.group] ||= []).push(secret));
-  const content = Object.entries(groups).map(([group, items]) => `<div class="section-title"><div><h2>${esc(group)} <span class="hint">${items.filter((item) => item.configured).length}/${items.length} configured</span></h2><p>Full values are never returned after save.</p></div></div><section class="card">${items.map((secret) => `<div class="secret-card" id="secret-${esc(secret.id.replaceAll(".", "-"))}"><div class="secret-name"><b>${esc(secret.label)}</b><span>${secret.configured ? "CONFIGURED" : "NOT CONFIGURED"} · ${esc(secret.source || "none")}</span>${secretGuide(secret.id)}</div><input class="input secret-input" aria-label="${esc(secret.label)} credential" type="password" autocomplete="new-password" placeholder="${secret.configured ? "Enter a replacement value" : "Enter credential"}" data-secret="${esc(secret.id)}"><div class="actions"><button class="btn secret-test" data-secret="${esc(secret.id)}">Check saved</button>${secret.id === "ai.openai.api_key" && secret.configured ? `<button class="btn secret-online" data-secret="${esc(secret.id)}">Verify online</button>` : ""}<button class="btn primary secret-save" data-secret="${esc(secret.id)}">Save</button>${secret.configured ? `<button class="btn danger secret-delete" data-secret="${esc(secret.id)}">Remove</button>` : ""}</div></div>`).join("")}</section>`).join("");
+  const content = Object.entries(groups).map(([group, items]) => `<div class="section-title"><div><h2>${esc(group)} <span class="hint">${items.filter((item) => item.configured).length}/${items.length} configured</span></h2><p>Full values are never returned after save.</p></div></div><section class="card">${items.map(secretCard).join("")}</section>`).join("");
   // Where the keys actually are, said once, in plain words: this page IS the
   // single place for credentials; the file behind it is encrypted and cannot
   // be read by opening it.
   const storeFile = `${payload.dataDirectory || ""}${/\\/.test(payload.dataDirectory || "") ? "\\" : "/"}secrets`;
-  return `<section class="card"><h3>All your API keys live here</h3><p>This page is the one place to add, replace, check or remove every key Even Brain uses. They are saved encrypted for your user account (Windows DPAPI; a restricted-permission file on macOS) in <span class="mono">${esc(storeFile)}</span>, so opening that folder shows nothing readable — manage them here. Each card links to where to get the key. Keys are never exported, never shown back after saving, and never go into Git.</p></section>${startFreeCard()}<div class="secret-toolbar"><input id="secretSearch" class="input" type="search" placeholder="Filter credentials" value="${esc(secretFilter)}"><span class="hint">${filtered.length} of ${payload.secrets.length} shown</span></div>${content || '<div class="banner">No credentials match this filter.</div>'}<div id="secretNotice" class="notice"></div>`;
+  return `<section class="card"><h3>All your API keys live here</h3><p>This page is the one place to add, replace, check or remove every key Even Brain uses. They are saved encrypted for your user account (Windows DPAPI; a restricted-permission file on macOS) in <span class="mono">${esc(storeFile)}</span>, so opening that folder shows nothing readable — manage them here. Each card links to where to get the key. Keys are never exported, never shown back after saving, and never go into Git.</p></section>${startFreeCard()}<div class="secret-toolbar"><input id="secretSearch" class="input" type="search" placeholder="Filter credentials" value="${esc(secretFilter)}"><span class="hint">${filtered.length} of ${payload.secrets.length} shown</span></div>${content || '<div class="banner">No credentials match this filter.</div>'}`;
 }
 
 function integrationStatus(id) { const check = doctorCheck(id); return check ? status(check.status) : status("CHECKING"); }
@@ -239,7 +257,15 @@ function advanced() { return `<div class="grid"><section class="card"><h3>Local 
 
 const VIEWS = { overview, setup, configuration, secrets, integrations, storage, devices, migration, doctor: doctorView, transfer, guide, advanced };
 function render() {
+  // A Doctor result arriving while someone types must not take the field away.
+  const typing = document.activeElement?.classList?.contains("secret-input") ? document.activeElement.dataset.secret : "";
+  const caret = typing ? document.activeElement.selectionStart : null;
   renderNav(); header(); $("#content").innerHTML = VIEWS[active](); bind();
+  if (typing) {
+    const field = document.querySelector(`.secret-input[data-secret="${CSS.escape(typing)}"]`);
+    field?.focus({ preventScroll: true });
+    try { field?.setSelectionRange(caret, caret); } catch { /* not a text field */ }
+  }
   requestAnimationFrame(() => {
     if (focusId) {
       const secretNode = document.getElementById(`secret-${focusId.replaceAll(".", "-")}`);
@@ -262,8 +288,21 @@ function bind() {
   document.querySelectorAll(".secret-save").forEach((button) => { button.onclick = () => saveSecret(button.dataset.secret); });
   document.querySelectorAll("[data-jump-secret]").forEach((button) => { button.onclick = () => { const node = document.getElementById(`secret-${button.dataset.jumpSecret.replaceAll(".", "-")}`); if (node) { node.scrollIntoView({ behavior: "smooth", block: "center" }); node.querySelector("input")?.focus(); } }; });
   document.querySelectorAll(".secret-delete").forEach((button) => { button.onclick = () => deleteSecret(button.dataset.secret); });
-  document.querySelectorAll(".secret-test").forEach((button) => { button.onclick = () => testSecret(button.dataset.secret, false); });
-  document.querySelectorAll(".secret-online").forEach((button) => { button.onclick = () => testSecret(button.dataset.secret, true); });
+  document.querySelectorAll(".secret-online").forEach((button) => { button.onclick = () => testSecret(button.dataset.secret); });
+  document.querySelectorAll(".secret-input").forEach((input) => {
+    const id = input.dataset.secret;
+    input.value = secretDrafts[id] || "";
+    input.oninput = () => {
+      secretDrafts[id] = input.value;
+      const card = input.closest(".secret-card");
+      const typed = Boolean(input.value.trim());
+      card.querySelector(".secret-save").disabled = !typed;
+      card.querySelector(".secret-online").disabled = !typed && !payload.secrets.find((item) => item.id === id)?.configured;
+      delete secretResults[id];
+      card.querySelector(".secret-result").textContent = "";
+    };
+    input.onkeydown = (event) => { if (event.key === "Enter") saveSecret(id); };
+  });
   if ($("#secretSearch")) $("#secretSearch").oninput = (event) => { secretFilter = event.target.value; const cursor = event.target.selectionStart; render(); const next = $("#secretSearch"); next.focus(); next.setSelectionRange(cursor, cursor); };
   if ($("#doctorButton")) $("#doctorButton").onclick = () => runDoctor(false);
   if ($("#onlineDoctor")) $("#onlineDoctor").onclick = () => runDoctor(true);
@@ -311,21 +350,40 @@ async function runDoctor(online = false, quiet = false) {
   catch (error) { doctor = { summary: { ready: 0, attention: 1, optional: 0 }, checks: [{ id: "doctor", label: "Doctor", status: "CONNECTION_FAILED", detail: error.message }] }; render(); }
 }
 async function refreshSecretsPreservingDraft() { const currentDraft = draft; await load({ preserveDraft: true }); draft = currentDraft; render(); }
+function showSecretResult(id, kind, text) {
+  secretResults[id] = { kind, text };
+  if (active === "secrets") render();
+}
+async function testKeyOnline(id, value) {
+  return api(`/v1/config/test/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ online: true, ...(value ? { value } : {}) }) });
+}
 async function saveSecret(id) {
-  const input = document.querySelector(`.secret-input[data-secret="${CSS.escape(id)}"]`); const value = input?.value; const notice = $("#secretNotice"); notice?.classList.remove("error");
-  if (!value) { if (notice) notice.textContent = "Enter a value first."; return; }
-  try { await api(`/v1/config/secrets/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ value }) }); input.value = ""; await refreshSecretsPreservingDraft(); if ($("#secretNotice")) $("#secretNotice").textContent = "Credential saved securely. Unsaved configuration edits were preserved."; await runDoctor(false, true); }
-  catch (error) { if (notice) { notice.textContent = error.message; notice.classList.add("error"); } }
+  const G = window.EBSecretGuides;
+  const value = String(secretDrafts[id] || "").trim();
+  if (!value) { showSecretResult(id, "warn", keyWord("empty")); return; }
+  showSecretResult(id, "busy", keyWord("saving"));
+  try { await api(`/v1/config/secrets/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ value }) }); }
+  catch (error) { showSecretResult(id, "bad", `${keyWord("failed")} ${error.message}`); return; }
+  if (String(secretDrafts[id] || "").trim() === value) delete secretDrafts[id];
+  await refreshSecretsPreservingDraft().catch(() => {});
+  // Saved is a fact already; the test only adds whether it works.
+  showSecretResult(id, "busy", `${keyWord("saved")} ${keyWord("testing")}`);
+  try {
+    const result = G.keyResult(await testKeyOnline(id), uiLang(), { saved: true });
+    showSecretResult(id, result.kind, result.text);
+  } catch { showSecretResult(id, "warn", `${keyWord("saved")} ${keyWord("unknown")}`); }
+  await runDoctor(false, true);
 }
 async function deleteSecret(id) {
   if (!confirm("Remove this credential? Legacy fallback will remain blocked.")) return;
-  try { await api(`/v1/config/secrets/${encodeURIComponent(id)}`, { method: "DELETE" }); await refreshSecretsPreservingDraft(); if ($("#secretNotice")) $("#secretNotice").textContent = "Credential removed. Unsaved configuration edits were preserved."; await runDoctor(false, true); }
-  catch (error) { if ($("#secretNotice")) $("#secretNotice").textContent = error.message; }
+  try { await api(`/v1/config/secrets/${encodeURIComponent(id)}`, { method: "DELETE" }); await refreshSecretsPreservingDraft(); showSecretResult(id, "warn", keyWord("removed")); await runDoctor(false, true); }
+  catch (error) { showSecretResult(id, "bad", error.message); }
 }
-async function testSecret(id, online) {
-  const notice = $("#secretNotice"); if (notice) { notice.classList.remove("error"); notice.textContent = online ? "Verifying online…" : "Checking saved credential…"; }
-  try { const result = await api(`/v1/config/test/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ online }) }); const check = result.checks?.[0]; if (notice) notice.textContent = `${result.status || check?.status || "CHECKED"} — ${result.detail || check?.detail || "No secret value exposed."}`; }
-  catch (error) { if (notice) { notice.textContent = error.message; notice.classList.add("error"); } }
+async function testSecret(id) {
+  const value = String(secretDrafts[id] || "").trim();
+  showSecretResult(id, "busy", keyWord("testing"));
+  try { const result = window.EBSecretGuides.keyResult(await testKeyOnline(id, value), uiLang()); showSecretResult(id, result.kind, result.text); }
+  catch (error) { showSecretResult(id, "bad", error.message); }
 }
 async function connectGoogle() { try { const result = await api("/v1/auth/google/start", { method: "POST", body: "{}" }); showToast(result.message || "Google connection opened."); } catch (error) { showToast(`Google: ${error.message}`); } }
 async function importGoogleCredentials(event) {
