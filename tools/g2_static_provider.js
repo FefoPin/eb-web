@@ -1995,6 +1995,7 @@ async function applyG2SimulatorGesture(gesture, options = {}) {
     effectResult = { ok: true, type: "voice_cancel" };
   } else if (reduced.effect?.type === "dismiss_qa") {
     const event = qaEngine.dismiss(reduced.effect.id, "g2");
+    answerStage.dismiss(reduced.effect.id);
     effectResult = { ok: !!event, type: "dismiss_qa", event };
   } else if (reduced.effect) {
     effectResult = { ok: true, ...reduced.effect };
@@ -3221,6 +3222,7 @@ function createServer(options = {}) {
       meetingModeSettings.writeSettings(runtimePaths.vaultRoot(), { mode: resolved });
       interviewDetector.dismiss();
       qaEngine.setMode(resolved);
+      answerStage.clear();
       interviewState.lastHint = null;
       interviewState.lastHintAt = 0;
       interviewerState.lastHint = null;
@@ -5112,6 +5114,24 @@ Retorne a resposta estruturada em seções markdown exatamente assim:` +
       return sendJson(res, 200, { ok: true, strategy, hints: qaEngine.getRecent(Number(url.searchParams.get("limit") || 20)) });
     }
 
+    // What is on screen, what waits behind it, and the user's say over both.
+    if (url.pathname === "/v1/answers/stage") {
+      if (req.method === "POST") {
+        const { action, id } = JSON.parse((await readBody(req)) || "{}");
+        const actions = {
+          next: () => answerStage.next(),
+          previous: () => answerStage.previous(),
+          pin: () => { answerStage.pin(true); return answerStage.pinned; },
+          unpin: () => { answerStage.pin(false); return true; },
+          dismiss: () => answerStage.dismiss(String(id || "")),
+        };
+        if (!Object.hasOwn(actions, action)) return sendJson(res, 400, { ok: false, error: "unknown_answer_action" });
+        const done = actions[action]();
+        return sendJson(res, 200, { ok: true, done, stage: { ...answerStage.snapshot(), mode: meetingSession.mode } });
+      }
+      if (req.method === "GET") return sendJson(res, 200, { ok: true, stage: { ...answerStage.snapshot(), mode: meetingSession.mode } });
+    }
+
     if (req.method === "GET" && url.pathname === "/v1/qa/status") {
       return sendJson(res, 200, qaEngine.getStatus());
     }
@@ -5137,7 +5157,10 @@ Retorne a resposta estruturada em seções markdown exatamente assim:` +
       const event = qaEngine.getRecent(200).find((item) => item.id === id);
       if (!event) return sendJson(res, 404, { ok: false, error: "qa_event_not_found" });
       try {
-      if (operation === "dismiss") return sendJson(res, 200, { ok: true, event: qaEngine.dismiss(id) });
+      if (operation === "dismiss") {
+        answerStage.dismiss(id);
+        return sendJson(res, 200, { ok: true, event: qaEngine.dismiss(id) });
+      }
       if (operation === "feedback") return sendJson(res, 200, { ok: true, event: qaEngine.feedback(id, body.useful === true || body.rating === "useful", body.reason || "") });
       if (operation === "create-action") {
         if (event.convertedActionId) {
@@ -7070,6 +7093,7 @@ function broadcastStreamingPartial(provider) {
 
   const partial = currentStreamingPartial();
   if (!partial) return;
+  answerStage.noteSpeech();
   // Interview early detection from stable partials (speculative retrieval
   // only — nothing renders from a partial). Must never affect the fast path.
   if (getMode(meetingSession.mode).assistanceStrategy === "candidate_answer") {
@@ -7431,6 +7455,7 @@ function commitMeetingTranscriptText(text, meta = {}) {
   // Not written to the log file (one line per segment would drown it); the
   // pipeline view only needs the rate and the latest text.
   pipelineMonitor.record({ event: "transcript_committed", text: cleanText, provider });
+  answerStage.noteSegment(cleanText);
   // Fire-and-forget copilot path. enqueueFinal only appends to a bounded
   // in-memory queue and schedules background work; transcript commit/display/
   // persistence never await retrieval or a model call.
@@ -7913,6 +7938,8 @@ function resetMeetingSession() {
   meetingState.cueKeys = new Set();
   meetingState.triggeredTopics = new Set();
   qaEngine.reset();
+  answerStage.reset(meetingSession.sessionId);
+  answerStage.changed(); // open panels drop the previous meeting's answer
   interviewState.lastHint = null;
   interviewState.lastHintAt = 0;
   interviewCopilot.reset();
@@ -8467,6 +8494,37 @@ function pulseAudioStartCommand() {
   }
 }
 
+// The answer on screen and the queue behind it (tools/answer_stage.js). Every
+// mode's answers go through here, so the panel, the mini window and the glasses
+// follow one rule: an answer being read is never replaced under the reader.
+const { AnswerStage } = require("./answer_stage");
+const answerStage = new AnswerStage({
+  onChange: (stage) => broadcast({ type: "answer_stage", stage: { ...stage, mode: meetingSession.mode } }),
+});
+const answerStageTimer = setInterval(() => { if (meetingSession.recording) answerStage.tick(); }, 500);
+if (typeof answerStageTimer.unref === "function") answerStageTimer.unref();
+
+function offerQaEvent(event) {
+  const isQuestion = event.type === "QUESTION";
+  return answerStage.offer({
+    id: event.id, sessionId: event.sessionId,
+    kind: isQuestion ? "answer" : "note", noteType: event.type,
+    question: event.triggerText || "",
+    answer: event.suggestedResponse || event.suggestion || "",
+    keyPoints: event.keyPoints || [], payload: event,
+  });
+}
+
+function offerHint(hint, strategy) {
+  const interviewer = strategy === "interviewer_question";
+  return answerStage.offer({
+    id: hint.id, sessionId: meetingSession.sessionId, strategy,
+    question: interviewer ? "" : (hint.questionText || ""),
+    answer: interviewer ? (hint.primaryQuestion || "") : (hint.shortAnswer || hint.standardAnswer || hint.note || ""),
+    keyPoints: hint.keyPoints || [], payload: hint, latestOnly: interviewer,
+  });
+}
+
 const MeetingQaEngine = require("./meeting_qa_engine");
 const qaEngine = new MeetingQaEngine(
   (answer, question, sessionId) => {
@@ -8474,7 +8532,9 @@ const qaEngine = new MeetingQaEngine(
     // async answer never pollutes a fresh meeting's Q&A log.
     if (sessionId !== undefined && sessionId !== meetingSession.sessionId) return;
     meetingState.qaLog.push({ time: new Date().toISOString(), question, answer });
-    broadcast({ type: "qa", text: answer });
+    // `auto` keeps it out of the panel's action log: that line sits above the
+    // answer being read and used to be overwritten by every new one.
+    broadcast({ type: "qa", text: answer, auto: true });
   },
   // Proactive IRIS-style cue sink: typed cues generated from the live transcript
   // by the active mode. Reuses addMeetingCue so they flow to the same UI/HUD.
@@ -8519,7 +8579,10 @@ const qaEngine = new MeetingQaEngine(
       answerLanguage: readUiSettings().language,
     }),
     isSessionCurrent: (sessionId) => sessionId === meetingSession.sessionId,
-    onEvent: (event) => broadcast({ type: "qa_event", event }),
+    onEvent: (event) => {
+      broadcast({ type: "qa_event", event });
+      if (event.sessionId === meetingSession.sessionId) offerQaEvent(event);
+    },
     startupProbe: require.main === module,
   }
 );
@@ -8615,6 +8678,7 @@ const interviewCopilot = new InterviewCopilot({
     const g2 = interviewHintG2Payload(hint);
     broadcast({ type: "interview_hint", hint, g2 });
     broadcast({ type: "live_hint", strategy: "candidate_answer", hint, g2 });
+    offerHint(hint, "candidate_answer");
   },
 });
 const interviewState = { lastHint: null, lastHintAt: 0 };
@@ -8645,6 +8709,7 @@ const interviewerHints = new InterviewerHints({
       hint,
       g2: interviewerHintG2Payload(hint),
     });
+    offerHint(hint, "interviewer_question");
   },
 });
 const interviewerState = { lastHint: null, lastHintAt: 0 };
@@ -8806,9 +8871,10 @@ function interviewG2Context() {
     return { interviewActive: false, liveHintsActive: false };
   }
   const isInterviewer = mode.assistanceStrategy === "interviewer_question";
-  const state = isInterviewer ? interviewerState : interviewState;
-  const fresh = state.lastHint && Date.now() - state.lastHintAt <= INTERVIEW_HINT_G2_TTL_MS;
-  const hint = fresh ? state.lastHint : null;
+  // The same answer the panel shows, for as long as it is being read.
+  const shown = answerStage.current?.strategy === mode.assistanceStrategy ? answerStage.current : null;
+  const fresh = shown && (!answerStage.finished() || Date.now() - shown.shownAt <= INTERVIEW_HINT_G2_TTL_MS);
+  const hint = fresh ? shown.payload : null;
   return {
     interviewActive: true,
     liveHintsActive: true,
@@ -11717,6 +11783,10 @@ function setupWebSocketServer(server, options = {}) {
             ws.send(JSON.stringify({ type: "browser_audio_ready" }));
             return;
           }
+          if (payload.type === "voice_activity") {
+            if (meetingSession.recording) answerStage.setVoice(payload);
+            return;
+          }
           if (payload.type === "pc_audio_state") {
             handlePcAudioState(payload);
             broadcastStatus();
@@ -11942,6 +12012,7 @@ module.exports = {
   meetingSession,
   runtimeLanguageDetector,
   qaEngine,
+  answerStage,
   createActionFromQaEvent,
   // Test seams for the capture-health/observability work.
   computeMeetingHealth,

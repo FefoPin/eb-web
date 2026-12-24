@@ -2,12 +2,64 @@
  * the browser. Exported for deterministic permission/lifecycle tests. */
 (function (root) {
   "use strict";
+  // Is the user talking, and is the other side? The provider keeps the answer
+  // on screen until the user has finished saying it (tools/answer_stage.js).
+  // Same rule and numbers as VoiceActivity in meeting_audio_capture.py: with
+  // loudspeakers the microphone hears the call, its level rises and falls with
+  // it, and the result is not `reliable`. One feed() per ~64 ms block.
+  const FLOOR = 0.004, ABOVE_NOISE = 3, HANGOVER = 9, WINDOW = 47, MAX_LAG = 6;
+  function correlation(a, b) {
+    const n = a.length;
+    if (n < 20) return 0;
+    const mean = list => list.reduce((sum, value) => sum + value, 0) / n;
+    const ma = mean(a), mb = mean(b);
+    let ab = 0, aa = 0, bb = 0;
+    for (let i = 0; i < n; i++) { const x = a[i] - ma, y = b[i] - mb; ab += x * y; aa += x * x; bb += y * y; }
+    return aa / n < 1e-10 || bb / n < 1e-10 ? 0 : ab / Math.sqrt(aa * bb);
+  }
+  class VoiceActivity {
+    constructor() {
+      this.lanes = { mic: this.lane(), call: this.lane() };
+      this.echo = false;
+      this.callHeard = false;
+    }
+    lane() { return { env: [], noise: FLOOR, recent: [], hold: 0 }; }
+    active(lane, level) {
+      lane.env = [...lane.env, level].slice(-WINDOW);
+      lane.noise = level < lane.noise ? level : lane.noise + (level - lane.noise) * 0.002;
+      lane.recent = [...lane.recent, level > Math.max(FLOOR, lane.noise * ABOVE_NOISE)].slice(-4);
+      if (lane.recent.filter(Boolean).length >= 2) lane.hold = HANGOVER;
+      else if (lane.hold) lane.hold--;
+      return lane.hold > 0;
+    }
+    feed(micLevel, callLevel) {
+      const mic = this.active(this.lanes.mic, micLevel);
+      const call = this.active(this.lanes.call, callLevel);
+      this.callHeard = this.callHeard || call;
+      if (mic && call) {
+        let score = 0;
+        for (let lag = 0; lag <= MAX_LAG; lag++) {
+          score = Math.max(score, correlation(this.lanes.mic.env.slice(lag), this.lanes.call.env.slice(0, this.lanes.call.env.length - lag)));
+        }
+        this.echo = score >= (this.echo ? 0.35 : 0.6);
+      } else if (call) this.echo = false;
+      return { self: mic && !(call && this.echo), other: call, reliable: this.callHeard && !this.echo };
+    }
+  }
+  function levelOf(analyser, buffer) {
+    analyser.getFloatTimeDomainData(buffer);
+    let sum = 0;
+    for (const sample of buffer) sum += sample * sample;
+    return Math.sqrt(sum / buffer.length);
+  }
   class BrowserMeetingCapture {
     constructor(env = root, onFailure = () => {}) {
       this.env = env;
       this.onFailure = onFailure;
       this.streams = [];
       this.nodes = [];
+      this.analysers = [];
+      this.voice = null;
       this.active = false;
       this.generation = 0;
     }
@@ -63,6 +115,15 @@
           gain.gain.value = call ? 0.5 : 1;
           source.connect(gain).connect(this.worklet);
           this.nodes.push(source, gain);
+          // Listen to each side before they are mixed. Without a separate call
+          // there is nothing to compare, and the provider uses time and pauses.
+          if (call && this.context.createAnalyser) {
+            const analyser = this.context.createAnalyser();
+            analyser.fftSize = 2048;
+            source.connect(analyser);
+            this.nodes.push(analyser);
+            this.analysers.push(analyser);
+          }
         }
         const muted = this.context.createGain();
         muted.gain.value = 0;
@@ -91,6 +152,7 @@
           if (!this.active || this.socket?.readyState !== 1) return;
           if (this.socket.bufferedAmount > 256000) return this.fail("Audio connection is too slow. The meeting is paused; use Resume.");
           this.socket.send(event.data);
+          this.reportVoice();
         };
         for (const stream of this.streams) for (const track of stream.getTracks()) {
           track.onended = () => this.fail("Audio sharing or microphone ended. The meeting is paused; use Resume to reconnect.");
@@ -101,6 +163,20 @@
         return this.id;
       } catch (error) { await this.stop(); throw error; }
     }
+    // Runs on the audio clock (one block every ~64 ms): a page timer is
+    // throttled while this tab is behind the call.
+    reportVoice() {
+      if (this.analysers.length !== 2) return;
+      this.voice ||= { activity: new VoiceActivity(), buffer: new Float32Array(2048), last: "", blocks: 0 };
+      const { activity, buffer } = this.voice;
+      const state = activity.feed(levelOf(this.analysers[0], buffer), levelOf(this.analysers[1], buffer));
+      const key = JSON.stringify(state);
+      // On every change, and about once a second so the provider knows it is live.
+      if (key === this.voice.last && ++this.voice.blocks < 15) return;
+      this.voice.last = key;
+      this.voice.blocks = 0;
+      this.socket.send(JSON.stringify({ type: "voice_activity", ...state }));
+    }
     fail(message) { void this.stop(); this.onFailure(message); }
     async stop() {
       this.generation++;
@@ -110,12 +186,14 @@
       if (this.socket) { this.socket.onclose = this.socket.onerror = this.socket.onmessage = null; this.socket.close(); this.socket = null; }
       for (const node of this.nodes) { try { node.disconnect(); } catch {} }
       this.nodes = [];
+      this.analysers = [];
+      this.voice = null;
       if (this.worklet) { this.worklet.port.onmessage = null; this.worklet = null; }
       const context = this.context;
       this.context = null;
       if (context) { context.onstatechange = null; await context.close().catch(() => {}); }
     }
   }
-  if (typeof module !== "undefined") module.exports = { BrowserMeetingCapture };
+  if (typeof module !== "undefined") module.exports = { BrowserMeetingCapture, VoiceActivity };
   else root.BrowserMeetingCapture = BrowserMeetingCapture;
 })(typeof globalThis !== "undefined" ? globalThis : this);

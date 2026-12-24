@@ -121,6 +121,7 @@ class AudioMixer:
         self.mic_peak = 0.0
         self.loop_peak = 0.0
         self.loop_blocks_mixed = 0
+        self.voice = VoiceActivity()
 
     def push_mic(self, data):
         samples = np.asarray(data, dtype=np.float32).reshape(-1)
@@ -197,13 +198,94 @@ class AudioMixer:
             # warning read that frozen number as "receiving".
             self.mic_peak *= 0.95
             self.loop_peak *= 0.95
-            mixed = self.mic.take(self.block_size)
+            mic = self.mic.take(self.block_size)
+            loop = np.zeros(self.block_size, dtype=np.float32)
             for lane in self.loops.values():
-                mixed += lane.take(self.block_size)
+                loop += lane.take(self.block_size)
+            self.voice.feed(mic, loop)
+            mixed = mic + loop
             if self.mic.buf.size < self.block_size:
                 self.mic_ready.clear()
         mixed = np.clip(mixed, -1.0, 1.0)
         return (mixed * 32767).astype(np.int16).tobytes()
+
+
+class VoiceActivity:
+    """Is the user talking, and is the other side talking?
+
+    The mix sent to the transcriber no longer says whose voice is whose, so the
+    answer on screen used to be swapped while the user was still saying it. The
+    two lanes are still apart in the mixer; this watches their levels there.
+
+    With loudspeakers the microphone hears the call too. That is caught by
+    comparing the two envelopes: a microphone that rises and falls together
+    with the call is hearing the call. While that is so, and until the call has
+    been heard at all (everybody in one room), the result is not `reliable` and
+    the provider falls back to time and pauses.
+    """
+
+    WINDOW = 47                # ~3 s of 64 ms blocks
+    FLOOR = 0.004              # RMS below this is never speech
+    ABOVE_NOISE = 3.0
+    ON_BLOCKS, ON_OF = 2, 4    # ~130 ms of voice inside ~260 ms
+    HANGOVER = 9               # ~580 ms: syllable gaps are not silence
+    MAX_LAG = 6                # speaker -> air -> microphone, up to ~380 ms
+    ECHO_AT, ECHO_OFF = 0.6, 0.35
+
+    def __init__(self):
+        self.mic_env = []
+        self.loop_env = []
+        self.noise = {"mic": self.FLOOR, "loop": self.FLOOR}
+        self.recent = {"mic": [], "loop": []}
+        self.hold = {"mic": 0, "loop": 0}
+        self.echo = False
+        self.loop_heard = False
+
+    def _active(self, lane, level):
+        noise = self.noise[lane]
+        # Follows a quieter room at once and a noisier one slowly, so speech
+        # itself is not learned as background.
+        self.noise[lane] = level if level < noise else noise + (level - noise) * 0.002
+        loud = level > max(self.FLOOR, self.noise[lane] * self.ABOVE_NOISE)
+        recent = (self.recent[lane] + [loud])[-self.ON_OF:]
+        self.recent[lane] = recent
+        if sum(recent) >= self.ON_BLOCKS:
+            self.hold[lane] = self.HANGOVER
+        elif self.hold[lane]:
+            self.hold[lane] -= 1
+        return self.hold[lane] > 0
+
+    def _echo_score(self):
+        mic, loop = np.array(self.mic_env), np.array(self.loop_env)
+        best = 0.0
+        for lag in range(self.MAX_LAG + 1):
+            a, b = mic[lag:], loop[:loop.size - lag]
+            if a.size < 20 or a.std() < 1e-5 or b.std() < 1e-5:
+                continue
+            best = max(best, float(np.corrcoef(a, b)[0, 1]))
+        return best
+
+    def feed(self, mic, loop):
+        mic_level = float(np.sqrt(np.mean(np.square(mic)))) if len(mic) else 0.0
+        loop_level = float(np.sqrt(np.mean(np.square(loop)))) if len(loop) else 0.0
+        self.mic_env = (self.mic_env + [mic_level])[-self.WINDOW:]
+        self.loop_env = (self.loop_env + [loop_level])[-self.WINDOW:]
+        mic_on = self._active("mic", mic_level)
+        loop_on = self._active("loop", loop_level)
+        self.loop_heard = self.loop_heard or loop_on
+        if mic_on and loop_on:
+            score = self._echo_score()
+            self.echo = score >= (self.ECHO_OFF if self.echo else self.ECHO_AT)
+        elif loop_on:
+            self.echo = False  # the call plays and the microphone hears nothing
+        self.state = {
+            "self": bool(mic_on and not (loop_on and self.echo)),
+            "other": bool(loop_on),
+            "reliable": bool(self.loop_heard and not self.echo),
+        }
+        return self.state
+
+    state = {"self": False, "other": False, "reliable": False}
 
 
 mixer = AudioMixer()
@@ -791,7 +873,22 @@ async def send_audio(url, p=None, initial_output=None, initial_input=None, opene
                                           flush=True)
                                 return "device_change"
 
+                # Who is talking right now, on change and at least once a second.
+                # Its own task: the pump must never wait for it.
+                async def report_voice():
+                    last, last_at = None, 0.0
+                    while True:
+                        await asyncio.sleep(0.2)
+                        if not recording:
+                            last = None
+                            continue
+                        state = dict(mixer.voice.state)
+                        if state != last or time.monotonic() - last_at >= 1.0:
+                            last, last_at = state, time.monotonic()
+                            await send_locked(json.dumps({"type": "voice_activity", **state}))
+
                 watcher = asyncio.create_task(watch())
+                voice_reporter = asyncio.create_task(report_voice())
                 was_recording = False
                 try:
                     # The audio pump: mix and send, nothing else. While stopped
@@ -822,9 +919,9 @@ async def send_audio(url, p=None, initial_output=None, initial_input=None, opene
                 finally:
                     # Never leave a watcher or receiver running against a
                     # closed socket across a reconnect.
-                    for task in (watcher, receiver):
+                    for task in (watcher, receiver, voice_reporter):
                         task.cancel()
-                    await asyncio.gather(watcher, receiver, return_exceptions=True)
+                    await asyncio.gather(watcher, receiver, voice_reporter, return_exceptions=True)
         except asyncio.CancelledError:
             break
         except Exception as e:

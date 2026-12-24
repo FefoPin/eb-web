@@ -1,8 +1,8 @@
 {
   "package_id": "com.example.ebwebcompanion",
   "edition": "202601",
-  "name": "Even Brain 0.12.26",
-  "version": "0.12.26",
+  "name": "Even Brain 0.12.27",
+  "version": "0.12.27",
   "min_app_version": "2.5.0",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
