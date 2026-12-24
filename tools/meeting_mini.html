@@ -120,7 +120,9 @@
         .tip ol li { margin: 2px 0; font-weight: 600; }
         .tip .answer { margin: 4px 0; }
         .tip .more { color: var(--muted); font-size: .85em; margin-top: 4px; }
-        .tip .held { color: var(--muted); font-size: .75em; margin-left: 6px; font-weight: 400; }
+        .next-bar { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); flex-shrink: 0; }
+        .next-bar[hidden], .ibtn[hidden] { display: none; }
+        .next-bar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
 
         /* Transcript */
@@ -144,6 +146,7 @@
         <span class="timer" id="timer">0:00</span>
         <span class="mode" id="modeLabel" data-i18n-skip></span>
         <span class="conn" id="connState" hidden>Reconnecting…</span>
+        <button class="ibtn" id="pinBtn" data-i18n-skip hidden aria-pressed="false" title="Keep this answer until you release it" aria-label="Keep this answer until you release it" onclick="stageAction(answerStage && answerStage.pinned ? 'unpin' : 'pin')">📌</button>
         <span id="answerSlot"></span>
         <button class="ibtn" onclick="bumpFont(-1)" title="Smaller text">A−</button>
         <button class="ibtn" onclick="bumpFont(1)" title="Larger text">A+</button>
@@ -160,6 +163,10 @@
                 <button class="ibtn" id="tipsCollapseBtn" onclick="toggleCollapse('tips')" title="Collapse the tips" aria-expanded="true">▾</button>
             </div>
             <div class="scroll" id="tipsBox" data-i18n-skip></div>
+            <div class="next-bar" id="nextBar" data-i18n-skip hidden>
+                <span id="nextText" role="status"></span>
+                <button class="ibtn" id="nextBtn" onclick="stageAction('next')" title="Show the next answer now" aria-label="Show the next answer now">→</button>
+            </div>
         </section>
         <div class="split" id="split" title="Drag to resize · double-click to reset"></div>
         <section class="pane" id="transcriptPane">
@@ -460,8 +467,9 @@ transcriptBox.addEventListener("scroll", () => {
 // Tips (Answer Assistant QA events, or interview hints)
 // ------------------------------------------------------------------
 const tipsBox = document.getElementById("tipsBox");
-let currentQa = null;       // QA event from /v1/qa/current or a qa_event push
-let currentHint = null;     // { strategy, hint, holding } in interview modes
+let currentQa = null;       // the answer on screen in a normal meeting
+let currentHint = null;     // { strategy, hint } in interview modes
+let answerStage = null;     // the queue behind it (tools/answer_stage.js)
 let quickLog = "";
 let qaSeq = 0;
 
@@ -487,10 +495,11 @@ function renderTips() {
         const primary = asker ? h.primaryQuestion : (h.shortAnswer || h.standardAnswer || h.note);
         const more = asker ? h.optionalFollowUp : "";
         html += `<div class="tip">
-            <div class="kind">${escapeHtml(t(asker ? "Next question" : "Suggested answer"))}${currentHint.holding ? `<span class="held">📌 ${escapeHtml(t("held"))}</span>` : ""}</div>
+            <div class="kind">${escapeHtml(t(asker ? "Next question" : "Suggested answer"))}</div>
             ${!asker && h.questionText ? `<div class="question">${escapeHtml(h.questionText)}</div>` : ""}
             ${keyPoints(h.keyPoints)}
             ${readableText(primary) ? `<div class="answer">${escapeHtml(readableText(primary))}</div>` : ""}
+            ${keyPoints(h.lateKeyPoints)}
             ${readableText(more) ? `<div class="more">${escapeHtml(readableText(more))}</div>` : ""}
         </div>`;
     } else if (currentQa) {
@@ -503,6 +512,7 @@ function renderTips() {
             ${q.triggerText ? `<div class="question">${escapeHtml(q.triggerText)}</div>` : ""}
             ${keyPoints(q.keyPoints)}
             ${answer ? `<div class="answer">${escapeHtml(answer)}</div>` : ""}
+            ${keyPoints(q.lateKeyPoints)}
             ${secondary ? `<div class="more">${escapeHtml(secondary)}</div>` : ""}
             ${missing ? `<div class="more">❓ ${escapeHtml(missing)}</div>` : ""}
             ${!answer && !secondary && !missing ? `<div class="empty">${escapeHtml(t("The model returned no readable answer."))}</div>` : ""}
@@ -516,21 +526,47 @@ function renderTips() {
     }
     tipsBox.innerHTML = html;
 }
+// The server decides when the next answer enters: it knows whether the user is
+// still speaking. This draws its decision and offers the two ways to overrule it.
+let shownKey = "";
+let stageRev = 0;
+function applyStage(stage, force = false) {
+    // A slow response can arrive after a push that is already newer.
+    if (!stage || stage.rev < stageRev) return;
+    stageRev = stage.rev;
+    answerStage = stage;
+    const shown = stage.current;
+    const key = shown ? JSON.stringify([shown.id, shown.keyPoints, shown.lateKeyPoints, shown.payload]) : "";
+    if (force || key !== shownKey) {
+        shownKey = key;
+        const item = shown ? { ...shown.payload, keyPoints: shown.keyPoints, lateKeyPoints: shown.lateKeyPoints } : null;
+        const isHint = Boolean(shown) && shown.strategy !== "general_hints";
+        currentHint = isHint ? { strategy: shown.strategy, hint: item } : null;
+        currentQa = isHint ? null : item;
+        renderTips();
+    }
+    const bar = document.getElementById("nextBar");
+    const first = stage.queue[0];
+    bar.hidden = !first && !stage.pinned;
+    document.getElementById("nextText").textContent = first ? `${t("Next:")} ${readableText(first.question)}${stage.queue.length > 1 ? ` (+${stage.queue.length - 1})` : ""}` : t("This answer stays until you release it");
+    document.getElementById("nextBtn").hidden = !first;
+    const pin = document.getElementById("pinBtn");
+    pin.hidden = !shown;
+    pin.textContent = stage.pinned ? `📌 ${t("Release")}` : "📌";
+    pin.setAttribute("aria-pressed", String(stage.pinned));
+}
+async function stageAction(action) {
+    try {
+        const data = await fetch("/v1/answers/stage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }) }).then((r) => r.json());
+        applyStage(data.stage);
+    } catch {}
+}
 async function refreshTip() {
     const seq = ++qaSeq;
     try {
-        if (isInterviewMode()) {
-            const data = await fetch("/v1/hints/current", { cache: "no-store" }).then((r) => r.json());
-            if (seq !== qaSeq) return;
-            currentQa = null;
-            currentHint = { strategy: data.strategy, hint: data.hint || null, holding: data.holding === true };
-        } else {
-            const data = await fetch("/v1/qa/current", { cache: "no-store" }).then((r) => r.json());
-            if (seq !== qaSeq) return;
-            currentHint = null;
-            currentQa = data.event || null;
-        }
-        renderTips();
+        const data = await fetch("/v1/answers/stage", { cache: "no-store" }).then((r) => r.json());
+        if (seq !== qaSeq) return;
+        applyStage(data.stage, true);
     } catch {}
 }
 
@@ -601,19 +637,11 @@ function handleMessage(data) {
     }
     if (data.type === "qa") {
         if (data.reset) { quickLog = ""; currentQa = null; renderTips(); return; }
-        if (data.text) { quickLog = data.text; renderTips(); }
-    } else if (data.type === "qa_event" && data.event) {
+        if (data.text && !data.auto) { quickLog = data.text; renderTips(); }
+    } else if (data.type === "answer_stage") {
         qaSeq += 1;   // a push beats any GET still in flight
-        currentHint = null;
-        currentQa = data.event;
-        renderTips();
-        setPhase("ready");
-    } else if (data.type === "live_hint" && data.hint) {
-        qaSeq += 1;
-        currentQa = null;
-        currentHint = { strategy: data.strategy, hint: data.hint, holding: false };
-        renderTips();
-        setPhase("ready");
+        applyStage(data.stage);
+        if (data.stage.current) setPhase("ready");
     } else if (data.type === "status") {
         adoptMeetingClock(data.meetingClock);
         tickClock();

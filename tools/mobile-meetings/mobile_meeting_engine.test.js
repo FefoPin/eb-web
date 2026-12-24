@@ -141,3 +141,56 @@ test("audio utilities preserve 16-bit PCM semantics and question detection", () 
   assert.equal(overlapMerge("we chose the API", "the API for lower risk"), "we chose the API. for lower risk");
   assert.equal(isQuestion("Pourquoi ce choix ?"), true);
 });
+
+// --- the answer on the glasses waits for the wearer -------------------------
+
+function pcm(ms, level = 6000) {
+  const samples = Math.round(ms * 16);
+  const buffer = Buffer.alloc(samples * 2);
+  for (let i = 0; i < samples; i += 1) buffer.writeInt16LE(Math.round(Math.sin(i / 6) * level), i * 2);
+  return buffer;
+}
+
+const LONG_ANSWER = "The migration ran in three phases and we kept both systems live for a month so that no customer payment was ever at risk while we moved each country";
+
+test("a new answer waits while the wearer is saying the current one", () => {
+  const { engine, advance } = fixture();
+  engine.start({ mode: "conversation" });
+  const speak = (ms, role = "self") => { for (let left = ms; left > 0; left -= 500) { engine.ingestAudio(pcm(500), { speakerRole: role }); advance(500); } };
+  engine.publishHint({ id: "a", question: "How did the migration go?", answer: LONG_ANSWER, priority: 80 });
+  advance(3000);
+  speak(5000);
+  engine.publishHint({ id: "b", question: "Which vendor did you pick?", answer: "We stayed with the current one.", priority: 80 });
+  assert.equal(engine.snapshot().active.currentHint.id, "a");
+  assert.equal(engine.snapshot().active.pendingHint.id, "b");
+  speak(65000);
+  assert.equal(engine.snapshot().active.currentHint.id, "a", "neither the clock nor the expiry takes it away mid-sentence");
+  assert.equal(engine.tickHints(), false);
+  advance(3000);
+  assert.equal(engine.tickHints(), true, "the timer brings the next one once they stop");
+  assert.equal(engine.snapshot().active.currentHint.id, "b");
+});
+
+test("the wearer can ask for the waiting answer at once", () => {
+  const { engine } = fixture();
+  engine.start({ mode: "conversation" });
+  engine.publishHint({ id: "a", question: "How did the migration go?", answer: LONG_ANSWER, priority: 80 });
+  engine.publishHint({ id: "b", question: "Which vendor did you pick?", answer: "We stayed with the current one.", priority: 80 });
+  engine.showNextHint();
+  assert.equal(engine.snapshot().active.currentHint.id, "b");
+  assert.equal(engine.snapshot().active.pendingHint, null);
+  engine.showNextHint();
+  assert.equal(engine.snapshot().active.currentHint.id, "b", "nothing waiting: nothing changes");
+});
+
+test("priority does not let an automatic answer interrupt; a request does", () => {
+  const { engine, advance } = fixture();
+  engine.start({ mode: "interview" });
+  engine.publishHint({ id: "a", question: "How did the migration go?", answer: LONG_ANSWER, priority: 80 });
+  engine.ingestAudio(pcm(500), { speakerRole: "self" }); advance(500);
+  engine.publishHint({ id: "b", question: "Which vendor did you pick?", answer: "We stayed with the current one.", priority: 90 });
+  assert.equal(engine.snapshot().active.currentHint.id, "a");
+  assert.equal(engine.snapshot().active.pendingHint.id, "b");
+  engine.publishHint({ id: "c", question: "What was the total budget?", answer: "It stayed within plan.", priority: 100, manual: true });
+  assert.equal(engine.snapshot().active.currentHint.id, "c");
+});

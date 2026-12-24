@@ -726,6 +726,11 @@ function currentMobileHint(item, context) {
   if (hint.expiresAt && Date.parse(hint.expiresAt) <= now) return null;
   return hint;
 }
+/** The answer waiting behind the one on screen, if there is one. */
+function pendingMobileHint(item) {
+  const hint = safeObject(item.pendingHint);
+  return hint.answer ? hint : null;
+}
 // The three canonical mobile modes, with the compact identity the 576x288
 // status line can carry. Reading an interviewer question as a candidate answer
 // is the one confusion the glasses must never allow.
@@ -2557,7 +2562,13 @@ function renderState(inputState, inputContext = {}) {
       // confirmed; it stays whatever else the footer has to say. Only "Press
       // actions" gives way to the paging hint, because Press means the same
       // thing on every screen while swipe-to-page is new here.
-      footer = answerPaged
+      // A newer answer waits instead of replacing this one. Say so, and say
+      // how to reach it, on the page from which a swipe does reach it.
+      const waiting = hint ? pendingMobileHint(active) : null;
+      const lastPage = !answerPaged || state.semanticPageIndex === pages.length - 1;
+      footer = waiting
+        ? `NEXT · ${trimLine(clean(waiting.question) || clean(waiting.answer), 22)} · ${lastPage ? "Swipe down to show" : "Swipe pages"}`
+        : answerPaged
         ? `${displayMode.toUpperCase()} · TRANSCRIPT ${showTranscript ? "ON" : "OFF"} · Swipe pages · Double exit`
         : `${displayMode.toUpperCase()} · TRANSCRIPT ${showTranscript ? "ON" : "OFF"} · Press actions · Double exit`;
     } else if (context.mobileMeetingStarting) {
@@ -2834,9 +2845,17 @@ function reduceGesture(inputState, gestureInput, inputContext = {}) {
     ? hintPages(currentMobileHint(mobileMeeting(context), context), clean(context.mobileMeetingDisplayMode) === "wide" ? "wide" : "focus")
     : [];
   const pagingHint = meetingHintPages.length > 1;
+  // Past the last page there is one more thing to read: the answer that waits.
+  const toNextHint = state.route === "mobile_meetings" && delta > 0
+    && Boolean(currentMobileHint(mobileMeeting(context), context))
+    && Boolean(pendingMobileHint(mobileMeeting(context)))
+    && (!pagingHint || state.semanticPageIndex >= meetingHintPages.length - 1);
 
   if (pagingAnswer) {
     movePage(state, answerPages(state).length, delta);
+  } else if (toNextHint) {
+    state = normalizeState({ ...state, semanticPageIndex: 0 });
+    effect = { type: "mobile_meeting_command", action: "next_hint" };
   } else if (pagingHint) {
     movePage(state, meetingHintPages.length, delta);
   } else if (isProductRoot(state.route) && delta) {

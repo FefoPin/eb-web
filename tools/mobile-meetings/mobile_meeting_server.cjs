@@ -296,6 +296,7 @@ async function handleCommand(ws, payload) {
       case "answer": result = await engine.answer(payload.question); break;
       case "interview_hint": result = await engine.createInterviewHint(payload.question, false); break;
       case "interviewer_hint": result = await engine.createInterviewerHint(payload.question, false); break;
+      case "next_hint": result = engine.showNextHint(); break;
       case "flush": await engine.flushAudio("client"); result = engine.snapshot(); break;
       // The phone says "I am still here" every few seconds while it is in the
       // foreground with a meeting open. Losing it is what tells the watchdog
@@ -390,6 +391,8 @@ wss.on("connection", (ws) => {
 // An abandoned meeting must end even when every lifecycle event failed. This
 // only ever fires on a session with no owner heartbeat, no audio, or one that
 // has run past the absolute cap -- never on a meeting that is simply long.
+const hintTimer = setInterval(() => { try { engine.tickHints(); } catch (error) { console.warn("[MobileMeeting] hint queue:", error?.message || error); } }, 1000);
+if (typeof hintTimer.unref === "function") hintTimer.unref();
 const WATCHDOG_INTERVAL_MS = Number(process.env.MOBILE_MEETING_WATCHDOG_INTERVAL_MS || 30000);
 let watchdogRunning = false;
 const watchdogTimer = setInterval(() => {

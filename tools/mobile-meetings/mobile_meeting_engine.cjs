@@ -5,7 +5,11 @@ const path = require("path");
 const crypto = require("crypto");
 const { MobilePrepStore, MAX_PREP_CHARS, atomicWrite } = require("./mobile_prep_store.cjs");
 const { MobileCopilotRouter } = require("./mobile_copilot_router.cjs");
+const { holdMsFor, unspokenHoldMsFor, deliveredMsFor, SPOKE_MS, SETTLED_MS, MID_ANSWER_PAUSE_MS } = require("../answer_stage.js");
 const { toDisplayLine, isStringifiedObject, stripStringifiedObjects } = require("../mobile_text_safety.cjs");
+
+// How long a hint outlives the wearer's last word.
+const SPEAKING_GRACE_MS = 15000;
 
 const LANGUAGES = new Set(["auto", "en", "fr", "pt-BR"]);
 const MODES = new Set(["conversation", "interview", "interviewer"]);
@@ -236,7 +240,10 @@ function opensQuestion(text) {
   return /\?\s*$/.test(value) || /^(what|why|how|when|where|who|which|can|could|would|do|did|are|is|tell me|qual|quais|como|quando|onde|quem|por que|porque|pourquoi|comment|quand|quel|quelle|est-ce)\b/i.test(value);
 }
 function clamp(value, min, max) { return Math.max(min, Math.min(max, value)); }
-function hintReadMs(value) { return clamp(4000 + cleanText(value).split(/\s+/).filter(Boolean).length * 280, 5000, 15000); }
+// Time to read an answer AND say it. It was a reading time capped at 15 s, so a
+// longer answer was swapped while the wearer was still saying it. Same rule as
+// the desktop panel.
+function hintReadMs(value) { return holdMsFor(cleanText(value)); }
 function contextKey(value) { return cleanText(value).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim(); }
 function similarContext(a, b) {
   const left = new Set(contextKey(a).split(" ").filter((word) => word.length > 2));
@@ -416,22 +423,76 @@ class MobileMeetingEngine {
   refreshDisplayHint() {
     if (!this.active) return;
     const now = this.now();
-    if (this.active.currentHint && Date.parse(this.active.currentHint.expiresAt || 0) <= now) this.active.currentHint = null;
-    if (this.active.pendingHint && Date.parse(this.active.pendingHint.expiresAt || 0) <= now) this.active.pendingHint = null;
+    const speaking = this.wearerIsSpeaking(now);
+    // An answer being said out loud neither expires nor gives way, and the one
+    // waiting behind it does not go stale meanwhile. The dates move, not just
+    // the check: the glasses compare them with their own clock. A host that
+    // does not tag the wearer's voice leaves only the clock.
+    for (const slot of ["currentHint", "pendingHint"]) {
+      const hint = this.active[slot];
+      if (!hint) continue;
+      const expiresAt = Date.parse(hint.expiresAt || 0);
+      if (speaking) hint.expiresAt = iso(Math.max(expiresAt, now + SPEAKING_GRACE_MS));
+      else if (expiresAt <= now) this.active[slot] = null;
+    }
     // A queued hint used to wait for the visible one to expire outright, so a
     // fresher answer could sit invisible for a full minute behind a hint the
     // user had already finished reading. The read window is the gate, not the
     // whole lifetime.
-    const readWindowClosed = !this.active.currentHint || Date.parse(this.active.currentHint.minVisibleUntil || 0) <= now;
-    if (readWindowClosed && this.active.pendingHint) {
-      const promoted = this.active.pendingHint;
-      const readMs = hintReadMs(`${promoted.answer} ${(promoted.keyPoints || []).join(" ")}`);
-      // Give it its own read window: it has been waiting, not showing.
-      promoted.minVisibleUntil = iso(now + readMs);
-      promoted.expiresAt = iso(Math.max(Date.parse(promoted.expiresAt || 0), now + readMs * 2));
-      this.active.currentHint = promoted;
-      this.active.pendingHint = null;
-    }
+    const readWindowClosed = !this.active.currentHint || (!speaking && this.hintHadItsTime(now));
+    if (readWindowClosed && this.active.pendingHint) this.promotePendingHint(now);
+  }
+
+  promotePendingHint(now = this.now()) {
+    const promoted = this.active?.pendingHint;
+    if (!promoted) return null;
+    const readMs = hintReadMs(promoted.answer);
+    this.hintSelfMs = 0;
+    // Give it its own read window: it has been waiting, not showing.
+    promoted.shownAt = iso(now);
+    promoted.minVisibleUntil = iso(now + readMs);
+    promoted.expiresAt = iso(Math.max(Date.parse(promoted.expiresAt || 0), now + readMs * 2));
+    this.active.currentHint = promoted;
+    this.active.pendingHint = null;
+    return promoted;
+  }
+
+  // Speaking, or only pausing: a longer pause is allowed while most of the
+  // answer on screen is still unsaid.
+  wearerIsSpeaking(now = this.now()) {
+    const at = Number(this.lastSelfSpeechAt || 0);
+    if (!at || now < at) return false;
+    const spoken = Number(this.hintSelfMs || 0);
+    const midAnswer = spoken >= SPOKE_MS && spoken < deliveredMsFor(this.active?.currentHint?.answer);
+    return now - at < (midAnswer ? MID_ANSWER_PAUSE_MS : SETTLED_MS);
+  }
+
+  // Said: its minimum time is enough. Not said yet: still being read.
+  hintHadItsTime(now = this.now()) {
+    const hint = this.active?.currentHint;
+    if (!hint) return true;
+    const minimum = Date.parse(hint.minVisibleUntil || 0);
+    if (Number(this.hintSelfMs || 0) >= SPOKE_MS) return minimum <= now;
+    return Math.max(minimum, Date.parse(hint.shownAt || hint.at || 0) + unspokenHoldMsFor(hint.answer)) <= now;
+  }
+
+  // The wearer asked for the waiting answer now (swipe, or the phone button).
+  showNextHint() {
+    if (!this.active) throw new Error("no_mobile_meeting");
+    this.promotePendingHint();
+    this.persistDraft();
+    return this.emit("next_hint");
+  }
+
+  // The state is only pushed when something happens, and "the wearer has
+  // finished speaking" is precisely nothing happening. Called on a timer.
+  tickHints() {
+    if (!this.active) return false;
+    const before = this.active.currentHint?.id || null;
+    this.refreshDisplayHint();
+    if ((this.active.currentHint?.id || null) === before) return false;
+    this.emit("hint_advanced");
+    return true;
   }
 
   publishHint(input = {}) {
@@ -440,7 +501,7 @@ class MobileMeetingEngine {
     const now = this.now();
     const answer = cleanText(input.answer);
     if (!answer) return null;
-    const readMs = hintReadMs(`${answer} ${(input.keyPoints || []).join(" ")}`);
+    const readMs = hintReadMs(answer);
     const hint = {
       id: input.id || crypto.randomUUID(),
       at: input.at || iso(now),
@@ -456,13 +517,20 @@ class MobileMeetingEngine {
       question: cleanText(input.question),
       answer,
       keyPoints: (input.keyPoints || []).map(cleanText).filter(Boolean).slice(0, 3),
+      shownAt: iso(now),
       minVisibleUntil: iso(now + readMs),
       expiresAt: iso(now + Math.max(60000, readMs * 5)),
     };
     const current = this.active.currentHint;
-    if (!current || hint.priority > Number(current.priority || 0) || (now >= Date.parse(current.minVisibleUntil || 0) && !similarContext(current.question || current.answer, hint.question || hint.answer))) {
+    const sameQuestion = Boolean(current) && similarContext(current.question || current.answer, hint.question || hint.answer);
+    const higher = Boolean(current) && hint.priority > Number(current.priority || 0);
+    const finished = !this.wearerIsSpeaking(now) && this.hintHadItsTime(now);
+    // Only an answer the wearer asked for takes the screen at once. Priority
+    // decides which automatic one waits, never that it may interrupt.
+    if (!current || (hint.manual && higher) || (finished && (higher || !sameQuestion))) {
       this.active.currentHint = hint;
-    } else if (!similarContext(current.question || current.answer, hint.question || hint.answer)) {
+      this.hintSelfMs = 0;
+    } else if (!sameQuestion) {
       const pending = this.active.pendingHint;
       if (!pending || hint.priority >= Number(pending.priority || 0)) this.active.pendingHint = hint;
     }
@@ -507,6 +575,7 @@ class MobileMeetingEngine {
       stt: { provider: "none", model: null, lastError: null, reconnects: 0 },
     };
     this.audio = []; this.audioBytes = 0; this.speakerBytes = { self: 0, other: 0, unknown: 0 };
+    this.lastSelfSpeechAt = 0; this.hintSelfMs = 0;
     this.guidanceGeneration += 1;
     // transcriptVisible is deliberately carried over: the user's last choice is
     // remembered across meetings instead of silently resetting every start.
@@ -591,6 +660,10 @@ class MobileMeetingEngine {
     this.active.audio.speechMs += stats.durationMs;
     const role = speakerRole(options.speakerRole);
     this.speakerBytes[role] = (this.speakerBytes[role] || 0) + pcm.length;
+    if (role === "self") {
+      this.lastSelfSpeechAt = this.now();
+      this.hintSelfMs = Number(this.hintSelfMs || 0) + stats.durationMs;
+    }
     this.audio.push(pcm); this.audioBytes += pcm.length;
     this.touchActivity("audio");
     if (this.audioBytes >= this.audioFlushBytes) void this.flushAudio("threshold");
