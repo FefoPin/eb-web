@@ -95,9 +95,9 @@ test("mini window: same reducer as the dashboard, and no repaint that waits on r
   // The opener is backgrounded behind the call; rAF is suspended there.
   const code = html.replace(/<!--[\s\S]*?-->/g, "").replace(/\/\/[^\n]*/g, "");
   assert.ok(!/requestAnimationFrame\(/.test(code), "the mini window must not render through requestAnimationFrame");
-  // Read-only: the only write it may make is the Answer quick action.
+  // The only writes it may make: the Answer quick action, and which answer is shown.
   const posts = [...code.matchAll(/fetch\("([^"]+)",\s*\{\s*method:\s*"POST"/g)].map((m) => m[1]);
-  assert.deepEqual(posts, ["/v1/meeting/quick-action/run"]);
+  assert.deepEqual(posts, ["/v1/answers/stage", "/v1/meeting/quick-action/run"]);
 });
 
 test("dashboard: the Mini window button opens Picture-in-Picture with a popup fallback", () => {

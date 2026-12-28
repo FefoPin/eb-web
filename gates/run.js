@@ -12,6 +12,7 @@ const GATES = [
   "transcript_store", "provider_health", "log_rotation", "vault_index_warmer",
   "vault_path_containment", "scan_secrets", "runtime_paths", "optional_devices",
   "action_suggestions", "suggestion_engine", "user_timezone", "config/key_test",
+  "answer_stage", "answer_stage_routes",
   "meeting_system_audio_lane", "public_install_generic", "meeting_transcript_latency",
 ];
 const files = GATES.map((name) => `tools/${name}.test.js`);

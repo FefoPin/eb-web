@@ -2611,14 +2611,15 @@ class Component extends DCLogic {
         this.setState(s => ({
           qaText: data.text + "\n\n" + s.qaText,
         }));
-      } else if (data.type === "interview_hint" && data.hint) {
-        this.setState({ interviewHint: data.hint, interviewHintHidden: false });
-      } else if (data.type === "live_hint" && data.hint) {
-        if (data.strategy === "interviewer_question") {
-          this.setState({ interviewerHint: data.hint });
-        } else if (data.strategy === "candidate_answer") {
-          this.setState({ interviewHint: data.hint, interviewHintHidden: false });
-        }
+      } else if (data.type === "answer_stage" && data.stage) {
+        // The same answer the meeting panel shows. A newer one waits its turn
+        // in the server's queue instead of replacing what is being read.
+        // An empty stage is a new meeting: the old answer leaves with it.
+        const shown = data.stage.current;
+        const asker = shown?.strategy === "interviewer_question" ? shown.payload : null;
+        const answer = shown?.strategy === "candidate_answer" ? shown.payload : null;
+        if ((this.state.interviewerHint?.id || null) !== (asker?.id || null)) this.setState({ interviewerHint: asker });
+        if ((this.state.interviewHint?.id || null) !== (answer?.id || null)) this.setState({ interviewHint: answer, interviewHintHidden: false });
       }
     };
 

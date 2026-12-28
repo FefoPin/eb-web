@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { BrowserMeetingCapture } = require("./browser_audio_capture");
+const { BrowserMeetingCapture, VoiceActivity } = require("./browser_audio_capture");
 const { MeetingPcmEncoder } = require("./browser_audio_worklet");
 const { audioCapturePlatform } = require("./meeting_audio_platform");
 
@@ -143,5 +143,52 @@ test("sharing ended and transport backpressure both close capture instead of buf
     assert.equal(f.capture.active, false, reason);
     assert.ok(f.tracks.every(item => item.stopped), reason);
     assert.equal(f.errors.length, 1, reason);
+  }
+});
+
+// --- whose voice is it ------------------------------------------------------
+
+const speech = i => 0.05 + 0.04 * Math.sin(i * 1.7) * Math.sin(i * 0.31);
+
+test("voice activity: tells the microphone from the call, and admits when it cannot", () => {
+  const voice = new VoiceActivity();
+  let state;
+  for (let i = 0; i < 40; i++) state = voice.feed(speech(i), 0);
+  assert.deepEqual(state, { self: true, other: false, reliable: false }, "no call heard yet: maybe one room");
+  for (let i = 0; i < 40; i++) state = voice.feed(0.0005, speech(i));
+  assert.deepEqual(state, { self: false, other: true, reliable: true });
+  for (let i = 0; i < 40; i++) state = voice.feed(speech(i), 0.0005);
+  assert.deepEqual(state, { self: true, other: false, reliable: true });
+  for (let i = 0; i < 12; i++) state = voice.feed(0.0005, 0.0005);
+  assert.deepEqual(state, { self: false, other: false, reliable: true });
+  for (let i = 0; i < 60; i++) state = voice.feed(speech(i - 2) * 0.4, speech(i));
+  assert.deepEqual(state, { self: false, other: true, reliable: false }, "loudspeakers: the microphone hears the call");
+});
+
+test("voice activity is reported on change, on the audio clock, and only with a separate call", async () => {
+  for (const mode of ["tab", "microphone"]) {
+    const f = fixture();
+    const levels = [0, 0];
+    let made = 0;
+    f.env.AudioContext.prototype.createAnalyser = () => {
+      const lane = made++;
+      return { connect() {}, disconnect() {}, getFloatTimeDomainData(buffer) { buffer.fill(levels[lane]); } };
+    };
+    await f.capture.prepare({ mode });
+    const socket = f.sockets[0];
+    f.capture.active = true;
+    const block = count => { for (let i = 0; i < count; i++) f.capture.worklet.port.onmessage({ data: new ArrayBuffer(2) }); };
+    const reports = () => socket.sent.filter(item => typeof item === "string").map(item => JSON.parse(item)).filter(item => item.type === "voice_activity");
+    block(4);
+    levels[0] = 0.05;
+    block(4);
+    if (mode === "microphone") assert.equal(reports().length, 0);
+    else {
+      assert.deepEqual(reports().map(item => item.self), [false, true]);
+      block(30);
+      assert.equal(reports().length, 4, "about one a second while nothing changes");
+    }
+    await f.capture.stop();
+    assert.equal(f.capture.analysers.length, 0);
   }
 });

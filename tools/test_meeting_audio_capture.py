@@ -233,6 +233,78 @@ class SenderStallTests(unittest.TestCase):
         self.assertGreater(mixer.mic_samples_dropped(), 0)
 
 
+class VoiceActivityTests(unittest.TestCase):
+    """Whose voice is it? Synthetic speech: noise shaped by a random envelope."""
+
+    BLOCK = 1024
+
+    def setUp(self):
+        self.rng = np.random.default_rng(7)
+
+    def speech(self, seconds, level=0.08):
+        blocks = int(seconds / 0.064)
+        # Syllables: the level changes every ~200 ms and sometimes drops to 0.
+        gates = np.repeat(self.rng.choice([0.0, 0.4, 0.7, 1.0], size=blocks // 3 + 1), 3)[:blocks]
+        return [self.rng.normal(0, level * g + 1e-6, self.BLOCK).astype(np.float32) for g in gates]
+
+    def quiet(self, seconds, level=0.0008):
+        return [self.rng.normal(0, level, self.BLOCK).astype(np.float32) for _ in range(int(seconds / 0.064))]
+
+    def run_lanes(self, voice, mic, loop):
+        return [dict(voice.feed(m, l)) for m, l in zip(mic, loop)]
+
+    def share(self, states, key):
+        return sum(s[key] for s in states) / len(states)
+
+    def test_headset_tells_the_two_voices_apart(self):
+        voice = cap.VoiceActivity()
+        self.run_lanes(voice, self.quiet(2), self.quiet(2, 1e-6))
+        them = self.run_lanes(voice, self.quiet(8), self.speech(8))
+        self.assertLess(self.share(them, "self"), 0.05)
+        self.assertGreater(self.share(them, "other"), 0.8)
+        self.assertTrue(them[-1]["reliable"])
+        me = self.run_lanes(voice, self.speech(8), self.quiet(8, 1e-6))
+        self.assertGreater(self.share(me, "self"), 0.8)
+        after = self.run_lanes(voice, self.quiet(3), self.quiet(3, 1e-6))
+        self.assertFalse(after[-1]["self"])
+
+    def test_loudspeakers_are_not_taken_for_the_user(self):
+        voice = cap.VoiceActivity()
+        self.run_lanes(voice, self.quiet(2), self.quiet(2, 1e-6))
+        call = self.speech(12)
+        # The microphone hears the call three blocks later, quieter, plus room.
+        heard = self.quiet(12)
+        for i in range(3, len(call)):
+            heard[i] = heard[i] + call[i - 3] * 0.3
+        states = self.run_lanes(voice, heard, call)[40:]
+        self.assertLess(self.share(states, "self"), 0.2)
+        self.assertLess(self.share(states, "reliable"), 0.2)
+
+    def test_talking_over_the_call_still_counts_as_the_user(self):
+        voice = cap.VoiceActivity()
+        self.run_lanes(voice, self.quiet(2), self.quiet(2, 1e-6))
+        self.run_lanes(voice, self.quiet(4), self.speech(4))
+        states = self.run_lanes(voice, self.speech(8), self.speech(8))
+        self.assertGreater(self.share(states, "self"), 0.7)
+
+    def test_one_room_without_a_call_is_not_reliable(self):
+        voice = cap.VoiceActivity()
+        states = self.run_lanes(voice, self.speech(10), self.quiet(10, 0.0))
+        self.assertFalse(any(s["reliable"] for s in states))
+
+    def test_a_steady_fan_is_not_a_voice(self):
+        voice = cap.VoiceActivity()
+        states = self.run_lanes(voice, self.quiet(60, 0.003), self.quiet(60, 1e-6))
+        self.assertLess(self.share(states, "self"), 0.02)
+
+    def test_the_mix_is_unchanged(self):
+        mixer = cap.AudioMixer(block_size=4)
+        mixer.push_mic(np.array([0.1, 0.2, 0.3, 0.4]))
+        mixer.push_loopback(np.array([0.1, 0.1, 0.1, 0.1]))
+        got = np.frombuffer(mixer.get_mixed_chunk(wait=0), dtype=np.int16) / 32767
+        np.testing.assert_allclose(got, [0.2, 0.3, 0.4, 0.5], atol=1e-3)
+
+
 class AudioPumpStaysLeanTests(unittest.TestCase):
     """The loop that sends audio must never wait for anything slow again."""
 

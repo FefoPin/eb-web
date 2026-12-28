@@ -55,6 +55,13 @@ em baixo, o Copilot sugere uma prioridade e uma pergunta para definir o respons�
 - Visualização do original, da tradução ou dos dois em conjunto.
 - Copilot contextual para o modo escolhido. No modo normal, **Answer**
   permite pedir uma resposta a uma pergunta da conversa.
+- **A resposta que estás a ler não sai sozinha.** Se surgir outra pergunta, a
+  resposta seguinte espera em baixo ("Próxima: …") e entra quando acabas de
+  falar, depois de um tempo mínimo que depende do tamanho do texto. **→**
+  mostra-a já, **←** volta à anterior e **📌** (tecla P) segura a atual.
+  Decisões, tarefas e prazos vão para uma lista à parte. Funciona melhor com
+  auscultadores: com altifalantes, ou com todos na mesma sala, a aplicação não
+  distingue a tua voz e usa só o tempo e as pausas da conversa.
 - Ajustes de tamanho de texto, largura de leitura, disposição dos painéis,
   foco na transcrição ou no Copilot e deslocamento automático.
 - Início, pausa e finalização; diagnóstico de captura, áudio, transcrição,

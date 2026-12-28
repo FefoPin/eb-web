@@ -134,6 +134,19 @@
         .eb-badge.warn { background: rgba(232,184,74,0.12); color: var(--warning); }
         .mode-suggest { margin: 9px 14px 0; padding: 9px 12px; border: 1px solid rgba(232,184,74,0.35); border-radius: 8px; background: rgba(232,184,74,0.08); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
         .mode-suggest[hidden] { display: none; }
+        /* The queue behind the answer on screen. Outside the scrolling area so
+           it is always in the same place, and quiet so it never competes with
+           the lines being read. */
+        .answer-bar { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--border); font-size: 12.5px; flex-shrink: 0; }
+        .answer-bar[hidden], .answer-notes[hidden], .answer-bar .btn[hidden] { display: none; }
+        .answer-bar .ab-next { flex: 1 1 auto; min-width: 0; color: var(--muted-foreground); }
+        .answer-bar .ab-question { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--foreground); }
+        .answer-bar .ab-why { font-size: 11.5px; }
+        .answer-bar .btn[aria-pressed="true"] { border-color: var(--primary-soft); color: var(--primary-soft); }
+        .answer-notes { padding: 6px 14px 9px; border-top: 1px solid var(--border); font-size: 12.5px; flex-shrink: 0; max-height: 34%; overflow-y: auto; }
+        .answer-notes summary { cursor: pointer; color: var(--muted-foreground); }
+        .answer-notes li { margin: 5px 0 0 16px; overflow-wrap: anywhere; }
+        .answer-notes b { font-weight: 600; margin-right: 4px; }
         .mode-suggest .ms-text { flex: 1 1 220px; }
         .mode-suggest .btn.guess { outline: 1px solid var(--warning); }
         .eb-badge.err { background: rgba(228,107,107,0.12); color: var(--destructive); }
@@ -793,6 +806,16 @@
                 <div id="copilotCurrent" class="copilot-scroll"></div>
                 <div id="copilotRecent" class="copilot-scroll" style="display:none;"></div>
                 <div id="copilotContext" class="copilot-scroll" style="display:none;"></div>
+                <details class="answer-notes" id="answerNotes" hidden>
+                    <summary><span>Decisions, tasks and deadlines</span> · <span id="answerNotesCount">0</span></summary>
+                    <ul id="answerNotesList"></ul>
+                </details>
+                <div class="answer-bar" id="answerBar" hidden>
+                    <button class="btn btn-ghost btn-sm" id="answerPrevBtn" onclick="answerStageAction('previous')" title="Previous answer (← key)" aria-label="Previous answer">←</button>
+                    <button class="btn btn-outline btn-sm" id="answerPinBtn" onclick="toggleAnswerPin()" aria-pressed="false" title="Keep this answer until you release it (P key)">📌 <span id="answerPinText">Keep</span></button>
+                    <div class="ab-next" id="answerNext" role="status"></div>
+                    <button class="btn btn-primary btn-sm" id="answerNextBtn" onclick="answerStageAction('next')" title="Show the next answer now (→ key)"><span>Show now</span> →</button>
+                </div>
                 <div class="resize-grip" data-panel="copilot" title="Drag to resize · double-click to fit the screen"><span class="size-readout"></span></div>
             </div>
         </div>
@@ -2183,8 +2206,10 @@
             const body = nothingReadable
                 ? `<div class="qa-section"><div class="qs-body" style="color:var(--warning);">The model returned no readable answer${item.parseError ? ` (${escapeHtml(item.parseError)})` : ""}. Trigger Answer again once more context is available.</div></div>`
                 : [
+                    featured && item.type === "QUESTION" && item.triggerText ? `<div class="hint-question" title="The question this answer is for" data-i18n-skip>${escapeHtml(item.triggerText)}</div>` : "",
                     keyPointsHtml(item.keyPoints),
                     qaSection("Suggested answer", answer, "answer"),
+                    keyPointsHtml(item.lateKeyPoints),
                     qaSection("Key context", secondary || context),
                     qaSection("Missing information", missing),
                 ].join("");
@@ -2293,6 +2318,85 @@
             setCopilotPhase(s.status === "active" ? "ready" : "idle");
         }
 
+        // ------------------------------------------------------------
+        // The answer on screen and the queue behind it. The server decides
+        // when the next one enters (tools/answer_stage.js: it knows whether
+        // the user is still speaking); this only draws what it says.
+        // ------------------------------------------------------------
+        let answerStage = null;
+        let answerShownKey = "";
+        let answerStageRev = 0;
+        function applyAnswerStage(stage) {
+            // A slow response can arrive after a push that is already newer.
+            if (!stage || stage.rev < answerStageRev) return;
+            answerStageRev = stage.rev;
+            // The case workspace draws its own panel.
+            if (document.getElementById("modeSelect").value === "live_product_case" || stage.mode === "live_product_case") {
+                answerStage = null; answerShownKey = "";
+                renderAnswerBar();
+                return;
+            }
+            answerStage = stage;
+            const shown = stage.current;
+            const isHint = Boolean(shown) && shown.strategy !== "general_hints";
+            // Redraw the card only when the card changed. A redraw moves the
+            // scroll and drops a selection under the reader's eyes.
+            const key = shown ? JSON.stringify([shown.id, shown.keyPoints, shown.lateKeyPoints, shown.payload]) : `empty:${stage.mode}`;
+            if (key !== answerShownKey) {
+                answerShownKey = key;
+                const item = shown ? { ...shown.payload, keyPoints: shown.keyPoints, lateKeyPoints: shown.lateKeyPoints } : null;
+                if (isHint || (!shown && ["interview", "interviewer"].includes(stage.mode))) {
+                    renderLiveHint(shown ? shown.strategy : (stage.mode === "interviewer" ? "interviewer_question" : "candidate_answer"), item);
+                } else {
+                    liveHintOwnsPanel = false;
+                    currentQaEvent = item;
+                    renderCopilotCurrent();
+                }
+            }
+            setCopilotPhase(shown ? (stage.holding && stage.queue.length ? "held" : "ready") : "listening");
+            renderAnswerBar();
+        }
+        function renderAnswerBar() {
+            const stage = answerStage;
+            const notes = (stage && stage.notes) || [];
+            document.getElementById("answerNotes").hidden = !notes.length;
+            document.getElementById("answerNotesCount").textContent = notes.length;
+            document.getElementById("answerNotesList").innerHTML = notes.map(note => `<li><b>${escapeHtml((TYPE_META[note.type] || {}).label || note.type)}</b><span data-i18n-skip>${escapeHtml(readableQaText(note.text))}</span></li>`).join("");
+
+            const bar = document.getElementById("answerBar");
+            bar.hidden = !stage || !(stage.current || stage.canGoBack);
+            if (bar.hidden) return;
+            const pin = document.getElementById("answerPinBtn");
+            pin.disabled = !stage.current;
+            pin.setAttribute("aria-pressed", String(stage.pinned));
+            document.getElementById("answerPinText").textContent = stage.pinned ? "Release" : "Keep";
+            document.getElementById("answerPrevBtn").disabled = !stage.canGoBack;
+            document.getElementById("answerNextBtn").hidden = !stage.queue.length;
+            const why = { pinned: "Waiting until you release this answer", speaking: "Enters when you finish speaking", reading: "Enters after you have had time to read" }[stage.holdReason] || "";
+            const first = stage.queue[0];
+            const more = stage.queue.length > 1 ? ` (+${stage.queue.length - 1})` : "";
+            document.getElementById("answerNext").innerHTML = first
+                ? `<span class="ab-question"><span>Next:</span> <span data-i18n-skip>${escapeHtml(readableQaText(first.question))}${more}</span></span><span class="ab-why">${why}</span>`
+                : (stage.pinned ? `<span class="ab-why">This answer stays until you release it</span>` : "");
+        }
+        async function answerStageAction(action, id) {
+            try {
+                const data = await fetch("/v1/answers/stage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, id }) }).then(r => r.json());
+                if (data.stage) applyAnswerStage(data.stage);
+            } catch (e) { console.error("Answer queue error:", e); }
+        }
+        function toggleAnswerPin() { answerStageAction(answerStage && answerStage.pinned ? "unpin" : "pin"); }
+        document.addEventListener("keydown", (event) => {
+            if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.repeat) return;
+            const el = event.target;
+            if (el && el.closest && el.closest("input, textarea, select, [contenteditable], .drawer.open, .sheet.open, .meeting-reader.open, #meetingReader.open")) return;
+            const bar = document.getElementById("answerBar");
+            if (bar.hidden || !answerStage) return;
+            if (event.key === "ArrowRight" && answerStage.queue.length) { event.preventDefault(); answerStageAction("next"); }
+            else if (event.key === "ArrowLeft" && answerStage.canGoBack) { event.preventDefault(); answerStageAction("previous"); }
+            else if (event.key.toLowerCase() === "p" && answerStage.current) { event.preventDefault(); toggleAnswerPin(); }
+        });
+
         // Only the newest QA response may win. An older in-flight request that
         // resolves late is discarded instead of overwriting a fresher answer.
         let qaRequestSeq = 0;
@@ -2303,16 +2407,11 @@
             qaCurrentController = new AbortController();
             mark("qaStartedAt");
             try {
-                const data = await fetch("/v1/qa/current", { signal: qaCurrentController.signal }).then(r => r.json());
+                const data = await fetch("/v1/answers/stage", { cache: "no-store", signal: qaCurrentController.signal }).then(r => r.json());
                 if (seq !== qaRequestSeq) return;
                 mark("qaReceivedAt");
-                currentQaEvent = data.event || null;
-                // The QA path is running, so this panel is its own again —
-                // relevant when the user switches out of interview mode
-                // mid-meeting.
-                liveHintOwnsPanel = false;
-                renderCopilotCurrent();
-                setCopilotPhase(currentQaEvent ? "ready" : "listening");
+                answerShownKey = "";
+                applyAnswerStage(data.stage);
             } catch (e) {
                 if (e.name !== "AbortError" && seq === qaRequestSeq) setCopilotPhase("error");
             }
@@ -2359,16 +2458,13 @@
         async function refreshLiveHint(mode) {
             if (!["interview", "interviewer"].includes(mode)) return;
             try {
-                const data = await fetch("/v1/hints/current", { cache: "no-store" }).then(r => r.json());
-                renderLiveHint(data.strategy, data.hint || null, data.holding === true);
-                // "Held" is a distinct state from "ready": the hint is staying
-                // put on purpose because the candidate is mid-answer. Saying so
-                // stops a deliberately unchanging panel from reading as stuck.
-                setCopilotPhase(data.holding ? "held" : (data.hint ? "ready" : "listening"));
+                const data = await fetch("/v1/answers/stage", { cache: "no-store" }).then(r => r.json());
+                answerShownKey = "";
+                applyAnswerStage(data.stage);
             } catch (e) { console.error("Live hints refresh error:", e); }
             loadHintRecent(mode);
         }
-        function hintCardHtml(strategy, hint, holding = false) {
+        function hintCardHtml(strategy, hint) {
             const isInterviewer = strategy === "interviewer_question";
             const primary = isInterviewer ? hint.primaryQuestion : (hint.shortAnswer || hint.standardAnswer || hint.note);
             const secondary = isInterviewer ? hint.optionalFollowUp : hint.extendedAnswer;
@@ -2376,16 +2472,17 @@
             const source = isInterviewer ? (hint.sourceRefs || []).join(" · ") || "live answer" : (hint.sourceType || "model");
             return `
                 <article class="qa-card featured">
-                    <div class="head"><span class="icon">💡</span><span class="label">${isInterviewer ? "Next question" : "Suggested answer"}</span>${holding ? `<span class="label" title="Kept while you answer — a new interviewer question replaces it">📌 held</span>` : ""}<span class="time">${escapeHtml(hint.confidenceLabel || "")}</span></div>
+                    <div class="head"><span class="icon">💡</span><span class="label">${isInterviewer ? "Next question" : "Suggested answer"}</span><span class="time">${escapeHtml(hint.confidenceLabel || "")}</span></div>
                     ${!isInterviewer && hint.questionText ? `<div class="hint-question" title="The question this answer is for">${escapeHtml(hint.questionText)}</div>` : ""}
                     ${keyPointsHtml(hint.keyPoints)}
                     ${qaSection(isInterviewer ? "Ask this" : "Suggested answer", primary, "answer")}
+                    ${keyPointsHtml(hint.lateKeyPoints)}
                     ${qaSection(isInterviewer ? "Follow-up" : "More detail", secondary)}
                     ${qaSection("Why", reason)}
                     <div class="source-line">Source: ${escapeHtml(source)}</div>
                 </article>`;
         }
-        function renderLiveHint(strategy, hint, holding = false) {
+        function renderLiveHint(strategy, hint) {
             const box = document.getElementById("copilotCurrent");
             currentQaEvent = null;
             // Interview and interviewer modes own this box. setCopilotPhase()
@@ -2401,7 +2498,7 @@
                 box.innerHTML = `<div class="empty-state"><p class="title">${strategy === "interviewer_question" ? "Interviewer" : "Candidate"} mode</p><p class="desc">${waiting}</p></div>`;
                 return;
             }
-            box.innerHTML = hintCardHtml(strategy, hint, holding);
+            box.innerHTML = hintCardHtml(strategy, hint);
         }
         async function loadHintRecent(mode) {
             const endpoint = mode === "interviewer" ? "/v1/interviewer/recent" : "/v1/interview/recent";
@@ -2426,7 +2523,7 @@
             insufficient_context: { cls: "warn", label: "Need context", title: "Waiting for context", desc: "Too little finalized speech so far to answer usefully." },
             generating:{ cls: "busy", label: "Generating", title: "Generating",          desc: "Building an answer from the meeting and your notes." },
             ready:     { cls: "ok",   label: "Ready",      title: "No active suggestion", desc: "The latest suggestion is shown above." },
-            held:      { cls: "ok",   label: "Held",       title: "Answer held",         desc: "Keeping this suggestion while you answer. A new interviewer question replaces it." },
+            held:      { cls: "ok",   label: "Held",       title: "Answer held",         desc: "Keeping this answer while you use it. The next one waits below." },
             error:     { cls: "err",  label: "Error",      title: "Answer Assistant unavailable", desc: "The Answer Assistant could not be reached. The transcript is unaffected." },
         };
         let copilotPhase = "idle";
@@ -2557,18 +2654,15 @@
             }
             if (data.type === "qa") {
                 if (data.reset) { quickActionLog = ""; currentQaEvent = null; renderCopilotCurrent(); return; }
-                if (data.text) { quickActionLog = data.text; renderCopilotCurrent(); }
-            } else if (data.type === "qa_event" && data.event) {
+                // `auto` is the engine's own answer: it has its card and its
+                // place in the queue. Only an action the user ran goes here.
+                if (data.text && !data.auto) { quickActionLog = data.text; renderCopilotCurrent(); }
+            } else if (data.type === "answer_stage") {
                 // Push wins over any in-flight GET for the same panel.
                 qaRequestSeq += 1;
-                currentQaEvent = data.event;
-                renderCopilotCurrent();
-                setCopilotPhase("ready");
+                applyAnswerStage(data.stage);
             } else if (data.type === "live_case") {
                 if (document.getElementById("modeSelect").value === "live_product_case") refreshLiveCase();
-            } else if (data.type === "live_hint" && data.hint) {
-                renderLiveHint(data.strategy, data.hint);
-                setCopilotPhase("ready");
             } else if (data.type === "mode_suggestion") {
                 renderModeSuggestion(data.suggestion);
             } else if (data.type === "status") {
